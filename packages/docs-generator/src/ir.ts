@@ -27,12 +27,16 @@ export type Shape
 		items: Shape
 		/** The description of each item (`items` in the docs), when one is written and the item is not a named type. */
 		itemsDoc?: Doc
+		/** Set on a copy of the named type `copyOf` that holds the docs of this place, which differ from the docs of the type's `$defs` entry (see `prose.ts`). */
+		copyOf?: string
 	}
 	| {
 		kind: 'record'
 		value: Shape
 		/** The description of each value (`values` in the docs), when one is written and the value is not a named type. */
 		valuesDoc?: Doc
+		/** Set on a copy of the named type `copyOf` that holds the docs of this place, which differ from the docs of the type's `$defs` entry (see `prose.ts`). */
+		copyOf?: string
 	}
 	| {
 		kind: 'object'
@@ -40,8 +44,15 @@ export type Shape
 		additional?: Shape
 		/** The description of the values of the other keys (`values` in the docs), likewise. */
 		additionalDoc?: Doc
+		/** Set on a copy of the named type `copyOf` that holds the docs of this place, which differ from the docs of the type's `$defs` entry (see `prose.ts`). */
+		copyOf?: string
 	}
-	| { kind: 'union', members: Shape[] }
+	| {
+		kind: 'union'
+		members: Shape[]
+		/** Set on a copy of the named type `copyOf` that holds the docs of this place, which differ from the docs of the type's `$defs` entry (see `prose.ts`). */
+		copyOf?: string
+	}
 	| { kind: 'ref', name: string }
 
 export interface ShapeProperty {
@@ -158,9 +169,10 @@ export interface DocsIssue {
 	 * - `missing-doc`: the types declare a member, field or position the docs do not document;
 	 * - `name-mismatch`: the docs name a member, field or position the types do not have, or a `ref` names type docs
 	 *   whose name differs from the type's;
-	 * - `docs-conflict`: one named type is documented differently in two places (two type docs with one name, two
-	 *   inline docs of the same type, or a description beside a `ref` that differs from its type docs), so its single
-	 *   `$defs` entry cannot hold both;
+	 * - `docs-conflict`: one named type is documented two ways where one is needed (two type docs with one name, two
+	 *   descriptions of the type, a description beside a `ref` that differs from its type docs included, or inline docs
+	 *   of a recursive type that differ), so its single `$defs` entry cannot hold both; other inline docs that differ
+	 *   are kept at their place, in a copy of the type (`copyOf`);
 	 * - `unused-doc`: a description at a position that holds a type (`raw`, `resolved`, `items`, `values`, `details`) whose
 	 *   value is not one named type and is not kept as an items or values description, so no output could show it.
 	 */

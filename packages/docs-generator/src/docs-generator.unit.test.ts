@@ -457,6 +457,89 @@ describe('shapes: named types behind optional properties, recursion, widget refe
 			.toMatchObject({ ok: true, problems: [] })
 		expect(shapesIr.types.FormRawConfig!.doc.summary)
 			.toBe('The raw config of a Form.')
+		expect(shapesIr.plugins[0]!.config!.rawShape)
+			.toEqual({ kind: 'ref', name: 'FormRawConfig' })
+	})
+
+	/** Applies the shapes System's docs, changed by `edit`, to a copy of its IR. */
+	const shapesWith = (edit: (form: NonNullable<RuntimeFacts['plugins'][number]['docs']>) => void): SystemIr => {
+		const facts = collectRuntimeFacts(shapesSystem, inspectPlugin as never)
+		const form = facts.plugins[0]!.docs!
+		form.config!.raw = structuredClone(form.config!.raw)
+		form.config!.resolved = structuredClone(form.config!.resolved)
+		edit(form)
+		const copy = structuredClone(shapesIr)
+		copy.mismatches = []
+		applyRuntimeFacts(copy, facts)
+		return copy
+	}
+	interface FieldsNode { fields?: Record<string, unknown> }
+
+	it('keeps the docs of each place when the places of a named type document it differently', () => {
+		const copy = shapesWith((form) => {
+			;((form.config!.resolved as FieldsNode).fields!.title as { description: string }).description = 'The title, as resolved.'
+		})
+		expect(checkIr(copy))
+			.toMatchObject({ ok: true, problems: [] })
+		const config = copy.plugins[0]!.config!
+		const title = (shape: Shape) => (shape as Extract<Shape, { kind: 'object' }>).properties.find(property => property.name === 'title')!.doc.summary
+		expect([config.rawShape.kind, (config.rawShape as { copyOf?: string }).copyOf, title(config.rawShape)])
+			.toEqual(['object', 'FormRawConfig', 'The title.'])
+		expect([config.resolvedShape.kind, (config.resolvedShape as { copyOf?: string }).copyOf, title(config.resolvedShape)])
+			.toEqual(['object', 'FormRawConfig', 'The title, as resolved.'])
+		// No place's docs are the type's: its entry keeps its description and no field docs.
+		expect(copy.types.FormRawConfig!.doc.summary)
+			.toBe('The raw config of a Form.')
+		expect(title(copy.types.FormRawConfig!.shape))
+			.toBe('')
+		// The config schema holds the place's docs inline; the named types inside the copy stay references.
+		const schema = emitConfigSchema(copy, copy.plugins[0]!)!
+		expect((schema.properties as Record<string, JsonSchema>).title)
+			.toEqual({ type: 'string', description: 'The title.' })
+		expect((schema.properties as Record<string, JsonSchema>).visibleWhen)
+			.toEqual({ $ref: '#/$defs/type_Rule', description: 'Show the form only while this holds.' })
+		expect(Object.keys(schema.$defs as object))
+			.not
+			.toContain('type_FormRawConfig')
+		expect(profileViolations(emitLlmSchema(copy)))
+			.toEqual([])
+		expect(emitDocs(copy).plugins.Form!.config!.schema)
+			.toEqual(schema)
+	})
+
+	it('still reports places of a recursive type that document it differently', () => {
+		const copy = shapesWith((form) => {
+			;(form.config!.raw as FieldsNode).fields!.visibleWhen = {
+				description: 'Show the form only while this holds.',
+				fields: { field: { description: 'Another field.' }, all: { description: 'Conditions that must all hold.', items: { ref: 'Rule' } } },
+			}
+		})
+		expect(checkIr(copy).problems.map(problem => [problem.kind, problem.where]))
+			.toEqual([['docs-conflict', 'Form: config.raw.fields.visibleWhen']])
+	})
+
+	it('gives a named member of a union the docs of the union\'s keys it has, and reports one it leaves out', () => {
+		const nameFilter = shapesIr.types.NameFilter!.shape as Extract<Shape, { kind: 'object' }>
+		expect(nameFilter.properties.map(property => [property.name, property.doc.summary]))
+			.toEqual([['name', 'List the person with this name.']])
+		expect(emitDocs(shapesIr).types.NameFilter!.fields!.name!.summary)
+			.toBe('List the person with this name.')
+		const copy = shapesWith((form) => {
+			delete (form.types.Filter as FieldsNode).fields!.name
+		})
+		expect(checkIr(copy).problems.map(problem => [problem.kind, problem.where]))
+			.toEqual([['missing-doc', 'Form: types.Filter.fields.name']])
+	})
+
+	it('takes `{}` as the docs of a config with no field, and reports a description there that nothing shows', () => {
+		expect(shapesIr.plugins[1]!.config!.rawShape)
+			.toEqual({ kind: 'object', properties: [] })
+		const facts = collectRuntimeFacts(shapesSystem, inspectPlugin as never)
+		facts.plugins[1]!.docs!.config!.raw = { description: 'No field.' }
+		const copy = structuredClone(shapesIr)
+		applyRuntimeFacts(copy, facts)
+		expect(checkIr(copy).problems.map(problem => [problem.kind, problem.where]))
+			.toEqual([['unused-doc', 'Done: config.raw']])
 	})
 })
 
@@ -717,22 +800,40 @@ describe('--check', () => {
 			})
 	})
 
-	it('reports a named type documented two ways: two type docs with one name, or inline docs that differ', () => {
+	it('reports two type docs with one name that differ', () => {
 		const typeDocs = problemsWith((facts) => {
 			facts.plugins[1]!.docs!.types.I18nText = { description: 'Another text per language.' }
 		})
 		expect(typeDocs.map(problem => [problem.kind, problem.where]))
 			.toEqual([['docs-conflict', 'Rating: types.I18nText']])
-		const inline = problemsWith((facts) => {
-			fieldsOf(facts.plugins[2]!.docs!.config!.raw).options!.items = { fields: { id: { description: 'An id.' }, label: { description: 'A label.', ref: 'I18nText' } } }
-		})
-		expect(inline)
-			.toEqual([{
-				kind: 'docs-conflict',
-				severity: 'error',
-				where: 'Choice: config.raw.fields.options.items',
-				message: 'Choice: config.raw.fields.options.items documents ChoiceOption differently from Choice: types.ChoiceOption, and ChoiceOption has one $defs entry: document it once with defineTypeDocs and refer to it with ref.',
-			}])
+	})
+
+	it('keeps inline docs that differ from the type docs at their place, in a copy of the type', () => {
+		const facts = collectRuntimeFacts(surveySystem, inspectPlugin as never)
+		fieldsOf(facts.plugins[2]!.docs!.config!.raw).options!.items = { fields: { id: { description: 'An id.' }, label: { description: 'A label.', ref: 'I18nText' } } }
+		const copy = structuredClone(ir)
+		copy.mismatches = []
+		applyRuntimeFacts(copy, facts)
+		expect(checkIr(copy).problems)
+			.toEqual([])
+		const choice = copy.plugins[2]!.config!
+		const options = (choice.rawShape as Extract<Shape, { kind: 'object' }>).properties.find(property => property.name === 'options')!.shape as Extract<Shape, { kind: 'array' }>
+		expect(options.items)
+			.toMatchObject({ kind: 'object', copyOf: 'ChoiceOption' })
+		expect((options.items as Extract<Shape, { kind: 'object' }>).properties.map(property => [property.name, property.doc.summary, property.shape]))
+			.toEqual([['id', 'An id.', { kind: 'string' }], ['label', 'A label.', { kind: 'ref', name: 'I18nText' }]])
+		// The resolved options and the type's entry keep the type docs.
+		expect((choice.resolvedShape as Extract<Shape, { kind: 'object' }>).properties.find(property => property.name === 'options')!.shape)
+			.toEqual({ kind: 'array', items: { kind: 'ref', name: 'ChoiceOption' } })
+		expect(copy.types.ChoiceOption)
+			.toEqual(ir.types.ChoiceOption)
+		const schemaItems = (emitConfigSchema(copy, copy.plugins[2]!)!.properties as Record<string, JsonSchema>).options!.items as JsonSchema
+		expect((schemaItems.properties as Record<string, JsonSchema>).id!.description)
+			.toBe('An id.')
+		// Applied again with the System's own docs, the place refers to the type again.
+		applyRuntimeFacts(copy, collectRuntimeFacts(surveySystem, inspectPlugin as never))
+		expect(copy.plugins)
+			.toEqual(ir.plugins)
 	})
 
 	it('takes a description written beside a ref as the type\'s, and reports one that differs or that nothing can show', () => {
