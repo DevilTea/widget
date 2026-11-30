@@ -274,7 +274,7 @@ documentation of a System. Every problem it reports is an error:
 - `missing-doc`: docs an untyped plugin left out, or a plugin without `plugin.docs`;
 - `name-mismatch`: a name the types, the runtime and the docs disagree on;
 - `docs-conflict`: a named type documented two ways where one is needed (two type docs with one name, two descriptions
-  of the type, or inline docs of a recursive type that differ);
+  of the type, or inline docs that differ for a recursive type or in State, Properties, Methods or Events);
 - `unused-doc`: a description no output can show (at `raw`, `resolved` or a reason's `details` of a value that is not
   one named type);
 - `no-docs`: the System was not imported (`--no-runtime`), so no prose was read.

@@ -171,8 +171,8 @@ export interface DocsIssue {
 	 *   whose name differs from the type's;
 	 * - `docs-conflict`: one named type is documented two ways where one is needed (two type docs with one name, two
 	 *   descriptions of the type, a description beside a `ref` that differs from its type docs included, or inline docs
-	 *   of a recursive type that differ), so its single `$defs` entry cannot hold both; other inline docs that differ
-	 *   are kept at their place, in a copy of the type (`copyOf`);
+	 *   that differ for a recursive type or in State, Properties, Methods or Events), so its single `$defs` entry cannot
+	 *   hold both; other inline docs that differ are kept at their place, in a copy of the type (`copyOf`);
 	 * - `unused-doc`: a description at a position that holds a type (`raw`, `resolved`, `items`, `values`, `details`) whose
 	 *   value is not one named type and is not kept as an items or values description, so no output could show it.
 	 */

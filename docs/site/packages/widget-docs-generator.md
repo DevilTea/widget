@@ -86,8 +86,8 @@ and exits with `1` when there is a problem:
 - `name-mismatch`: a plugin type, capability, slot, member, field, parameter or payload position that the types, the
   runtime and `plugin.docs` do not agree on;
 - `docs-conflict`: a named type documented two ways where one is needed: two type docs with one name, two descriptions
-  of the type, or inline docs of a recursive type that differ (other inline docs that differ are kept at their place,
-  in a copy of the type);
+  of the type, or inline docs that differ for a recursive type or in State, Properties, Methods or Events (inline docs
+  that differ in a config, a reason's `details` or another type's docs are kept at their place, in a copy of the type);
 - `unused-doc`: a description no output can show;
 - `no-docs`: the System was not imported (`--no-runtime`).
 

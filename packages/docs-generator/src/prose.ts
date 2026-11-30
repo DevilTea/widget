@@ -9,8 +9,9 @@
  * - a named type has one entry in the schemas' `$defs`, so its docs are gathered from every place that documents it:
  *   the type docs a `ref` names (`defineTypeDocs`), and the inline docs at each place it is used. The entry holds the
  *   type docs, or the inline docs when every place agrees; a place whose inline docs differ keeps them in a copy of the
- *   type (`copyOf`), which replaces the reference there. A recursive type cannot be copied, so different inline docs
- *   of one are a `docs-conflict`; so are two descriptions of a type. The named members of a union take the union's
+ *   type (`copyOf`), which replaces the reference there, in a config, a reason's `details` or another type's docs. A
+ *   recursive type, or a place in State, Properties, Methods or Events, cannot hold a copy, so different inline docs
+ *   there are a `docs-conflict`; so are two descriptions of a type. The named members of a union take the union's
  *   docs of their keys (`Condition = ... | ConditionTest`). The type's own description comes from its type docs, or from a
  *   docs position that holds the type itself (`config.raw`, `config.resolved`, `items`, `values`, a reason's
  *   `details`); a field, parameter or payload description describes that position, not the type;
@@ -188,7 +189,20 @@ function textOf(description: string | null | undefined): string {
 }
 
 export function applyPluginDocs(ir: SystemIr, runtime: RuntimeFacts): void {
+	// The first pass finds the named types that a `ref` documents with their own type docs; the second applies with those
+	// type docs known before any type is applied, so the entry does not depend on the order places are reached in.
+	const reached = applyOnce(ir, runtime, new Set())
+	if (reached.size > 0)
+		applyOnce(ir, runtime, reached)
+}
+
+/** Positions whose outputs show only the description, not nested fields: a copy there could show its docs nowhere. */
+const UNCOPYABLE = /^(?:state|properties|methods|events)\./
+
+/** One application of `plugin.docs`; returns the named types a `ref` reached with type docs of their own name. */
+function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlySet<string>): Set<string> {
 	resetDocs(ir)
+	const reachedTypeDocs = new Set<string>()
 	const issues: DocsIssue[] = []
 	const issue = (kind: DocsIssue['kind'], site: Site, message: string): void => {
 		issues.push({ kind, where: where(site), message })
@@ -369,6 +383,8 @@ export function applyPluginDocs(ir: SystemIr, runtime: RuntimeFacts): void {
 			for (const member of named) {
 				if (member.name !== node.ref)
 					issue('name-mismatch', child(site, 'ref'), `${where(site)} refers to the type docs "${node.ref}", but the type there is ${member.name}: the type docs name is the type's $defs entry, so it must be the type's name.`)
+				else
+					reachedTypeDocs.add(member.name)
 				addCandidate(member.name, { description: typeDocs.description, node: typeDocs, site: { plugin: site.plugin, path: `types.${node.ref}` }, waived: typeDocs.description === null, checkKeys: true, typeDocs: node.ref })
 			}
 			// An unnamed type documented by type docs: they apply in place.
@@ -621,13 +637,14 @@ export function applyPluginDocs(ir: SystemIr, runtime: RuntimeFacts): void {
 	// A recursive type cannot be copied into a place (the copy would hold the type again), so its places must agree.
 	const recursive = recursiveTypeNames(ir)
 	const copied = new Set<Candidate>()
+	const copyable = (candidate: Candidate): boolean => candidate.at !== undefined && !UNCOPYABLE.test(candidate.site.path)
 	/**
 	 * Inline docs that differ from the docs of the type's entry belong to their place: the reference there becomes a
 	 * copy of the type that holds them (a plugin documents a type it shares with others in its own words).
 	 */
 	const resolve = (name: string, candidate: Candidate): void => {
 		const at = candidate.at
-		if (at === undefined || at.kind !== 'ref' || !hasNested(candidate) || recursive.has(name))
+		if (at === undefined || at.kind !== 'ref' || !hasNested(candidate) || recursive.has(name) || !copyable(candidate))
 			return
 		const entry = chosen.get(name)
 		if (entry !== undefined && nestedOf(entry.node) === nestedOf(candidate.node))
@@ -644,12 +661,12 @@ export function applyPluginDocs(ir: SystemIr, runtime: RuntimeFacts): void {
 		applyNamedMembers(candidate.node, at as Shape, candidate.site, candidate.waived)
 		applyInline(candidate.node, at as Shape, candidate.site, { waived: candidate.waived, checkKeys: false, plugin })
 	}
-	// The type docs of every named type, before any is applied: a `ref` names type docs by the type's own name, so they
-	// are known up front, and the entry does not depend on whether a place or the type docs were reached first.
+	// The type docs a `ref` reached at a type of their name (in the first pass), before any type is applied: the entry
+	// does not depend on whether a place or the type docs were reached first.
 	for (const plugin of ir.plugins) {
 		const docs = docsOf.get(plugin.type)
 		for (const [name, typeDocs] of Object.entries(docs?.types ?? {})) {
-			if (ir.types[name] !== undefined && !candidates.get(name)
+			if (typeDocsFirst.has(name) && ir.types[name] !== undefined && !candidates.get(name)
 				?.some(candidate => candidate.typeDocs !== null)) {
 				addCandidate(name, { description: typeDocs.description, node: typeDocs, site: { plugin: plugin.type, path: `types.${name}` }, waived: typeDocs.description === null, checkKeys: true, typeDocs: name })
 			}
@@ -672,7 +689,9 @@ export function applyPluginDocs(ir: SystemIr, runtime: RuntimeFacts): void {
 		// The entry holds the type docs, or the inline docs when every place agrees; otherwise no place's docs.
 		const inline = list.filter(candidate => candidate.typeDocs === null && hasNested(candidate))
 		const agreed = inline.every(candidate => nestedOf(candidate.node) === nestedOf(inline[0]!.node))
-		const pick = list.some(candidate => candidate.typeDocs !== null) || agreed || recursive.has(name) ? preferred(list) : undefined
+		// A place that cannot hold a copy (a State, Property, Method or Event) is the entry, and the others are compared with it.
+		const fixed = inline.find(candidate => !copyable(candidate))
+		const pick = list.some(candidate => candidate.typeDocs !== null) || agreed || recursive.has(name) ? preferred(list) : fixed
 		if (pick !== undefined) {
 			chosen.set(name, pick)
 			applyNamedMembers(pick.node, type.shape, pick.site, pick.waived)
@@ -721,4 +740,5 @@ export function applyPluginDocs(ir: SystemIr, runtime: RuntimeFacts): void {
 	}
 	ir.docsIssues = [...unique.values()]
 	ir.docsCount = { descriptions, documented }
+	return reachedTypeDocs
 }

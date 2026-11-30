@@ -350,9 +350,11 @@ export function emitLlmSchema(ir: SystemIr): JsonSchema {
 					properties: Object.fromEntries(shape.properties.map((property) => {
 						// A widget reference written as the field itself: its sentence follows the field's prose, before the note.
 						const reference = property.shape.kind === 'string' && property.shape.widgetRef !== undefined ? describeWidgetRef(property.shape.widgetRef) : ''
-						const own = [describeDoc(property.doc), reference, property.optional ? 'Optional: leave the key out when unused.' : ''].filter(part => part !== '')
+						// A copy's type description follows the field's prose, before the notes (`llmShape` would put it last).
+						const copied = copiedTypeOf(ir, property.shape)
+						const own = [describeDoc(property.doc), copied === undefined ? '' : describeDoc(copied.doc), reference, property.optional ? 'Optional: leave the key out when unused.' : ''].filter(part => part !== '')
 							.join(' ')
-						return [property.name, describe(reference === '' ? llmShape(property.shape) : { type: 'string' }, own)]
+						return [property.name, describe(reference === '' ? llmShape(copied === undefined ? property.shape : withoutCopyOf(property.shape)) : { type: 'string' }, own)]
 					})),
 					required: shape.properties.filter(property => !property.optional)
 						.map(property => property.name),
