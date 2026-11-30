@@ -1,0 +1,234 @@
+import type { DocsNode, PluginIr, RuntimeFacts, Shape, SystemIr } from './ir'
+import { describe, expect, it } from 'vitest'
+import { emitConfigSchema, emitFullSchema, emitLlmSchema, emitSkills } from './index'
+import { emptyDoc } from './ir'
+import { applyPluginDocs } from './prose'
+
+// Small hand-built Systems for the cases that depend on the order in which the places of a type are reached; the
+// fixture Systems cover the rest (`docs-generator.unit.test.ts`).
+
+const string = (): Shape => ({ kind: 'string' })
+const ref = (name: string): Shape => ({ kind: 'ref', name })
+const object = (...properties: [string, Shape, boolean?][]): Shape => ({ kind: 'object', properties: properties.map(([name, shape, optional]) => ({ name, optional: optional === true, shape, doc: emptyDoc() })) })
+
+interface PluginSpec {
+	type: string
+	raw: Shape
+	docs: DocsNode
+	types?: Record<string, DocsNode>
+	/** A State member `value` of this shape, documented by `stateDocs`. */
+	state?: { shape: Shape, docs: DocsNode }
+}
+
+/** A System of config-only plugins, in the order given, and the `plugin.docs` the runtime would report for it. */
+function system(plugins: readonly PluginSpec[], types: Record<string, Shape>): { ir: SystemIr, facts: RuntimeFacts } {
+	const capabilities = { config: true, slots: false, state: false, properties: false, methods: false, events: false }
+	return {
+		ir: {
+			irVersion: 3,
+			system: 'testSystem',
+			module: 'system.ts',
+			plugins: plugins.map((plugin): PluginIr => ({
+				type: plugin.type,
+				interfacesName: null,
+				doc: emptyDoc(),
+				capabilities: { ...capabilities, state: plugin.state !== undefined },
+				config: { doc: emptyDoc(), rawText: 'Raw', resolvedText: 'Raw', rawShape: structuredClone(plugin.raw), resolvedShape: structuredClone(plugin.raw), omittable: false },
+				slots: [],
+				state: plugin.state === undefined ? [] : [{ name: 'value', typeText: 'Value', shape: structuredClone(plugin.state.shape), doc: emptyDoc(), authorWritable: false }],
+				properties: [],
+				methods: [],
+				events: [],
+				reasons: null,
+				typeNames: Object.keys(types),
+			})),
+			types: Object.fromEntries(Object.entries(types)
+				.map(([name, shape]) => [name, { name, text: `type ${name} = ...`, file: 'system.ts', shape: structuredClone(shape), doc: emptyDoc() }])),
+			mismatches: [],
+			prose: false,
+			docsIssues: [],
+			docsCount: { descriptions: 0, documented: 0 },
+		},
+		facts: {
+			plugins: plugins.map(plugin => ({
+				type: plugin.type,
+				capabilities: { ...capabilities, state: plugin.state !== undefined },
+				slots: null,
+				state: plugin.state === undefined ? null : [{ name: 'value', authorWritable: false }],
+				properties: null,
+				events: null,
+				docs: { description: `A ${plugin.type}.`, config: { description: 'The config.', raw: plugin.docs, resolved: plugin.docs }, slots: null, state: plugin.state === undefined ? null : { value: plugin.state.docs }, properties: null, methods: null, events: null, reasons: null, types: plugin.types ?? {} },
+			})),
+		},
+	}
+}
+
+function applied(plugins: readonly PluginSpec[], types: Record<string, Shape>): SystemIr {
+	const { ir, facts } = system(plugins, types)
+	applyPluginDocs(ir, facts)
+	return ir
+}
+
+describe('applyPluginDocs: the places of a named type', () => {
+	// `Text` is documented by type docs that only `Option`'s type docs reach (`label: { ref: 'Text' }`), and inline by
+	// `Heading`, which may come first.
+	const types = { Text: { kind: 'record', value: string() } as Shape, Option: object(['label', ref('Text')]) }
+	const textDocs: DocsNode = { description: 'A text per language.', values: { description: 'The text in that language.' } }
+	const choice: PluginSpec = {
+		type: 'Choice',
+		raw: object(['option', ref('Option')]),
+		docs: { fields: { option: { description: 'The option.', ref: 'Option' } } },
+		types: { Option: { description: 'One option.', fields: { label: { description: 'The label.', ref: 'Text' } } }, Text: textDocs },
+	}
+	const heading: PluginSpec = {
+		type: 'Heading',
+		raw: object(['title', ref('Text')], ['subtitle', ref('Text')]),
+		docs: { fields: {
+			title: { description: 'The title.', values: { description: 'The title in that language.' } },
+			subtitle: { description: 'The subtitle.', values: { description: 'The subtitle in that language.' } },
+		} },
+	}
+
+	it('gives a type its type docs whichever place is reached first, and keeps each differing place in a copy', () => {
+		const headingFirst = applied([heading, choice], types)
+		const choiceFirst = applied([choice, heading], types)
+		for (const ir of [headingFirst, choiceFirst]) {
+			expect(ir.docsIssues)
+				.toEqual([])
+			expect(emitFullSchema(ir).$defs)
+				.toMatchObject({ type_Text: { type: 'object', additionalProperties: { type: 'string', description: 'The text in that language.' }, description: 'A text per language.' } })
+			const title = ((emitConfigSchema(ir, ir.plugins.find(plugin => plugin.type === 'Heading')!)!.properties as Record<string, unknown>).title)
+			// The copy keeps the type's own description after the field's, and the place's values description.
+			expect(title)
+				.toEqual({ type: 'object', additionalProperties: { type: 'string', description: 'The title in that language.' }, description: 'The title. A text per language.' })
+		}
+		expect(headingFirst.types)
+			.toEqual(choiceFirst.types)
+	})
+
+	it('takes a description of the type found after the type was applied', () => {
+		// `Y` is documented by a field of Pick (no description of the type), and described as the items of a field of `X`,
+		// which only List's docs reach: that description is found after `Y` was applied when Pick comes first.
+		const shapes = { Y: object(['a', string()]), X: object(['list', { kind: 'array', items: ref('Y') }]) }
+		const pick: PluginSpec = { type: 'Pick', raw: object(['y', ref('Y')]), docs: { fields: { y: { description: 'The y.', fields: { a: { description: 'The a.' } } } } } }
+		const list: PluginSpec = { type: 'List', raw: ref('X'), docs: { fields: { list: { description: 'The list.', items: { description: 'A Y.', fields: { a: { description: 'The a.' } } } } } } }
+		for (const order of [[pick, list], [list, pick]]) {
+			const ir = applied(order, shapes)
+			expect(ir.docsIssues)
+				.toEqual([])
+			expect(ir.types.Y!.doc.summary)
+				.toBe('A Y.')
+		}
+	})
+
+	it('does not copy a named member of a union that has no keys when its places agree', () => {
+		// `Rule = Leaf | Names`: the union's docs reach `Names` (a named array) with its `items` only.
+		const unionTypes = { Rule: { kind: 'union', members: [ref('Leaf'), ref('Names')] } as Shape, Leaf: object(['field', string()]), Names: { kind: 'array', items: string() } as Shape }
+		const ir = applied([
+			{ type: 'Form', raw: object(['rule', ref('Rule')]), docs: { fields: { rule: { description: 'The rule.', fields: { field: { description: 'The field.' } }, items: { description: 'A name.' } } } } },
+			{ type: 'List', raw: object(['names', ref('Names')]), docs: { fields: { names: { description: 'The names.', items: { description: 'A name.' } } } } },
+		], unionTypes)
+		expect(ir.docsIssues)
+			.toEqual([])
+		expect(JSON.stringify(ir.plugins))
+			.not
+			.toContain('copyOf')
+		expect(ir.types.Names!.shape)
+			.toEqual({ kind: 'array', items: string(), itemsDoc: { summary: 'A name.', remarks: '' } })
+	})
+
+	it('applies type docs that a ref names on an unnamed value in place, not to a named type of that name', () => {
+		const shapes = { Point: object(['x', string()]) }
+		const ir = applied([
+			{ type: 'Plot', raw: object(['p', ref('Point')]), docs: { fields: { p: { description: 'The point.', fields: { x: { description: 'The x.' } } } } } },
+			{ type: 'Pair', raw: object(['q', object(['a', string()])]), docs: { fields: { q: { description: 'The pair.', ref: 'Point' } } }, types: { Point: { description: 'An anonymous pair.', fields: { a: { description: 'The a.' } } } } },
+		], shapes)
+		expect(ir.docsIssues)
+			.toEqual([])
+		expect(ir.types.Point!.doc.summary)
+			.toBe('')
+		expect((ir.types.Point!.shape as Extract<Shape, { kind: 'object' }>).properties[0]!.doc.summary)
+			.toBe('The x.')
+	})
+
+	it('keeps a State place as the entry and reports two State places that differ, since a copy there shows nowhere', () => {
+		const shapes = { Range: object(['from', string()]) }
+		const state = (text: string) => ({ shape: ref('Range'), docs: { description: 'The range.', fields: { from: { description: text } } } })
+		const config = (type: string, text: string): PluginSpec => ({ type, raw: object(['range', ref('Range')]), docs: { fields: { range: { description: 'The range.', fields: { from: { description: text } } } } } })
+		// A config place that differs from the State place becomes a copy.
+		const mixed = applied([config('Date', 'Date start.'), { ...config('Time', 'Time start.'), state: state('Time state start.') }], shapes)
+		expect(mixed.docsIssues)
+			.toEqual([])
+		expect((mixed.types.Range!.shape as Extract<Shape, { kind: 'object' }>).properties[0]!.doc.summary)
+			.toBe('Time state start.')
+		expect(mixed.plugins[0]!.config!.rawShape)
+			.toMatchObject({ properties: [{ shape: { kind: 'object', copyOf: 'Range' } }] })
+		const twoStates = applied([{ ...config('Date', 'Start.'), state: state('Date start.') }, { ...config('Time', 'Start.'), state: state('Time start.') }], shapes)
+		expect(twoStates.docsIssues.map(issue => [issue.kind, issue.where]))
+			.toEqual([['docs-conflict', 'Time: state.value']])
+	})
+
+	it('lists the fields of a copy held as a dictionary\'s values in the authoring reference', () => {
+		const shapes = { Label: object(['text', string()]) }
+		const place = (type: string, text: string): PluginSpec => ({ type, raw: object(['byLocale', { kind: 'record', value: ref('Label') }]), docs: { fields: { byLocale: { description: 'Per locale.', values: { fields: { text: { description: text } } } } } } })
+		const ir = applied([place('Title', 'Title text.'), place('Hint', 'Hint text.')], shapes)
+		const files = emitSkills(ir, { fullSchema: '{}', llmSchema: '{}' })
+		const reference = Object.entries(files)
+			.find(([path]) => path.endsWith('source-json-authoring/references/hint.md'))![1]
+		expect(reference)
+			.toContain('`text`: Hint text.')
+	})
+
+	it('puts a copy\'s type description after the field\'s prose and before the notes in the LLM schema', () => {
+		const shapes = { Span: object(['from', string()]) }
+		const place = (type: string, text: string): PluginSpec => ({ type, raw: object(['range', ref('Span'), true]), docs: { fields: { range: { description: `${type} range.`, fields: { from: { description: text } } } } }, types: {} })
+		const { ir, facts } = system([place('Date', 'Date start.'), place('Time', 'Time start.')], shapes)
+		facts.plugins[1]!.docs!.config!.raw = { fields: { range: { description: 'Time range.', fields: { from: { description: 'Time start.' } } } } }
+		facts.plugins.forEach(plugin => plugin.docs!.types.Span = { description: 'A span.', fields: { from: { description: 'The start.' } } })
+		facts.plugins[0]!.docs!.config!.raw = { fields: { range: { description: 'Date range.', ref: 'Span' } } }
+		applyPluginDocs(ir, facts)
+		const range = JSON.stringify(emitLlmSchema(ir))
+			.match(/"range":\{[\s\S]*?"description":"(Time range\.[^"]*)"/)![1]
+		expect(range)
+			.toBe('Time range. A span. Optional: leave the key out when unused.')
+	})
+
+	it('applies type docs reached only through type docs that an earlier pass did not apply', () => {
+		// `Z`'s type docs are reached only through `Y`'s, which only `X`'s reach; Pick documents `Z` and `Y` inline first.
+		const shapes = { X: object(['y', ref('Y')]), Y: object(['z', ref('Z')]), Z: object(['a', string()]) }
+		const pick: PluginSpec = { type: 'Pick', raw: object(['z1', ref('Z')], ['z2', ref('Z')], ['y', ref('Y')]), docs: { fields: {
+			z1: { description: 'The z1.', fields: { a: { description: 'A.' } } },
+			z2: { description: 'The z2.', fields: { a: { description: 'B.' } } },
+			y: { description: 'The y.', fields: { z: { description: 'The z.', fields: { a: { description: 'Y inline a.' } } } } },
+		} } }
+		const holder: PluginSpec = { type: 'Holder', raw: object(['x', ref('X')]), docs: { fields: { x: { description: 'The x.', ref: 'X' } } }, types: {
+			X: { description: 'An X.', fields: { y: { description: 'The y.', ref: 'Y' } } },
+			Y: { description: 'A Y.', fields: { z: { description: 'The z.', ref: 'Z' } } },
+			Z: { description: 'A Z.', fields: { a: { description: 'The a.' } } },
+		} }
+		for (const order of [[pick, holder], [holder, pick]]) {
+			const ir = applied(order, shapes)
+			expect(ir.docsIssues)
+				.toEqual([])
+			expect((ir.types.Z!.shape as Extract<Shape, { kind: 'object' }>).properties[0]!.doc.summary)
+				.toBe('The a.')
+		}
+	})
+
+	it('copies a type in the docs of a State value\'s named type, whose entry the outputs show', () => {
+		// Sel's State `value: X` documents `X.y` (a `Y`) in its own words; `Y` is documented differently at Form's config.
+		const shapes = { X: object(['y', ref('Y')]), Y: object(['a', string()]) }
+		const form: PluginSpec = { type: 'Form', raw: object(['y1', ref('Y')], ['y2', ref('Y')]), docs: { fields: {
+			y1: { description: 'The y1.', fields: { a: { description: 'A.' } } },
+			y2: { description: 'The y2.', fields: { a: { description: 'B.' } } },
+		} } }
+		const sel: PluginSpec = { type: 'Sel', raw: object(), docs: {}, state: { shape: ref('X'), docs: { description: 'The value.', fields: { y: { description: 'The y.', fields: { a: { description: 'State a.' } } } } } } }
+		for (const order of [[form, sel], [sel, form]]) {
+			const ir = applied(order, shapes)
+			expect(ir.docsIssues)
+				.toEqual([])
+			expect(JSON.stringify(emitFullSchema(ir)))
+				.toContain('State a.')
+		}
+	})
+})

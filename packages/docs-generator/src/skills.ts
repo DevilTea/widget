@@ -6,7 +6,7 @@
  */
 
 import type { Doc, PluginIr, ReasonIr, Shape, SystemIr } from './ir'
-import { describeExpectation, describeWidgetRef, namedTypesOf, widgetRefOf } from './schema'
+import { copiedTypesOf, describeExpectation, describeWidgetRef, namedTypesOf, widgetRefOf } from './schema'
 
 function kebab(name: string): string {
 	return name.replace(/([a-z0-9])([A-Z])/g, '$1-$2')
@@ -56,6 +56,7 @@ function inlineObjects(shape: Shape): Extract<Shape, { kind: 'object' }>[] {
 		case 'object': return [shape]
 		case 'union': return shape.members.flatMap(inlineObjects)
 		case 'array': return inlineObjects(shape.items)
+		case 'record': return inlineObjects(shape.value)
 		default: return []
 	}
 }
@@ -82,12 +83,33 @@ function fieldLines(shape: Shape, indent: string, depth = 0): string[] {
 	return lines
 }
 
-/** The descriptions of named types and their fields, as a list (the excerpts above them carry no prose). */
-function typeNotes(ir: SystemIr, names: readonly string[]): string {
+/**
+ * The descriptions of named types and their fields, as a list (the excerpts above them carry no prose). `withoutFields`:
+ * types this plugin only holds copies of (`copyOf`, see `prose.ts`), whose fields are listed where they are used.
+ */
+function typeNotes(ir: SystemIr, names: readonly string[], withoutFields: ReadonlySet<string> = new Set()): string {
 	return names.map(name => ir.types[name])
 		.filter(type => type !== undefined)
-		.map(type => [`- \`${type.name}\`${type.doc.summary === '' ? '' : `: ${inline(type.doc)}`}`, ...fieldLines(type.shape, '  ')].join('\n'))
+		.map(type => [`- \`${type.name}\`${type.doc.summary === '' ? '' : `: ${inline(type.doc)}`}`, ...(withoutFields.has(type.name) ? [] : fieldLines(type.shape, '  '))].join('\n'))
 		.join('\n')
+}
+
+/** The shapes of a plugin's members, config and reasons. */
+function shapesOf(plugin: PluginIr): Shape[] {
+	return [
+		...(plugin.config === null ? [] : [plugin.config.rawShape, plugin.config.resolvedShape]),
+		...plugin.state.map(member => member.shape),
+		...plugin.properties.map(member => member.shape),
+		...plugin.methods.flatMap(method => [...method.params.map(param => param.shape), method.returnShape]),
+		...plugin.events.flatMap(event => event.payload.map(item => item.shape)),
+		...(plugin.reasons ?? []).flatMap(reason => reason.payload === null ? [] : [reason.payload.shape]),
+	]
+}
+
+/** The named types `shapes` hold only copies of: their own entry is not referenced there. */
+function copiedOnlyOf(ir: SystemIr, shapes: readonly Shape[]): string[] {
+	const referenced = new Set(shapes.flatMap(shape => namedTypesOf(ir, shape)))
+	return [...new Set(shapes.flatMap(shape => copiedTypesOf(ir, shape)))].filter(name => !referenced.has(name))
 }
 
 function slotList(plugin: PluginIr): string {
@@ -111,13 +133,15 @@ function authoringReference(ir: SystemIr, plugin: PluginIr): string {
 		lines.push('This type takes no config. Leave `config` out.')
 	}
 	else {
-		const named = namedTypesOf(ir, plugin.config.rawShape)
+		// A copy of a named type (the docs of this plugin's place) is listed with its declaration; its fields below.
+		const copiedOnly = copiedOnlyOf(ir, [plugin.config.rawShape])
+		const named = [...copiedOnly, ...namedTypesOf(ir, plugin.config.rawShape)]
 		lines.push(prose(plugin.config.doc), '', plugin.config.omittable ? '`config` may be left out.' : '`config` is required.', '', `Raw config type: \`${plugin.config.rawText}\``, '', fence(TYPE_FENCE, typeExcerpt(ir, named) || `type Config = ${plugin.config.rawText}`))
 		const fields = fieldLines(plugin.config.rawShape, '')
 		if (fields.length > 0)
 			lines.push('', 'Fields:', '', ...fields)
 		if (named.length > 0)
-			lines.push('', 'Types:', '', typeNotes(ir, named))
+			lines.push('', 'Types:', '', typeNotes(ir, named, new Set(copiedOnly)))
 	}
 	lines.push('', '## Slots', '', slotList(plugin))
 	if (plugin.reasons !== null && plugin.reasons.length > 0)
@@ -168,7 +192,7 @@ function rendererReference(ir: SystemIr, plugin: PluginIr): string {
 		: `The diagnostics of this type's State, Properties and Methods are a union discriminated by \`reason\`: \`details\` is present exactly when the reason has a payload, and has its type.\n\n${reasonList(plugin.reasons)}`, '')
 	const excerpt = typeExcerpt(ir, plugin.typeNames)
 	if (excerpt !== '')
-		lines.push('## Referenced types', '', fence(TYPE_FENCE, excerpt), '', typeNotes(ir, plugin.typeNames), '')
+		lines.push('## Referenced types', '', fence(TYPE_FENCE, excerpt), '', typeNotes(ir, plugin.typeNames, new Set(copiedOnlyOf(ir, shapesOf(plugin)))), '')
 	return lines.join('\n')
 }
 

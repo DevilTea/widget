@@ -7,8 +7,12 @@
  *   `items` the element of an array, `values` the value of a dictionary (an object type with an index signature is a
  *   dictionary, as in Core);
  * - a named type has one entry in the schemas' `$defs`, so its docs are gathered from every place that documents it:
- *   the type docs a `ref` names (`defineTypeDocs`), and the inline docs at each place it is used. Identical docs share
- *   the entry; different docs are a `docs-conflict`. The type's own description comes from its type docs, or from a
+ *   the type docs a `ref` names (`defineTypeDocs`), and the inline docs at each place it is used. The entry holds the
+ *   type docs, or the inline docs when every place agrees; a place whose inline docs differ keeps them in a copy of the
+ *   type (`copyOf`), which replaces the reference there, in a config, a reason's `details` or another type's docs. A
+ *   recursive type, or a place in State, Properties, Methods or Events, cannot hold a copy, so different inline docs
+ *   there are a `docs-conflict`; so are two descriptions of a type. The named members of a union take the union's
+ *   docs of their keys (`Condition = ... | ConditionTest`). The type's own description comes from its type docs, or from a
  *   docs position that holds the type itself (`config.raw`, `config.resolved`, `items`, `values`, a reason's
  *   `details`); a field, parameter or payload description describes that position, not the type;
  * - a `ref` must name type docs whose name is the type's name (`name-mismatch` otherwise), since that name is the
@@ -20,6 +24,7 @@
  */
 
 import type { Doc, DocsIssue, DocsNode, NamedType, PluginDocsData, PluginIr, RuntimeFacts, Shape, SystemIr } from './ir'
+import { recursiveTypeNames } from './encoding'
 import { docOfDescription, emptyDoc } from './ir'
 
 /** Where a docs node was written: the plugin and its path in `plugin.docs`. */
@@ -49,6 +54,36 @@ interface Candidate {
 	checkKeys: boolean
 	/** The name of the type docs, for the messages; `null` for inline docs. */
 	typeDocs: string | null
+	/**
+	 * The reference to the type at this place, for inline docs: when they differ from the docs of the type's `$defs`
+	 * entry, it becomes a copy of the type that holds them. `undefined` for type docs and a description alone.
+	 */
+	at?: Extract<Shape, { kind: 'ref' }>
+}
+
+/** A copy of a named type's shape, with empty docs and fresh references, to hold the docs of one place. */
+function cloneShape(shape: Shape): Shape {
+	// A copy inside the type (made for the docs of the type's entry) is the named type it copies.
+	if (shape.kind !== 'ref' && 'copyOf' in shape && shape.copyOf !== undefined)
+		return { kind: 'ref', name: shape.copyOf }
+	switch (shape.kind) {
+		case 'object': {
+			const copy: Shape = { kind: 'object', properties: shape.properties.map(property => ({ name: property.name, optional: property.optional, shape: cloneShape(property.shape), doc: emptyDoc() })) }
+			if (shape.additional !== undefined)
+				copy.additional = cloneShape(shape.additional)
+			return copy
+		}
+		case 'array':
+			return { kind: 'array', items: cloneShape(shape.items) }
+		case 'record':
+			return { kind: 'record', value: cloneShape(shape.value) }
+		case 'union':
+			return { kind: 'union', members: shape.members.map(cloneShape) }
+		case 'string':
+			return shape.widgetRef === undefined ? { kind: 'string' } : { kind: 'string', widgetRef: [...shape.widgetRef] }
+		default:
+			return { ...shape }
+	}
 }
 
 /** JSON with sorted object keys, so two docs values compare by content. */
@@ -77,6 +112,14 @@ function resetDocs(ir: SystemIr): void {
 		if (seen.has(shape))
 			return
 		seen.add(shape)
+		if (shape.kind !== 'ref' && 'copyOf' in shape && shape.copyOf !== undefined) {
+			// A copy made by an earlier application: the place refers to its named type again.
+			const name = shape.copyOf
+			for (const key of Object.keys(shape))
+				delete (shape as Record<string, unknown>)[key]
+			Object.assign(shape, { kind: 'ref', name })
+			return
+		}
 		if (shape.kind === 'object') {
 			delete shape.additionalDoc
 			for (const property of shape.properties) {
@@ -146,7 +189,54 @@ function textOf(description: string | null | undefined): string {
 }
 
 export function applyPluginDocs(ir: SystemIr, runtime: RuntimeFacts): void {
+	// The first pass finds the named types that a `ref` documents with their own type docs; the second applies with those
+	// type docs known before any type is applied, so the entry does not depend on the order places are reached in.
+	// Repeated until no pass reaches new type docs (type docs applied first can reach deeper ones): the set only grows,
+	// so this ends after at most one pass per named type.
+	let known = new Set<string>()
+	for (;;) {
+		const reached = applyOnce(ir, runtime, known)
+		if ([...reached].every(name => known.has(name)))
+			return
+		known = new Set([...known, ...reached])
+	}
+}
+
+/**
+ * The references in the values of State, Properties, Methods and Events, outside any named type: the docs object and
+ * the renderer reference show only the member's description there, so a copy's field docs would show nowhere.
+ */
+function memberReferences(ir: SystemIr): Set<Shape> {
+	const references = new Set<Shape>()
+	const visit = (shape: Shape): void => {
+		if (shape.kind === 'ref')
+			references.add(shape)
+		else if (shape.kind === 'array')
+			visit(shape.items)
+		else if (shape.kind === 'record')
+			visit(shape.value)
+		else if (shape.kind === 'union')
+			shape.members.forEach(visit)
+		else if (shape.kind === 'object')
+			[...shape.properties.map(property => property.shape), ...(shape.additional === undefined ? [] : [shape.additional])].forEach(visit)
+	}
+	for (const plugin of ir.plugins) {
+		for (const member of [...plugin.state, ...plugin.properties])
+			visit(member.shape)
+		for (const method of plugin.methods) {
+			method.params.forEach(param => visit(param.shape))
+			visit(method.returnShape)
+		}
+		for (const event of plugin.events)
+			event.payload.forEach(item => visit(item.shape))
+	}
+	return references
+}
+
+/** One application of `plugin.docs`; returns the named types a `ref` reached with type docs of their own name. */
+function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlySet<string>): Set<string> {
 	resetDocs(ir)
+	const reachedTypeDocs = new Set<string>()
 	const issues: DocsIssue[] = []
 	const issue = (kind: DocsIssue['kind'], site: Site, message: string): void => {
 		issues.push({ kind, where: where(site), message })
@@ -239,6 +329,9 @@ export function applyPluginDocs(ir: SystemIr, runtime: RuntimeFacts): void {
 	const candidates = new Map<string, Candidate[]>()
 	const chosen = new Map<string, Candidate>()
 	const queue: string[] = []
+	/** Places found after their type was applied, to resolve against its entry. */
+	const late: [string, Candidate][] = []
+	const processed = new Set<string>()
 	const addCandidate = (name: string, candidate: Candidate): void => {
 		if (ir.types[name] === undefined)
 			return
@@ -250,6 +343,8 @@ export function applyPluginDocs(ir: SystemIr, runtime: RuntimeFacts): void {
 		else {
 			list.push(candidate)
 		}
+		if (processed.has(name))
+			late.push([name, candidate])
 	}
 
 	/** The members of a value shape: a union's members (flattened), without `null`. */
@@ -271,6 +366,23 @@ export function applyPluginDocs(ir: SystemIr, runtime: RuntimeFacts): void {
 			}
 		}
 		return keys
+	}
+
+	/**
+	 * The docs of a union at the place of one named member: the `fields` of the keys that member has (a union's
+	 * `fields` document the keys of every member).
+	 */
+	const projected = (node: DocsNode, member: Extract<Shape, { kind: 'ref' }>): DocsNode => {
+		if (node.fields === undefined)
+			return node
+		const keys = keysAt(member)
+		// A member without keys (a named array or dictionary) takes no `fields`.
+		if (keys.size === 0) {
+			const { fields: _fields, ...rest } = node
+			return rest
+		}
+		return { ...node, fields: Object.fromEntries(Object.entries(node.fields)
+			.filter(([key]) => keys.has(key))) }
 	}
 
 	/**
@@ -305,6 +417,8 @@ export function applyPluginDocs(ir: SystemIr, runtime: RuntimeFacts): void {
 			for (const member of named) {
 				if (member.name !== node.ref)
 					issue('name-mismatch', child(site, 'ref'), `${where(site)} refers to the type docs "${node.ref}", but the type there is ${member.name}: the type docs name is the type's $defs entry, so it must be the type's name.`)
+				else
+					reachedTypeDocs.add(member.name)
 				addCandidate(member.name, { description: typeDocs.description, node: typeDocs, site: { plugin: site.plugin, path: `types.${node.ref}` }, waived: typeDocs.description === null, checkKeys: true, typeDocs: node.ref })
 			}
 			// An unnamed type documented by type docs: they apply in place.
@@ -320,14 +434,28 @@ export function applyPluginDocs(ir: SystemIr, runtime: RuntimeFacts): void {
 			addCandidate(member.name, {
 				// A `null` (undocumented) description is the type's too; a string one was added above.
 				description: options.describesType && named.length === 1 && node.description === null ? null : undefined,
-				node,
+				node: projected(node, member),
 				site,
 				waived,
 				checkKeys: false,
 				typeDocs: null,
+				at: member,
 			})
 		}
 		applyInline(node, shape, site, { ...options, waived })
+	}
+
+	/**
+	 * The named members of a union inside a named type or a copy (`Condition = ... | ConditionTest`): the docs of the
+	 * union document their keys too, so each takes them, like a named member at a place does (`apply`).
+	 */
+	const applyNamedMembers = (node: DocsNode, shape: Shape, site: Site, waived: boolean): void => {
+		if (shape.kind !== 'union')
+			return
+		for (const member of membersOf(shape)) {
+			if (member.kind === 'ref')
+				addCandidate(member.name, { description: undefined, node: projected(node, member), site, waived, checkKeys: false, typeDocs: null, at: member })
+		}
 	}
 
 	/** The description of an array's items or a dictionary's values, kept on the container unless the element is a named type (whose own description it is). */
@@ -540,24 +668,90 @@ export function applyPluginDocs(ir: SystemIr, runtime: RuntimeFacts): void {
 	// adds nothing to the entry and is not compared. Type docs come first, then the places in the order they were read.
 	const hasNested = (candidate: Candidate): boolean => candidate.node.fields !== undefined || candidate.node.items !== undefined || candidate.node.values !== undefined
 	const preferred = (list: readonly Candidate[]): Candidate => list.find(candidate => candidate.typeDocs !== null) ?? list.find(hasNested) ?? list[0]!
-	// The worklist grows while it runs: applying a type's docs reaches the named types inside it.
-	for (let index = 0; index < queue.length; index++) {
-		const name = queue[index]!
+	// A recursive type cannot be copied into a place (the copy would hold the type again), so its places must agree.
+	const recursive = recursiveTypeNames(ir)
+	const copied = new Set<Candidate>()
+	const uncopyable = memberReferences(ir)
+	const copyable = (candidate: Candidate): boolean => candidate.at !== undefined && !uncopyable.has(candidate.at)
+	/**
+	 * Inline docs that differ from the docs of the type's entry belong to their place: the reference there becomes a
+	 * copy of the type that holds them (a plugin documents a type it shares with others in its own words).
+	 */
+	const resolve = (name: string, candidate: Candidate): void => {
+		const at = candidate.at
+		if (at === undefined || at.kind !== 'ref' || !hasNested(candidate) || recursive.has(name))
+			return
+		// A place that cannot hold a copy is in a member's value, so it was found before any type was applied: the first
+		// one is the entry when places differ, and one that differs from the entry is a `docs-conflict` (below).
+		if (!copyable(candidate))
+			return
+		const entry = chosen.get(name)
+		if (entry !== undefined && nestedOf(entry.node) === nestedOf(candidate.node))
+			return
+		const copy = cloneShape(ir.types[name]!.shape)
+		if (copy.kind !== 'object' && copy.kind !== 'array' && copy.kind !== 'record' && copy.kind !== 'union')
+			return
+		copy.copyOf = name
+		for (const key of Object.keys(at))
+			delete (at as Record<string, unknown>)[key]
+		Object.assign(at, copy)
+		copied.add(candidate)
+		const plugin = docsOf.get(candidate.site.plugin)!
+		applyNamedMembers(candidate.node, at as Shape, candidate.site, candidate.waived)
+		applyInline(candidate.node, at as Shape, candidate.site, { waived: candidate.waived, checkKeys: false, plugin })
+	}
+	// The type docs a `ref` reached at a type of their name (in the first pass), before any type is applied: the entry
+	// does not depend on whether a place or the type docs were reached first.
+	for (const plugin of ir.plugins) {
+		const docs = docsOf.get(plugin.type)
+		for (const [name, typeDocs] of Object.entries(docs?.types ?? {})) {
+			if (typeDocsFirst.has(name) && ir.types[name] !== undefined && !candidates.get(name)
+				?.some(candidate => candidate.typeDocs !== null)) {
+				addCandidate(name, { description: typeDocs.description, node: typeDocs, site: { plugin: plugin.type, path: `types.${name}` }, waived: typeDocs.description === null, checkKeys: true, typeDocs: name })
+			}
+		}
+	}
+	// The worklist grows while it runs: applying a type's docs reaches the named types inside it, and a place that
+	// documents a type already applied is resolved against that type's entry when it is found.
+	let resolved = 0
+	let index = 0
+	while (index < queue.length || resolved < late.length) {
+		if (resolved < late.length) {
+			const [name, candidate] = late[resolved++]!
+			resolve(name, candidate)
+			continue
+		}
+		const name = queue[index++]!
+		processed.add(name)
 		const list = candidates.get(name)!
 		const type: NamedType = ir.types[name]!
-		const pick = preferred(list)
-		chosen.set(name, pick)
-		const description = (list.find(candidate => candidate.typeDocs !== null && candidate.description !== undefined) ?? list.find(candidate => candidate.description !== undefined))?.description
-		type.doc = docOfDescription(description)
-		applyInline(pick.node, type.shape, pick.site, { waived: pick.waived, checkKeys: pick.checkKeys, plugin: docsOf.get(pick.site.plugin)! })
+		// The entry holds the type docs, or the inline docs when every place agrees; otherwise no place's docs.
+		const inline = list.filter(candidate => candidate.typeDocs === null && hasNested(candidate))
+		const agreed = inline.every(candidate => nestedOf(candidate.node) === nestedOf(inline[0]!.node))
+		// A place that cannot hold a copy (a State, Property, Method or Event) is the entry, and the others are compared with it.
+		const fixed = inline.find(candidate => !copyable(candidate))
+		const pick = list.some(candidate => candidate.typeDocs !== null) || agreed || recursive.has(name) ? preferred(list) : fixed
+		if (pick !== undefined) {
+			chosen.set(name, pick)
+			applyNamedMembers(pick.node, type.shape, pick.site, pick.waived)
+			applyInline(pick.node, type.shape, pick.site, { waived: pick.waived, checkKeys: pick.checkKeys, plugin: docsOf.get(pick.site.plugin)! })
+		}
+		for (const candidate of [...list])
+			resolve(name, candidate)
 	}
-	// Conflicts: every place that documents a named type must say the same, since it has one $defs entry.
+	// The type's own description, once every place is known: from its type docs, or from a place that holds the type.
+	for (const [name, list] of candidates) {
+		const description = (list.find(candidate => candidate.typeDocs !== null && candidate.description !== undefined) ?? list.find(candidate => candidate.description !== undefined))?.description
+		ir.types[name]!.doc = docOfDescription(description)
+	}
+	// Conflicts: the places of a recursive type must say the same, since it has one $defs entry; so must the
+	// descriptions of every type.
 	const sameTypeDocs = (a: Candidate, b: Candidate): boolean => a.typeDocs !== null && a.typeDocs === b.typeDocs
 	for (const [name, list] of candidates) {
-		const pick = chosen.get(name)!
+		const pick = chosen.get(name)
 		const reported = new Set<string>()
 		for (const candidate of list) {
-			if (candidate === pick || sameTypeDocs(candidate, pick) || reported.has(where(candidate.site)))
+			if (pick === undefined || candidate === pick || copied.has(candidate) || sameTypeDocs(candidate, pick) || reported.has(where(candidate.site)))
 				continue
 			if (hasNested(candidate) && (hasNested(pick) || candidate.typeDocs !== null) && nestedOf(candidate.node) !== nestedOf(pick.node)) {
 				reported.add(where(candidate.site))
@@ -585,4 +779,5 @@ export function applyPluginDocs(ir: SystemIr, runtime: RuntimeFacts): void {
 	}
 	ir.docsIssues = [...unique.values()]
 	ir.docsCount = { descriptions, documented }
+	return reachedTypeDocs
 }

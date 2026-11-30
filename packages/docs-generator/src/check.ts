@@ -7,8 +7,9 @@
  * - `name-mismatch`: a name the types and the runtime disagree on (capabilities, slots, State, Properties, Events), or
  *   the types and `plugin.docs` disagree on (every section, Methods included, field names, the number of parameters or
  *   payload positions, and the name of the type docs a `ref` names);
- * - `docs-conflict`: a named type documented differently in two places (two type docs with one name, or two inline
- *   docs of the same type, or a description beside a `ref` that differs from its type docs), so its one `$defs` entry cannot hold both;
+ * - `docs-conflict`: a named type documented two ways where one is needed (two type docs with one name, two
+ *   descriptions of the type, a description beside a `ref` that differs from its type docs included, or inline docs
+ *   that differ for a recursive type or in State, Properties, Methods or Events), so its one `$defs` entry cannot hold both;
  * - `unused-doc`: a description no output can show (at `raw`, `resolved` or `details` of a value that is not one named type);
  * - `no-docs`: the System was not imported (`--no-runtime`, `runtime: false`), so no prose was read at all.
  *

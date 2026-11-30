@@ -37,8 +37,12 @@ full where there is room.
 `defineTypeDocs<T>(name, docs)` documents a named object type once (its description and its fields); a field of that
 type refers to it with `ref`, and a recursive type refers to itself with a thunk (`items: { ref: () => conditionDocs }`,
 with the annotation `const conditionDocs: TypeDocs<Condition>`). Use the type's own name: it is the type's one `$defs`
-entry in generated schemas. A named type documented in two places must be documented the same way in both, so give a
-type used by several fields or plugins its `defineTypeDocs`.
+entry in generated schemas. Give a type used by several fields or plugins its `defineTypeDocs`. Inline docs that differ
+from place to place are kept where they are written in a config, a reason's `details` or another type's docs: the
+generated schemas then hold a copy of the type with those docs at that place, so plugins that share a config type can
+each say what its fields mean for them. The description of the type itself, the docs of a recursive type, and the docs
+of a type in State, Properties, Methods and Events must still be the same everywhere. A config with no field is documented
+with `raw: {}` and `resolved: {}`: a description there would describe nothing an output shows.
 
 <!-- sample: plugin-docs-shared-types run -->
 ```ts

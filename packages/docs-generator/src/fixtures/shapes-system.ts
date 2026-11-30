@@ -3,7 +3,8 @@
  * type behind an optional property and inside a written union, a recursive named type documented with a `ref` thunk,
  * aliases of an array and of a nullable number, a literal enum of numbers, an unnamed recursive type from a dependency
  * (Core's `JsonValue`), a list of widget references, and one named type used as both the raw and the resolved config
- * with the same docs. The constraints are prose in the descriptions: the schemas carry the shape only.
+ * with the same docs, a named type that is a member of a union documented by the union's type docs, and a config with no
+ * field. The constraints are prose in the descriptions: the schemas carry the shape only.
  */
 
 import type { JsonValue, TypeDocs, WidgetRef } from '@deviltea/widget-core'
@@ -16,6 +17,21 @@ export const ruleDocs: TypeDocs<Rule> = defineTypeDocs<Rule>('Rule', {
 	fields: {
 		field: { description: 'The field that must be filled in.' },
 		all: { description: 'Conditions that must all hold.', items: { ref: () => ruleDocs } },
+	},
+})
+
+/** A member of the union `Filter` with a name of its own: the union's type docs document its keys too. */
+export interface NameFilter {
+	readonly name: string
+}
+
+export type Filter = NameFilter | { readonly anyOf: readonly string[] }
+
+export const filterDocs = defineTypeDocs<Filter>('Filter', {
+	description: 'Which people are listed.',
+	fields: {
+		name: { description: 'List the person with this name.' },
+		anyOf: { description: 'List the people with any of these names.' },
 	},
 })
 
@@ -42,6 +58,7 @@ export interface FormRawConfig {
 	limit: MaybeCount
 	title: string
 	reviewers: readonly WidgetRef<'Form'>[]
+	filter?: Filter
 }
 
 /** The docs of the raw config, also used for the resolved one (the same type, documented the same way). */
@@ -62,6 +79,7 @@ const formConfigDocs = defineFieldDocs<FormRawConfig>()({
 		limit: { description: 'The limit, or `null` for none.' },
 		title: { description: 'The title.' },
 		reviewers: { description: 'The Forms that review this one.' },
+		filter: { description: 'Which people are listed; all of them when left out.', ref: filterDocs },
 	},
 })
 
@@ -118,4 +136,23 @@ export const FormPlugin = createWidgetPlugin('Form')
 	})
 	.done()
 
-export const shapesSystem = createWidgetSystem({ plugins: [FormPlugin] })
+/** A config with no field: `{}` documents it (a description there would describe nothing an output shows). */
+export type DoneConfig = Readonly<Record<never, never>>
+
+export interface DoneInterfaces {
+	config: { raw: DoneConfig | null, resolved: DoneConfig }
+}
+
+export const DonePlugin = createWidgetPlugin('Done')
+	.description('What is shown once the form is sent.')
+	.interfaces<DoneInterfaces>()
+	.config({
+		description: 'None: this widget has no setting.',
+		raw: defineFieldDocs<DoneConfig>()({}),
+		resolved: defineFieldDocs<DoneConfig>()({}),
+		validate: (input): input is DoneConfig | null => input === null || (typeof input === 'object' && !Array.isArray(input)),
+		resolve: () => ({}),
+	})
+	.done()
+
+export const shapesSystem = createWidgetSystem({ plugins: [FormPlugin, DonePlugin] })
