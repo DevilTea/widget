@@ -7,7 +7,7 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { surveySystem } from '../fixtures/survey-system'
 import { shapesSystem } from './fixtures/shapes-system'
 import { undocumentedSystem } from './fixtures/undocumented-system'
-import { applyRuntimeFacts, checkIr, collectRuntimeFacts, createFlatConverter, emitConfigSchema, emitDocs, emitFullSchema, emitLlmSchema, extractIr, FlatConversionError, generateFiles, validateSchema } from './index'
+import { applyRuntimeFacts, checkIr, collectRuntimeFacts, createFlatConverter, emitConfigSchema, emitDocs, emitFullSchema, emitLlmSchema, emitSkills, extractIr, FlatConversionError, generateFiles, validateSchema } from './index'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '../../..')
@@ -505,6 +505,17 @@ describe('shapes: named types behind optional properties, recursion, widget refe
 			.toEqual([])
 		expect(emitDocs(copy).plugins.Form!.config!.schema)
 			.toEqual(schema)
+		// A copy keeps the type's own description and its declaration, as the shared entry did.
+		expect(schema.description)
+			.toBe('The fields of the form and how they are shown. The raw config of a Form.')
+		const reference = Object.entries(emitSkills(copy, { fullSchema: '{}', llmSchema: '{}' }))
+			.find(([path]) => path.endsWith('source-json-authoring/references/form.md'))![1]
+		expect(reference)
+			.toContain('export interface FormRawConfig {')
+		expect(reference)
+			.toContain('- `title`: The title.')
+		expect(reference)
+			.toContain('- `FormRawConfig`: The raw config of a Form.')
 	})
 
 	it('still reports places of a recursive type that document it differently', () => {

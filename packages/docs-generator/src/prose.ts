@@ -328,6 +328,11 @@ export function applyPluginDocs(ir: SystemIr, runtime: RuntimeFacts): void {
 		if (node.fields === undefined)
 			return node
 		const keys = keysAt(member)
+		// A member without keys (a named array or dictionary) takes no `fields`.
+		if (keys.size === 0) {
+			const { fields: _fields, ...rest } = node
+			return rest
+		}
 		return { ...node, fields: Object.fromEntries(Object.entries(node.fields)
 			.filter(([key]) => keys.has(key))) }
 	}
@@ -639,6 +644,17 @@ export function applyPluginDocs(ir: SystemIr, runtime: RuntimeFacts): void {
 		applyNamedMembers(candidate.node, at as Shape, candidate.site, candidate.waived)
 		applyInline(candidate.node, at as Shape, candidate.site, { waived: candidate.waived, checkKeys: false, plugin })
 	}
+	// The type docs of every named type, before any is applied: a `ref` names type docs by the type's own name, so they
+	// are known up front, and the entry does not depend on whether a place or the type docs were reached first.
+	for (const plugin of ir.plugins) {
+		const docs = docsOf.get(plugin.type)
+		for (const [name, typeDocs] of Object.entries(docs?.types ?? {})) {
+			if (ir.types[name] !== undefined && !candidates.get(name)
+				?.some(candidate => candidate.typeDocs !== null)) {
+				addCandidate(name, { description: typeDocs.description, node: typeDocs, site: { plugin: plugin.type, path: `types.${name}` }, waived: typeDocs.description === null, checkKeys: true, typeDocs: name })
+			}
+		}
+	}
 	// The worklist grows while it runs: applying a type's docs reaches the named types inside it, and a place that
 	// documents a type already applied is resolved against that type's entry when it is found.
 	let resolved = 0
@@ -657,8 +673,6 @@ export function applyPluginDocs(ir: SystemIr, runtime: RuntimeFacts): void {
 		const inline = list.filter(candidate => candidate.typeDocs === null && hasNested(candidate))
 		const agreed = inline.every(candidate => nestedOf(candidate.node) === nestedOf(inline[0]!.node))
 		const pick = list.some(candidate => candidate.typeDocs !== null) || agreed || recursive.has(name) ? preferred(list) : undefined
-		const description = (list.find(candidate => candidate.typeDocs !== null && candidate.description !== undefined) ?? list.find(candidate => candidate.description !== undefined))?.description
-		type.doc = docOfDescription(description)
 		if (pick !== undefined) {
 			chosen.set(name, pick)
 			applyNamedMembers(pick.node, type.shape, pick.site, pick.waived)
@@ -666,6 +680,11 @@ export function applyPluginDocs(ir: SystemIr, runtime: RuntimeFacts): void {
 		}
 		for (const candidate of [...list])
 			resolve(name, candidate)
+	}
+	// The type's own description, once every place is known: from its type docs, or from a place that holds the type.
+	for (const [name, list] of candidates) {
+		const description = (list.find(candidate => candidate.typeDocs !== null && candidate.description !== undefined) ?? list.find(candidate => candidate.description !== undefined))?.description
+		ir.types[name]!.doc = docOfDescription(description)
 	}
 	// Conflicts: the places of a recursive type must say the same, since it has one $defs entry; so must the
 	// descriptions of every type.

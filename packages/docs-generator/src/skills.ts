@@ -6,7 +6,7 @@
  */
 
 import type { Doc, PluginIr, ReasonIr, Shape, SystemIr } from './ir'
-import { describeExpectation, describeWidgetRef, namedTypesOf, widgetRefOf } from './schema'
+import { copiedTypesOf, describeExpectation, describeWidgetRef, namedTypesOf, widgetRefOf } from './schema'
 
 function kebab(name: string): string {
 	return name.replace(/([a-z0-9])([A-Z])/g, '$1-$2')
@@ -82,11 +82,20 @@ function fieldLines(shape: Shape, indent: string, depth = 0): string[] {
 	return lines
 }
 
-/** The descriptions of named types and their fields, as a list (the excerpts above them carry no prose). */
-function typeNotes(ir: SystemIr, names: readonly string[]): string {
+/** Whether a field of the inline object types in `shape` has a description. */
+function hasFieldDocs(shape: Shape): boolean {
+	return inlineObjects(shape)
+		.some(object => object.properties.some(property => property.doc.summary !== ''))
+}
+
+/**
+ * The descriptions of named types and their fields, as a list (the excerpts above them carry no prose). A type whose
+ * places document it each in their own words has no field docs of its own: its fields are listed where it is used.
+ */
+function typeNotes(ir: SystemIr, names: readonly string[], withoutFields: ReadonlySet<string> = new Set()): string {
 	return names.map(name => ir.types[name])
 		.filter(type => type !== undefined)
-		.map(type => [`- \`${type.name}\`${type.doc.summary === '' ? '' : `: ${inline(type.doc)}`}`, ...fieldLines(type.shape, '  ')].join('\n'))
+		.map(type => [`- \`${type.name}\`${type.doc.summary === '' ? '' : `: ${inline(type.doc)}`}`, ...(hasFieldDocs(type.shape) && !withoutFields.has(type.name) ? fieldLines(type.shape, '  ') : [])].join('\n'))
 		.join('\n')
 }
 
@@ -111,13 +120,17 @@ function authoringReference(ir: SystemIr, plugin: PluginIr): string {
 		lines.push('This type takes no config. Leave `config` out.')
 	}
 	else {
-		const named = namedTypesOf(ir, plugin.config.rawShape)
+		// A copy of a named type (the docs of this plugin's place) is listed with its declaration; its fields below.
+		const referenced = namedTypesOf(ir, plugin.config.rawShape)
+		const copiedOnly = copiedTypesOf(ir, plugin.config.rawShape)
+			.filter(name => !referenced.includes(name))
+		const named = [...copiedOnly, ...referenced]
 		lines.push(prose(plugin.config.doc), '', plugin.config.omittable ? '`config` may be left out.' : '`config` is required.', '', `Raw config type: \`${plugin.config.rawText}\``, '', fence(TYPE_FENCE, typeExcerpt(ir, named) || `type Config = ${plugin.config.rawText}`))
 		const fields = fieldLines(plugin.config.rawShape, '')
 		if (fields.length > 0)
 			lines.push('', 'Fields:', '', ...fields)
 		if (named.length > 0)
-			lines.push('', 'Types:', '', typeNotes(ir, named))
+			lines.push('', 'Types:', '', typeNotes(ir, named, new Set(copiedOnly)))
 	}
 	lines.push('', '## Slots', '', slotList(plugin))
 	if (plugin.reasons !== null && plugin.reasons.length > 0)
