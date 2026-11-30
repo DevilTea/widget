@@ -192,4 +192,43 @@ describe('applyPluginDocs: the places of a named type', () => {
 		expect(range)
 			.toBe('Time range. A span. Optional: leave the key out when unused.')
 	})
+
+	it('applies type docs reached only through type docs that an earlier pass did not apply', () => {
+		// `Z`'s type docs are reached only through `Y`'s, which only `X`'s reach; Pick documents `Z` and `Y` inline first.
+		const shapes = { X: object(['y', ref('Y')]), Y: object(['z', ref('Z')]), Z: object(['a', string()]) }
+		const pick: PluginSpec = { type: 'Pick', raw: object(['z1', ref('Z')], ['z2', ref('Z')], ['y', ref('Y')]), docs: { fields: {
+			z1: { description: 'The z1.', fields: { a: { description: 'A.' } } },
+			z2: { description: 'The z2.', fields: { a: { description: 'B.' } } },
+			y: { description: 'The y.', fields: { z: { description: 'The z.', fields: { a: { description: 'Y inline a.' } } } } },
+		} } }
+		const holder: PluginSpec = { type: 'Holder', raw: object(['x', ref('X')]), docs: { fields: { x: { description: 'The x.', ref: 'X' } } }, types: {
+			X: { description: 'An X.', fields: { y: { description: 'The y.', ref: 'Y' } } },
+			Y: { description: 'A Y.', fields: { z: { description: 'The z.', ref: 'Z' } } },
+			Z: { description: 'A Z.', fields: { a: { description: 'The a.' } } },
+		} }
+		for (const order of [[pick, holder], [holder, pick]]) {
+			const ir = applied(order, shapes)
+			expect(ir.docsIssues)
+				.toEqual([])
+			expect((ir.types.Z!.shape as Extract<Shape, { kind: 'object' }>).properties[0]!.doc.summary)
+				.toBe('The a.')
+		}
+	})
+
+	it('copies a type in the docs of a State value\'s named type, whose entry the outputs show', () => {
+		// Sel's State `value: X` documents `X.y` (a `Y`) in its own words; `Y` is documented differently at Form's config.
+		const shapes = { X: object(['y', ref('Y')]), Y: object(['a', string()]) }
+		const form: PluginSpec = { type: 'Form', raw: object(['y1', ref('Y')], ['y2', ref('Y')]), docs: { fields: {
+			y1: { description: 'The y1.', fields: { a: { description: 'A.' } } },
+			y2: { description: 'The y2.', fields: { a: { description: 'B.' } } },
+		} } }
+		const sel: PluginSpec = { type: 'Sel', raw: object(), docs: {}, state: { shape: ref('X'), docs: { description: 'The value.', fields: { y: { description: 'The y.', fields: { a: { description: 'State a.' } } } } } } }
+		for (const order of [[form, sel], [sel, form]]) {
+			const ir = applied(order, shapes)
+			expect(ir.docsIssues)
+				.toEqual([])
+			expect(JSON.stringify(emitFullSchema(ir)))
+				.toContain('State a.')
+		}
+	})
 })

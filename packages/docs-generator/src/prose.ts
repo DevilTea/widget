@@ -191,13 +191,47 @@ function textOf(description: string | null | undefined): string {
 export function applyPluginDocs(ir: SystemIr, runtime: RuntimeFacts): void {
 	// The first pass finds the named types that a `ref` documents with their own type docs; the second applies with those
 	// type docs known before any type is applied, so the entry does not depend on the order places are reached in.
-	const reached = applyOnce(ir, runtime, new Set())
-	if (reached.size > 0)
-		applyOnce(ir, runtime, reached)
+	// Repeated until no pass reaches new type docs (type docs applied first can reach deeper ones): the set only grows,
+	// so this ends after at most one pass per named type.
+	let known = new Set<string>()
+	for (;;) {
+		const reached = applyOnce(ir, runtime, known)
+		if ([...reached].every(name => known.has(name)))
+			return
+		known = new Set([...known, ...reached])
+	}
 }
 
-/** Positions whose outputs show only the description, not nested fields: a copy there could show its docs nowhere. */
-const UNCOPYABLE = /^(?:state|properties|methods|events)\./
+/**
+ * The references in the values of State, Properties, Methods and Events, outside any named type: the docs object and
+ * the renderer reference show only the member's description there, so a copy's field docs would show nowhere.
+ */
+function memberReferences(ir: SystemIr): Set<Shape> {
+	const references = new Set<Shape>()
+	const visit = (shape: Shape): void => {
+		if (shape.kind === 'ref')
+			references.add(shape)
+		else if (shape.kind === 'array')
+			visit(shape.items)
+		else if (shape.kind === 'record')
+			visit(shape.value)
+		else if (shape.kind === 'union')
+			shape.members.forEach(visit)
+		else if (shape.kind === 'object')
+			[...shape.properties.map(property => property.shape), ...(shape.additional === undefined ? [] : [shape.additional])].forEach(visit)
+	}
+	for (const plugin of ir.plugins) {
+		for (const member of [...plugin.state, ...plugin.properties])
+			visit(member.shape)
+		for (const method of plugin.methods) {
+			method.params.forEach(param => visit(param.shape))
+			visit(method.returnShape)
+		}
+		for (const event of plugin.events)
+			event.payload.forEach(item => visit(item.shape))
+	}
+	return references
+}
 
 /** One application of `plugin.docs`; returns the named types a `ref` reached with type docs of their own name. */
 function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlySet<string>): Set<string> {
@@ -637,16 +671,27 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 	// A recursive type cannot be copied into a place (the copy would hold the type again), so its places must agree.
 	const recursive = recursiveTypeNames(ir)
 	const copied = new Set<Candidate>()
-	const copyable = (candidate: Candidate): boolean => candidate.at !== undefined && !UNCOPYABLE.test(candidate.site.path)
+	const uncopyable = memberReferences(ir)
+	const copyable = (candidate: Candidate): boolean => candidate.at !== undefined && !uncopyable.has(candidate.at)
 	/**
 	 * Inline docs that differ from the docs of the type's entry belong to their place: the reference there becomes a
 	 * copy of the type that holds them (a plugin documents a type it shares with others in its own words).
 	 */
 	const resolve = (name: string, candidate: Candidate): void => {
 		const at = candidate.at
-		if (at === undefined || at.kind !== 'ref' || !hasNested(candidate) || recursive.has(name) || !copyable(candidate))
+		if (at === undefined || at.kind !== 'ref' || !hasNested(candidate) || recursive.has(name))
 			return
 		const entry = chosen.get(name)
+		if (!copyable(candidate)) {
+			// Found after the type was applied, when every place before it was copied: it is the entry. With an entry, one
+			// that differs is a `docs-conflict` (below).
+			if (entry === undefined && processed.has(name)) {
+				chosen.set(name, candidate)
+				applyNamedMembers(candidate.node, ir.types[name]!.shape, candidate.site, candidate.waived)
+				applyInline(candidate.node, ir.types[name]!.shape, candidate.site, { waived: candidate.waived, checkKeys: false, plugin: docsOf.get(candidate.site.plugin)! })
+			}
+			return
+		}
 		if (entry !== undefined && nestedOf(entry.node) === nestedOf(candidate.node))
 			return
 		const copy = cloneShape(ir.types[name]!.shape)
