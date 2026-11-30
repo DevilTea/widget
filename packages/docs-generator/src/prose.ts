@@ -681,17 +681,11 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 		const at = candidate.at
 		if (at === undefined || at.kind !== 'ref' || !hasNested(candidate) || recursive.has(name))
 			return
-		const entry = chosen.get(name)
-		if (!copyable(candidate)) {
-			// Found after the type was applied, when every place before it was copied: it is the entry. With an entry, one
-			// that differs is a `docs-conflict` (below).
-			if (entry === undefined && processed.has(name)) {
-				chosen.set(name, candidate)
-				applyNamedMembers(candidate.node, ir.types[name]!.shape, candidate.site, candidate.waived)
-				applyInline(candidate.node, ir.types[name]!.shape, candidate.site, { waived: candidate.waived, checkKeys: false, plugin: docsOf.get(candidate.site.plugin)! })
-			}
+		// A place that cannot hold a copy is in a member's value, so it was found before any type was applied: the first
+		// one is the entry when places differ, and one that differs from the entry is a `docs-conflict` (below).
+		if (!copyable(candidate))
 			return
-		}
+		const entry = chosen.get(name)
 		if (entry !== undefined && nestedOf(entry.node) === nestedOf(candidate.node))
 			return
 		const copy = cloneShape(ir.types[name]!.shape)
