@@ -5,7 +5,8 @@
  *
  * Normative contract: DevilTea/widget Discussion #12, Core composition architecture topic. Historical source (migrated): diagnostic #10 consolidated handoff §12 ("automatically insert wrapped consumer Diagnostics
  * into the active operation-local collector"), §19 (disposal), §17 (alien-signals adapter disposal
- * bookkeeping); Discussion #12 C0R159 (callback-context lifetime).
+ * bookkeeping); Discussion #12, "Callback-context lifetime"
+ * (https://github.com/DevilTea/widget/discussions/12#discussioncomment-19092985).
  */
 
 import type { DedupeDescriptor } from './collector'

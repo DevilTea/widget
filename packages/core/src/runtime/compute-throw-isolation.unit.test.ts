@@ -1,7 +1,7 @@
 /**
  * Conformance: a Property `compute` that throws while a subscription re-evaluates it is isolated exactly
- * like a throwing external listener (Discussion #12 C0R16/C0R20: observers never block unrelated
- * observers or the operation that triggered them).
+ * like a throwing external listener: observers never block unrelated observers or the operation that
+ * triggered them (Discussion #12, https://github.com/DevilTea/widget/discussions/12#discussioncomment-19570145, point 5).
  *
  * - the write that triggered the re-evaluation (`RuntimeState.set`, a Method invocation, `resetState`)
  *   returns its normal `ExecutionResult`;

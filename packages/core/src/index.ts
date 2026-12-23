@@ -1,9 +1,9 @@
 /**
  * `@deviltea/widget-core` public contract.
  *
- * The current normative semantic contract lives in `DevilTea/widget` Discussion #12 under the Core
- * composition architecture topic. Historical diagnostic #10 decisions were migrated there and remain
- * provenance; current Discussion #12 amendments are authoritative over comments in this package.
+ * The normative semantic contract is the current state of the Core topics of `DevilTea/widget` Discussion #12
+ * (the opening comment of each topic), which is authoritative over comments in this package. The
+ * `diagnostic #10` decisions they cite are history; see `docs/migration/source-history.md`.
  */
 
 export type {
