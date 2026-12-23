@@ -61,6 +61,8 @@ export class WatcherScheduler {
 	/** The watchers to look at in the next pass, one byte each, and whether there is any. */
 	private readonly marked: Uint8Array
 	private hasMarked = false
+	/** Whether the outermost operation in progress marked a watcher itself, rather than an earlier one that was cut off. */
+	private markedNow = false
 	private queuedEvents: (() => void)[] = []
 	/** By watcher, the trigger values recorded last, and the exception reported for each that throws at the moment. */
 	private readonly recorded: unknown[][]
@@ -80,6 +82,7 @@ export class WatcherScheduler {
 	/** A State that the `on` of these watchers reads has changed. */
 	mark(indexes: readonly number[]): void {
 		this.hasMarked = true
+		this.markedNow = true
 		for (const index of indexes)
 			this.marked[index] = 1
 	}
@@ -90,11 +93,14 @@ export class WatcherScheduler {
 	 * that exception, and one that delivering the watchers' Events raises then (the emit guard, or a stack
 	 * overflow) is isolated. Inside another operation of this Runtime, or inside a pass, `fn` only adds to what is
 	 * settled there. A read-only Method that a Property invokes comes here too, and settles nothing: reading must
-	 * not write, even when an earlier operation left watchers marked.
+	 * not write, even when an earlier operation left watchers marked. The Property may be one of another Runtime,
+	 * which works with this one in its `compute`: what is written there settles as anywhere else.
 	 */
 	run<Result, Argument>(fn: (argument: Argument) => Result, argument: Argument): Result {
 		return runRuntimeOperation(() => {
 			startBatch()
+			if (this.operations === 0)
+				this.markedNow = false
 			++this.operations
 			let completed = false
 			try {
@@ -106,7 +112,7 @@ export class WatcherScheduler {
 				// A plain update first: it still runs when the stack is exhausted.
 				--this.operations
 				try {
-					if (this.hasMarked && this.operations === 0 && !this.settling && callbackScope.owner?.kind !== 'property')
+					if (this.hasMarked && this.operations === 0 && !this.settling && (this.markedNow || callbackScope.owner?.kind !== 'property'))
 						this.settleAfter(completed)
 				}
 				finally {

@@ -1516,9 +1516,10 @@ neither they nor a `get()` after the operation see a Runtime that is partly sett
 - The writes of one Method are compared once, when the Method ends. A Method that reads a State it does not write
   itself still sees the value from before the watchers.
 - Values are compared with `===`, and `NaN` equals itself. A Property that returns a new object at every evaluation
-  therefore triggers at every evaluation. To write a value and come back to the one before within one operation
-  triggers nothing.
-- The Properties in `on` are evaluated when a State they depend on is written, subscribed or not.
+  therefore triggers at every evaluation. To write a State and come back to the value before within one operation
+  triggers nothing, unless `on` reads it through such a Property.
+- The Properties in `on` are evaluated when the Runtime is created, when a State they depend on is written and at
+  `runtime.resetState()`, subscribed or not.
 - An Event of a watcher is delivered when all the watchers are done, before the State and Property subscribers. An
   Event that a Method emits itself is delivered at once, as always, and so before the watchers run.
 - A State inspection listener runs while the watchers do. When it writes State, the watchers are looked at once
@@ -2362,7 +2363,9 @@ copy.loadState(saved)
 of every State member, keyed by widget id and then member key. Members whose
 value is `null` are omitted, and so are widgets left with no entry. The shape is
 exactly what `loadState()` accepts, so the result can be loaded into another
-Runtime directly (see [Persisted documents](#persisted-documents)). The object is
+Runtime directly (see [Persisted documents](#persisted-documents)); with
+[watchers](#watchers), a value the user had edited after one may need
+[more than one load](#loading-state-loadstate). The object is
 owned by the caller, but the values inside it are the Runtime's own references,
 not clones. It throws `WidgetSystemRuntimeDisposedError` after `dispose()`.
 
@@ -2633,8 +2636,8 @@ runtime.dispose()
   which returns an unsubscribe function. A public event surface is
   subscribe-only.
 - Emit authority belongs to Widget implementation contexts: the `emit` object
-  passed to a Method's `execute`, limited to the Events that Method lists in
-  its `emits` (see [Methods](#methods)), and renderer adapters through
+  passed to the `execute` of a Method or a [watcher](#watchers), limited to the
+  Events it lists in its `emits` (see [Methods](#methods)), and renderer adapters through
   [`@deviltea/widget-core/integration`](#renderer-adapter-integration).
 - A Method that declares an Event in `emits`, and a Method that invokes one, is
   not read-only, so no Property may depend on it: reading a Property never emits
@@ -2740,7 +2743,8 @@ has changed.
 **What the aggregate does and does not contain.** It reports the latest
 completed diagnostics of each primitive, and a Property is lazy: its
 diagnostics exist only once it has been evaluated. A freshly created Runtime
-therefore reports no Property diagnostics, and a Property nobody read is
+therefore reports no Property diagnostics, except of what its
+[watchers](#watchers) read, and a Property nobody read is
 invisible, even if reading it would fail. `resetState()` deliberately does not
 clear retained Property, Method or watcher diagnostics either, so a retained diagnostic
 can describe a state that has since been reset until the Property is
@@ -3870,7 +3874,9 @@ the new Blueprint's `validate` rejects leaves that State at its `default`. If a
 State with a `default` can be cleared to `null`, take the snapshot with
 `{ includeNull: true }` (see [`snapshotState()`](#snapshotting-state-snapshotstate) for
 what that does to other `null` States), or the next Runtime starts it at its `default`
-again.
+again. A [watcher](#watchers) that the load triggers writes its State after the snapshot did,
+so a value the user had edited there is replaced: load the snapshot again to put it back (see
+[`loadState()`](#loading-state-loadstate) for how often).
 
 <!-- sample: state-carry-over run -->
 ```ts

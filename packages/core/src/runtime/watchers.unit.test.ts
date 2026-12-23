@@ -446,6 +446,65 @@ describe('one pass at the end of an operation', () => {
 			.toEqual(['b', ['a', 100]])
 	})
 
+	it('happens in a Runtime that the `compute` of another one works with', () => {
+		const inner = createWidgetPlugin('inner')
+			.description(undocumented)
+			.interfaces<{ state: { from: number, to: number }, methods: { write: (value: number) => void }, watchers: { double: void } }>()
+			.state(state => state
+				.from({ description, validate: accept, default: () => 1 })
+				.to({ description, validate: accept, default: () => 0 }))
+			.methods(methods => methods.write({
+				description,
+				params: [description],
+				registerDeps: ({ dep }) => ({ set: dep.self.state.set('from') }),
+				validateArgs: accept,
+				execute: ({ args, deps }) => void deps.set(args[0]),
+			}))
+			.watchers(watchers => watchers.double({
+				description,
+				registerDeps: ({ dep }) => ({ from: dep.self.state.get('from'), set: dep.self.state.set('to') }),
+				on: ({ deps }) => [deps.from],
+				immediate: true,
+				execute: ({ deps }) => {
+					const from = deps.from()
+					if (from.ok)
+						deps.set(from.value! * 2)
+				},
+			}))
+			.done()
+		const scratch = createWidgetSystem({ plugins: [inner] as const })
+			.createBlueprint({ id: 'inner', type: 'inner' })
+		if (scratch.status !== 'valid')
+			throw new Error('invalid')
+		const outer = createWidgetPlugin('outer')
+			.description(undocumented)
+			.interfaces<{ properties: { seen: unknown } }>()
+			.properties(properties => properties.seen({
+				description,
+				compute: () => {
+					const runtime = scratch.createRuntime()
+					const { state, methods } = runtime.getWidget('inner')!
+					const seen = [state.to.get()]
+					state.from.set(5)
+					seen.push(state.to.get())
+					methods.write(6)
+					seen.push(state.to.get())
+					runtime.loadState({ inner: { from: 7 } })
+					seen.push(state.to.get())
+					runtime.dispose()
+					return seen
+				},
+			}))
+			.done()
+		const blueprint = createWidgetSystem({ plugins: [outer] as const })
+			.createBlueprint({ id: 'outer', type: 'outer' })
+		if (blueprint.status !== 'valid')
+			throw new Error('invalid')
+		expect(blueprint.createRuntime()
+			.getWidget('outer')!.properties.seen.get())
+			.toEqual({ ok: true, value: [2, 10, 12, 14] })
+	})
+
 	it('disposing in the middle ends the pass', () => {
 		const { runtime, widget, onWriteOfA } = createBench()
 		const body = vi.fn()

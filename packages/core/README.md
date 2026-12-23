@@ -493,14 +493,14 @@ later occurrence is de-identified with its available subtree preserved.
 
 - Declared `events` are public notifications: subscribe through
   `widget.events[name].subscribe(listener)`. Delivery is synchronous and
-  depth-first for nested emits; a throwing public listener is isolated like every
+  depth-first for nested emits (the Events of watchers wait until all watchers are done); a throwing public listener is isolated like every
   other listener (the remaining listeners and the emitting Method still run, and
   the error is reported separately, see [Host requirements](#host-requirements)). A runaway loop (a listener that keeps
   re-invoking the emitting Method) is cut off once one Runtime's emits nest more
   than 128 deep: `WidgetSystemRuntimeReentrancyError` (a `RangeError`, code
   `emit-depth-exceeded`) unwinds to the call that started the loop. Events are
   host-facing and cannot be dependency targets. Emit authority belongs
-  to Method `execute` (`emit`, limited to the Events the Method lists in `emits`; a Method that
+  to the `execute` of a Method or watcher (`emit`, limited to the Events it lists in `emits`; a Method that
   emits is not read-only, so no Property may depend on it) and, for renderers, `@deviltea/widget-core/integration`.
   See [Events](https://deviltea.github.io/widget/packages/widget-core#events).
 - `widget.state[key].get()` returns `T | null` directly — it is not an
@@ -548,7 +548,7 @@ later occurrence is de-identified with its available subtree preserved.
   batch flushes once the method returns, so partial writes from nested method
   calls are not observed mid-flight by outside subscribers.
 - A failed dependency call adds a consumer-local `dependency-target-failed` /
-  `dependency-value-rejected` diagnostic to the calling Property or Method's
+  `dependency-value-rejected` diagnostic to the calling Property, Method or watcher's
   active diagnostic collector. Computing a fallback value after the failure
   does not make the operation succeed: the result is still `ok: false`. See
   [Dependency failures fail the consumer](https://deviltea.github.io/widget/packages/widget-core#dependency-failures-fail-the-consumer).
@@ -570,8 +570,8 @@ later occurrence is de-identified with its available subtree preserved.
   `subscribeDiagnostics()` observes that same aggregate, and none of these
   reads/subscriptions activate Property evaluation. Because Properties are lazy,
   the aggregate only contains diagnostics of Properties that have been
-  evaluated, and `resetState()` does not clear retained Property or Method
-  diagnostics. To validate a Runtime headlessly, read every Property you rely on
+  evaluated (a watcher's `on` evaluates those it reads at creation), and `resetState()` does not clear retained
+  Property, Method or watcher diagnostics. To validate a Runtime headlessly, read every Property you rely on
   before reading the aggregate (a runnable recipe is in
   [Runtime diagnostics](https://deviltea.github.io/widget/packages/widget-core#runtime-diagnostics)).
 - `runtime.dispose()` is idempotent. After disposal, `runtime.isDisposed` and

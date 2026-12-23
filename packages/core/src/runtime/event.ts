@@ -158,8 +158,8 @@ function methodEmitTemplate(pluginType: string, eventDefinitions: ReadonlyMap<Wi
 			Object.defineProperty(prototype, name, {
 				value: function undeclaredEmit(): never {
 					const owner = callbackScope.owner
-					// Only a running Method (or watcher, which is one here) can have declared anything: from anywhere else (after its callback, from
-					// a Property, after disposal) this is a retained callable.
+					// Only a running Method or watcher can have declared anything: from anywhere else (after its
+					// callback, from a Property, after disposal) this is a retained callable.
 					if (owner === null || owner.kind === 'property')
 						throwClosedCallbackMember('emit')
 					// A running Method that did declare the Event has its own callable for it, so this one is retained
