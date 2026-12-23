@@ -41,10 +41,11 @@ const summary = computed(() => props.problems.length === 0
 	? i18n.t('No problems')
 	: i18n.t(props.problems.length === 1 ? '{count} problem' : '{count} problems', { count: props.problems.length }))
 
-function loopNote(code: LabProblemCycle['code'], isOpen: boolean): string {
-	if (code === 'watcher-cycle')
-		return isOpen ? 'Core reports this loop once per watcher; hide those {count} diagnostics' : 'Core reports this loop once per watcher; show those {count} diagnostics'
-	return isOpen ? 'Core reports this loop once per Property; hide those {count} diagnostics' : 'Core reports this loop once per Property; show those {count} diagnostics'
+/** A watcher in two loops is reported in the first only, so a loop of watchers can have fewer diagnostics than members. */
+function loopNote(code: LabProblemCycle['code'], isOpen: boolean, count: number): string {
+	return code === 'watcher-cycle'
+		? i18n.t(isOpen ? 'Core reports this loop at its watchers; hide those {count} diagnostics' : 'Core reports this loop at its watchers; show those {count} diagnostics', { count })
+		: i18n.t(isOpen ? 'Core reports this loop once per Property; hide those {count} diagnostics' : 'Core reports this loop once per Property; show those {count} diagnostics', { count })
 }
 
 /** Moves keyboard focus to the first row (or the region itself when the list is empty). */
@@ -104,7 +105,7 @@ defineExpose({ focusList })
 							class="mt-0.5 shrink-0 rounded-full bg-elevated px-1.5 font-mono text-[11px] text-muted"
 						>{{ entry.problem.code ?? i18n.t('JSON syntax') }}</span>
 						<span class="min-w-0 flex-1">
-							<span class="block wrap-anywhere">{{ entry.problem.kind === 'syntax' ? `SyntaxError: ${entry.problem.message}` : entry.problem.message }}</span>
+							<span class="block wrap-anywhere whitespace-pre-line">{{ entry.problem.kind === 'syntax' ? `SyntaxError: ${entry.problem.message}` : entry.problem.message }}</span>
 							<span
 								v-if="entry.problem.locationLabel !== null"
 								class="block wrap-anywhere font-mono text-[11px] text-muted"
@@ -145,7 +146,7 @@ defineExpose({ focusList })
 								data-testid="problem-cycle-members"
 								class="block wrap-anywhere font-mono text-[11px] text-muted"
 							>{{ entry.members.join(', ') }}</span>
-							<span class="block text-[11px] text-muted">{{ i18n.t(loopNote(entry.code, open[entry.key] === true), { count: entry.problems.length }) }}</span>
+							<span class="block text-[11px] text-muted">{{ loopNote(entry.code, open[entry.key] === true, entry.problems.length) }}</span>
 						</span>
 					</button>
 					<ul
@@ -167,7 +168,7 @@ defineExpose({ focusList })
 							>
 								<span class="mt-0.5 shrink-0 rounded-full bg-elevated px-1.5 font-mono text-[11px] text-muted">{{ problem.code }}</span>
 								<span class="min-w-0 flex-1">
-									<span class="block wrap-anywhere">{{ problem.message }}</span>
+									<span class="block wrap-anywhere whitespace-pre-line">{{ problem.message }}</span>
 									<span
 										v-if="problem.locationLabel !== null"
 										class="block wrap-anywhere font-mono text-[11px] text-muted"

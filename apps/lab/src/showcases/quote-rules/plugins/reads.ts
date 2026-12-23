@@ -5,7 +5,8 @@
  * and the Graph show the whole pricing chain:
  *
  *   Item.line -> Quote.subtotalCents, Quote.totalQuantity
- *   Quote.subtotalCents, Quote.totalQuantity -> VolumeDiscount / RushSurcharge / Delivery `.adjustment` (Delivery through its own `free`)
+ *   Quote.subtotalCents, Quote.totalQuantity -> VolumeDiscount / RushSurcharge / Delivery `.adjustment`
+ *   RushSurcharge.enabled -> Delivery.rush, which a watcher of Delivery watches to set Delivery.method
  *   those adjustments -> Quote.taxableCents -> SalesTax.adjustment
  *   everything -> Quote.quote
  *
@@ -26,6 +27,10 @@ export const RULE_TYPES = [...PRE_TAX_RULE_TYPES, 'SalesTax'] as const
 export type RuleType = typeof RULE_TYPES[number]
 
 export type QuoteSlot = 'items' | 'rules'
+
+export function isBoolean(input: unknown): input is boolean {
+	return typeof input === 'boolean'
+}
 
 export function isNumber(input: unknown): input is number {
 	return typeof input === 'number' && Number.isFinite(input)

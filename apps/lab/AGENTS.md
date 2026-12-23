@@ -235,9 +235,10 @@ The app deploys to GitHub Pages together with `docs/site` (see "Deployment" belo
       `new URL('<literal>', import.meta.url)` as a reference that must stay inside the showcase directory (a case for a Worker
       URL was added to `showcase-isolation.unit.test.ts`), and Vite bundles the worker as its own chunk (`worker.format: 'es'` is
       already set for the ELK worker). A frame that cannot start a Worker shows "The worker is not available" and keeps working.
-    - **A watcher.** `Delivery`'s `preselect` watches its own Property `free` and moves State `method` to `courier` when the courier
-      becomes free and back to `pickup` when it stops; between those changes the customer's choice stands. `evaluateQuote()` therefore
-      writes the answers twice: the first pass may run the watcher, the second puts the request's `method` back.
+    - **A watcher.** `Delivery`'s `rushByCourier` watches its own Property `rush` (read from the `RushSurcharge`) and sets State `method` to
+      `courier` when rush is switched on; the customer can change it back. Its trigger is a switch on purpose: the quantity fields write at
+      every keystroke, so a watcher on the subtotal would run at the values in between and replace the customer's choice.
+      `evaluateQuote()` writes the answers twice: the first pass may run the watcher, the second puts the request's `method` back.
     - **A schema library through Standard Schema.** Every plugin's `config.validate` and every State `validate` is a Valibot schema
       (`schemas.ts`, the only file that imports it) turned into a Core predicate by `guard()` (`standard-schema.ts`, the pattern of the
       Core guide: one diagnostic per issue with the library's own message and path, `reason: 'standard-schema'`; a Promise throws; a
@@ -1592,7 +1593,7 @@ as `widget.member` labels) and `groupProblems()` turns two or more problems of o
 (`data-testid=problem-group`, `aria-expanded`, the code, "N members depend on each other in a loop" and the members in Core's order) and expanding it lists
 Core's own diagnostics, one `problem-row` each, code, message and location verbatim, each still a jump. Only the presentation is grouped: the list,
 the summary, `data-problem-count`, the header chip and the Blueprint panel's "All diagnostics" view keep Core's count and text (a cycle with a
-single diagnostic is an ordinary row). A `watcher-cycle` is grouped the same way by its shared `cycle` list, with the watchers as the members. The editor squiggles are not grouped either, but they are drawn per location, not per diagnostic: one per
+single diagnostic is an ordinary row). A `watcher-cycle` is grouped the same way by its shared `cycle` list, with the watchers as the members (the Graph and Relations mark cycles of Properties only, `inspection.invalidCycles`). The editor squiggles are not grouped either, but they are drawn per location, not per diagnostic: one per
 range, code and message (`problemMarkers()`, see "Precise locations for broken widget references"), so their count is not Core's.
 
 ### Problems in Structure (Lab UX phase 2, report item 12)

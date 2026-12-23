@@ -368,8 +368,8 @@ const zhTWPresentationMessages: Readonly<Record<string, string>> = {
 	'This value has other forms; the JSON view edits those.': '這個值還有其他形式；請到 JSON 檢視編輯。',
 
 	// Grouped cycle problems (issue #230 PR 3c, audit U16).
-	'Core reports this loop once per watcher; show those {count} diagnostics': 'Core 對循環中的每個 watcher 各回報一次；展開這 {count} 則 diagnostics',
-	'Core reports this loop once per watcher; hide those {count} diagnostics': 'Core 對循環中的每個 watcher 各回報一次；收合這 {count} 則 diagnostics',
+	'Core reports this loop at its watchers; show those {count} diagnostics': 'Core 在循環中的 watchers 上回報；展開這 {count} 則 diagnostics',
+	'Core reports this loop at its watchers; hide those {count} diagnostics': 'Core 在循環中的 watchers 上回報；收合這 {count} 則 diagnostics',
 	'{count} members depend on each other in a loop': '{count} 個 members 彼此循環依賴',
 	'Core reports this loop once per Property; show those {count} diagnostics': 'Core 對循環中的每個 Property 各回報一次；展開這 {count} 則 diagnostics',
 	'Core reports this loop once per Property; hide those {count} diagnostics': 'Core 對循環中的每個 Property 各回報一次；收合這 {count} 則 diagnostics',

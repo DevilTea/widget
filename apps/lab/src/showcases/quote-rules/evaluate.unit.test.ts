@@ -2,7 +2,7 @@
  * The headless JSON-in/JSON-out evaluation (`evaluate.ts`, the function the Web Worker runs), against REAL Runtimes.
  *
  * The invariant the showcase stands on: for any document and answers, the quote the evaluation returns is the very
- * JSON a live Runtime of the same document gives after the same answers were written. These tests write the answers
+ * JSON a live Runtime of the same document gives once it holds the same answers. These tests write the answers
  * into a live Runtime through the State API, read `quote.properties.quote` and `answers`, and compare with what the
  * evaluation made of the document and those answers, as JSON text.
  */
@@ -28,9 +28,9 @@ function liveRuntime(document: unknown, answers: Answers) {
 const scenarios: readonly { readonly name: string, readonly answers: Answers }[] = [
 	{ name: 'the document\'s own answers', answers: {} },
 	{ name: 'rush, courier and gloss flyers in another quantity', answers: { flyers: { quantity: 90, paper: 'gloss' }, rush: { enabled: true }, delivery: { method: 'courier' } } },
+	{ name: 'rush alone, for which the watcher chooses the courier', answers: { rush: { enabled: true } } },
+	{ name: 'rush and then pick-up: the watcher does not win over the later answer', answers: { rush: { enabled: true }, delivery: { method: 'pickup' } } },
 	{ name: 'free courier delivery on a big subtotal', answers: { poster: { quantity: 14 }, delivery: { method: 'courier' } } },
-	{ name: 'free courier delivery the watcher chose', answers: { poster: { quantity: 14 } } },
-	{ name: 'pick-up although the courier is free: the watcher does not win over the answer', answers: { poster: { quantity: 14 }, delivery: { method: 'pickup' } } },
 	{ name: 'a quantity just under a tier', answers: { flyers: { quantity: 47 } } },
 ]
 
@@ -59,7 +59,7 @@ describe('the same JSON as a live Runtime', () => {
 	})
 
 	it('keeps an answer the watcher would replace, whatever order the request lists the answers in', () => {
-		const evaluation = evaluateQuote({ quote: parsedPreset(), answers: { delivery: { method: 'pickup' }, poster: { quantity: 14 } } })
+		const evaluation = evaluateQuote({ quote: parsedPreset(), answers: { delivery: { method: 'pickup' }, rush: { enabled: true } } })
 		expect(evaluation.outcome.ok && evaluation.outcome.quote.adjustments.find(adjustment => adjustment.id === 'delivery'))
 			.toMatchObject({ applied: false, cents: 0, reason: null })
 	})

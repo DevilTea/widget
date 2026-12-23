@@ -156,7 +156,9 @@ function onNavigateToLocation(location: BlueprintDiagnosticLocation, inspection:
 				</button>
 			</div>
 
-			<div>{{ diagnostic.message }}</div>
+			<div class="whitespace-pre-line">
+				{{ diagnostic.message }}
+			</div>
 			<dl
 				:data-testid="`blueprint-diagnostic-location-${index}`"
 				class="m-0 text-[11px] font-lab-mono text-lab-text-muted"
