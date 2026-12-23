@@ -22,7 +22,7 @@ interface PluginSpec {
 
 /** A System of config-only plugins, in the order given, and the `plugin.docs` the runtime would report for it. */
 function system(plugins: readonly PluginSpec[], types: Record<string, Shape>): { ir: SystemIr, facts: RuntimeFacts } {
-	const capabilities = { config: true, slots: false, state: false, properties: false, methods: false, events: false }
+	const capabilities = { config: true, slots: false, state: false, properties: false, methods: false, watchers: false, events: false }
 	return {
 		ir: {
 			irVersion: 3,
@@ -38,6 +38,7 @@ function system(plugins: readonly PluginSpec[], types: Record<string, Shape>): {
 				state: plugin.state === undefined ? [] : [{ name: 'value', typeText: 'Value', shape: structuredClone(plugin.state.shape), doc: emptyDoc(), authorWritable: false }],
 				properties: [],
 				methods: [],
+				watchers: [],
 				events: [],
 				reasons: null,
 				typeNames: Object.keys(types),
@@ -57,7 +58,7 @@ function system(plugins: readonly PluginSpec[], types: Record<string, Shape>): {
 				state: plugin.state === undefined ? null : [{ name: 'value', authorWritable: false }],
 				properties: null,
 				events: null,
-				docs: { description: `A ${plugin.type}.`, config: { description: 'The config.', raw: plugin.docs, resolved: plugin.docs }, slots: null, state: plugin.state === undefined ? null : { value: plugin.state.docs }, properties: null, methods: null, events: null, reasons: null, types: plugin.types ?? {} },
+				docs: { description: `A ${plugin.type}.`, config: { description: 'The config.', raw: plugin.docs, resolved: plugin.docs }, slots: null, state: plugin.state === undefined ? null : { value: plugin.state.docs }, properties: null, methods: null, watchers: null, events: null, reasons: null, types: plugin.types ?? {} },
 			})),
 		},
 	}

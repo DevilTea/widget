@@ -22,10 +22,10 @@ function createRawFixture() {
 	return { pair, agent, request }
 }
 
-describe('protocol 1.0 and the 0.x major', () => {
-	it('is the first minor of major 1, and no 0.x version is compatible with it', () => {
+describe('protocol major 1 and the 0.x major', () => {
+	it('is protocol 1.1: compatible with 1.0, and with no 0.x version', () => {
 		expect(INSPECTOR_PROTOCOL_VERSION)
-			.toEqual({ major: 1, minor: 0 })
+			.toEqual({ major: 1, minor: 1 })
 		expect(isCompatibleProtocolVersion({ major: 0, minor: 5 }))
 			.toBe(false)
 		expect(isCompatibleProtocolVersion({ major: 1, minor: 0 }))

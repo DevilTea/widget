@@ -1,6 +1,6 @@
 ---
 name: survey-system-renderer-implementation
-description: "Implement Vue renderers for the surveySystem widget types with @deviltea/widget-vue: the registration chain, and each type's config, State, Properties, Methods, Events, slots and diagnostic reasons. The widget-vue-renderer skill explains the API."
+description: "Implement Vue renderers for the surveySystem widget types with @deviltea/widget-vue: the registration chain, and each type's config, State, Properties, Methods, watchers, Events, slots and diagnostic reasons. The widget-vue-renderer skill explains the API."
 ---
 
 # Implementing surveySystem renderers
@@ -29,8 +29,8 @@ plugin of its type.
 
 ## Types
 
-Each reference lists the type's resolved config, State (with `authorWritable`), Properties, Methods, Events, slots
-and diagnostic reasons, with their descriptions.
+Each reference lists the type's resolved config, State (with `authorWritable`), Properties, Methods, watchers, Events,
+slots and diagnostic reasons, with their descriptions.
 
 - `Survey`: `references/survey.md`
 - `Rating`: `references/rating.md`

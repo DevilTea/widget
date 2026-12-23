@@ -1,0 +1,302 @@
+/**
+ * Watchers at run time: one pass over them at the end of every host operation that changed a State some `on`
+ * reads, inside that operation's alien-signals batch, so that State and Property subscribers are notified after
+ * the pass and never see a partly settled Runtime.
+ *
+ * Nothing here is reactive. Dependency tracking, caching and State / Property notification stay with
+ * alien-signals; this module only decides which watchers to look at, in which order. The order and the set of
+ * watchers a State can affect come from the compiler (see `../blueprint/watchers`). `effect()` is not used for
+ * this: its queue is not topological and is shared with the subscribers.
+ *
+ * Normative contract: DevilTea/widget Discussion #12, "Watchers, and `loadState()` in place of
+ * `overrideStateDefaults`".
+ */
+
+import type { RuntimeWatcherDiagnostic } from '../diagnostic'
+import type { CompiledDependency, CompiledWatcherMember, InternalNodeId } from '../internal/contract'
+import type { RuntimeContext } from './context'
+import type { PrimitiveRegistryEntry } from './deps'
+import type { ExecutionParams } from './execution'
+import { setActiveSub, startBatch } from 'alien-signals'
+import { endBatchDeferringFlush, isRuntimeIdle, reportIsolatedException, reportTrackedReadException, runRuntimeOperation } from './adapter'
+import { callbackScope } from './context'
+import { buildWatcherResultDiagnostic } from './diagnostics'
+import { createExecution } from './execution'
+
+/**
+ * How many passes one operation makes. One is enough unless host code writes State during a pass, which only a
+ * State inspection listener can: it runs synchronously at the write. Such a listener could keep that up forever.
+ * Internal, not configurable.
+ */
+const MAX_PASSES = 100
+
+/** What a trigger that has no value compares as: a Property whose result is a failure, or whose `compute` throws. */
+const FAILED = Symbol('failed')
+
+/** Stands for "no exception reported": anything can be thrown, `undefined` included. */
+const NONE = Symbol('none')
+
+export interface WatcherPrimitive {
+	readonly compiled: CompiledWatcherMember
+	/** Tracked raw diagnostic-snapshot read. */
+	readonly getDiagnostics: () => readonly RuntimeWatcherDiagnostic[]
+	/** Runs `execute` once; its exception is the caller's to handle. */
+	readonly run: () => void
+}
+
+export function createWatcherPrimitive(context: RuntimeContext, compiled: CompiledWatcherMember, params: ExecutionParams): WatcherPrimitive {
+	const execution = createExecution<RuntimeWatcherDiagnostic>(context, params, 'watcher', (_value, input) => buildWatcherResultDiagnostic(params.widgetId, params.name, input))
+	return {
+		compiled,
+		getDiagnostics: execution.getDiagnostics,
+		run: () => void execution.execute(null),
+	}
+}
+
+export class WatcherScheduler {
+	/** Whether a pass is running: Events emitted meanwhile are queued (see {@link queueEvent}). */
+	settling = false
+	/** How many host operations are in progress, one inside the other: the outermost one runs the pass. */
+	private operations = 0
+	/** The watchers to look at in the next pass, one byte each, and whether there is any. */
+	private readonly marked: Uint8Array
+	private hasMarked = false
+	/** Whether the outermost operation in progress marked a watcher itself, rather than an earlier one that was cut off. */
+	private markedNow = false
+	private queuedEvents: (() => void)[] = []
+	/** By watcher, the trigger values recorded last, and the exception reported for each that throws at the moment. */
+	private readonly recorded: unknown[][]
+	private readonly reported: unknown[][]
+
+	/** `watchers` in the order they run. */
+	constructor(
+		private readonly context: RuntimeContext,
+		private readonly registry: ReadonlyMap<InternalNodeId, PrimitiveRegistryEntry>,
+		private readonly watchers: readonly WatcherPrimitive[],
+	) {
+		this.marked = new Uint8Array(watchers.length)
+		this.recorded = watchers.map(({ compiled }) => compiled.on.map(() => null))
+		this.reported = watchers.map(({ compiled }) => compiled.on.map(() => NONE))
+	}
+
+	/** A State that the `on` of these watchers reads has changed. */
+	mark(indexes: readonly number[]): void {
+		this.hasMarked = true
+		this.markedNow = true
+		for (const index of indexes)
+			this.marked[index] = 1
+	}
+
+	/**
+	 * Runs one operation (`set()`, a Method, `loadState()`, `widget.resetState()`) as one batch, with the pass before
+	 * the batch closes. The pass runs also when `fn` throws, for what it had written; the caller still receives
+	 * that exception, and one that delivering the watchers' Events raises then (the emit guard, or a stack
+	 * overflow) is isolated. Inside another operation of this Runtime, or inside a pass, `fn` only adds to what is
+	 * settled there. A read-only Method that a Property invokes comes here too, and settles nothing: reading must
+	 * not write, even when an earlier operation left watchers marked. The Property may be one of another Runtime,
+	 * which works with this one in its `compute`: what is written there settles as anywhere else.
+	 */
+	run<Result, Argument>(fn: (argument: Argument) => Result, argument: Argument): Result {
+		return runRuntimeOperation(() => {
+			startBatch()
+			if (this.operations === 0)
+				this.markedNow = false
+			++this.operations
+			let completed = false
+			try {
+				const result = fn(argument)
+				completed = true
+				return result
+			}
+			finally {
+				// A plain update first: it still runs when the stack is exhausted.
+				--this.operations
+				try {
+					if (this.hasMarked && this.operations === 0 && !this.settling && (this.markedNow || callbackScope.owner?.kind !== 'property'))
+						this.settleAfter(completed)
+				}
+				finally {
+					endBatchDeferringFlush()
+				}
+			}
+		})
+	}
+
+	/**
+	 * Runs `runtime.resetState()`: no watcher runs, whatever `restore` and the inspection listeners it reaches
+	 * write, and the triggers are recorded again.
+	 */
+	restore(restore: (writtenOnly: boolean) => void): void {
+		const writtenOnly = isRuntimeIdle()
+		runRuntimeOperation(() => {
+			startBatch()
+			++this.operations
+			try {
+				restore(writtenOnly)
+				this.detached(() => {
+					for (let index = 0; index < this.watchers.length && !this.context.isDisposed(); index++)
+						this.recordTriggers(index)
+				})
+				this.unmarkAll()
+			}
+			finally {
+				--this.operations
+				endBatchDeferringFlush()
+			}
+		})
+	}
+
+	/**
+	 * Records the triggers and runs the `immediate` watchers, once, when the Runtime is created. An exception of one
+	 * leaves `createRuntime()`, like one of a `default`. Nobody can have subscribed yet, so the queued Events are
+	 * dropped.
+	 */
+	initialize(): void {
+		runRuntimeOperation(() => {
+			startBatch()
+			this.settling = true
+			try {
+				this.detached(() => {
+					this.watchers.forEach((watcher, index) => {
+						this.recordTriggers(index)
+						if (watcher.compiled.definition.immediate === true)
+							watcher.run()
+					})
+				})
+			}
+			finally {
+				this.settling = false
+				this.queuedEvents = []
+				this.unmarkAll()
+				endBatchDeferringFlush()
+			}
+		})
+	}
+
+	/** Keeps an Event emitted during a pass until the pass is over. */
+	queueEvent(deliver: () => void): void {
+		this.queuedEvents.push(deliver)
+	}
+
+	private unmarkAll(): void {
+		this.marked.fill(0)
+		this.hasMarked = false
+	}
+
+	/** Settles an operation. When its own exception is on the way to the host, none of this may replace it. */
+	private settleAfter(completed: boolean): void {
+		try {
+			this.settle()
+		}
+		catch (error) {
+			if (completed)
+				throw error
+			reportIsolatedException(error)
+		}
+	}
+
+	/** Makes the pass, then delivers the Events its watchers emitted, in order. */
+	private settle(): void {
+		this.settling = true
+		let events: (() => void)[]
+		try {
+			this.detached(() => this.runPasses())
+		}
+		finally {
+			this.settling = false
+			events = this.queuedEvents
+			this.queuedEvents = []
+		}
+		for (const deliver of events) {
+			if (this.context.isDisposed())
+				return
+			deliver()
+		}
+	}
+
+	/**
+	 * A watcher's writes only mark watchers after it, so one pass looks at everything they mark. What is left
+	 * marked behind it was written by host code and takes another pass.
+	 */
+	private runPasses(): void {
+		for (let pass = 0; this.hasMarked; pass++) {
+			if (pass === MAX_PASSES) {
+				reportIsolatedException(new RangeError(`The watchers of a Runtime ran for ${MAX_PASSES} passes within one operation, because State kept being written while they ran. They continue with the next operation. The usual cause is a State inspection listener that writes State.`))
+				return
+			}
+			for (let index = this.marked.indexOf(1); index !== -1; index = this.marked.indexOf(1, index + 1)) {
+				if (this.context.isDisposed())
+					return
+				this.marked[index] = 0
+				if (!this.recordTriggers(index))
+					continue
+				try {
+					this.watchers[index]!.run()
+				}
+				catch (error) {
+					// Nobody called the watcher: the writer of an unrelated State must not receive this.
+					reportIsolatedException(error)
+				}
+			}
+			this.hasMarked = this.marked.includes(1)
+		}
+	}
+
+	/** Reads the triggers of a watcher, records them, and says whether one differs from the value recorded last. */
+	private recordTriggers(index: number): boolean {
+		const { on } = this.watchers[index]!.compiled
+		const recorded = this.recorded[index]!
+		let changed = false
+		for (let position = 0; position < on.length; position++) {
+			const value = this.readTrigger(index, position, on[position]!)
+			const previous = recorded[position]
+			// `===`, except that NaN equals itself: it would otherwise trigger at every operation.
+			if (value !== previous && !(Number.isNaN(value) && Number.isNaN(previous))) {
+				recorded[position] = value
+				changed = true
+			}
+		}
+		return changed
+	}
+
+	private readTrigger(index: number, position: number, leaf: CompiledDependency): unknown {
+		// An optional dependency without a target: `null`, as its read in `execute` gives.
+		if (leaf.status !== 'resolved')
+			return null
+		const { operation } = leaf.reference
+		const entry = this.registry.get(leaf.targetNodeId)!
+		if (operation.type === 'state-get')
+			return entry.state.get(operation.key)!.internal.get()
+		if (operation.type !== 'property-get')
+			throw new Error(`widget-core: internal error — a ${operation.type} dependency reached the triggers of a watcher.`)
+		try {
+			const result = entry.properties.get(operation.name)!.internal.getResult()
+			this.reported[index]![position] = NONE
+			return result.ok ? result.value : FAILED
+		}
+		catch (error) {
+			// A Property keeps the exception of its `compute` and rethrows it at every read: report a new one only.
+			const reported = this.reported[index]!
+			if (reported[position] !== error) {
+				reported[position] = error
+				reportTrackedReadException(error)
+			}
+			return FAILED
+		}
+	}
+
+	/** Runs `fn` as code of Core: whatever callback or reactive scope the operation was called from does not reach it. */
+	private detached(fn: () => void): void {
+		const previousOwner = callbackScope.owner
+		callbackScope.owner = null
+		const previousSub = setActiveSub(undefined)
+		try {
+			fn()
+		}
+		finally {
+			// The plain assignment first: it still runs when the stack is exhausted.
+			callbackScope.owner = previousOwner
+			setActiveSub(previousSub)
+		}
+	}
+}

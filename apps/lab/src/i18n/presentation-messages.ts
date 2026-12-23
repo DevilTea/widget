@@ -34,6 +34,7 @@ const zhTWPresentationMessages: Readonly<Record<string, string>> = {
 	'State': 'State',
 	'Properties': 'Properties',
 	'Methods': 'Methods',
+	'Watchers': 'Watchers',
 	'Slots': 'Slots',
 	'Select an authored widget to see its editable scalar config fields.': '選取 authored widget 以查看可編輯的 scalar config 欄位。',
 	'No existing scalar config fields on this widget.': '這個 widget 沒有現有的 scalar config 欄位。',

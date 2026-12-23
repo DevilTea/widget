@@ -21,6 +21,7 @@ import type {
 	CompiledPropertyMember,
 	CompiledRawSlot,
 	CompiledStateMember,
+	CompiledWatcherMember,
 	InternalNodeId,
 	ResolvedBlueprintWidgetNode,
 	WidgetLocation,
@@ -62,6 +63,7 @@ export interface WorkingNode<Plugins extends AnyWidgetPluginTuple = AnyWidgetPlu
 	/** Filled later by the dependency-resolution pass. */
 	readonly properties: Map<WidgetMemberKey, CompiledPropertyMember>
 	readonly methods: Map<WidgetMemberKey, CompiledMethodMember>
+	readonly watchers: Map<WidgetMemberKey, CompiledWatcherMember>
 	/** Mutable shell during construction, frozen `BlueprintWidgetNode` once `.slots` is filled. */
 	publicNode: BlueprintWidgetNode<Plugins>
 }
@@ -204,6 +206,7 @@ function buildNode(
 		state: new Map(),
 		properties: new Map(),
 		methods: new Map(),
+		watchers: new Map(),
 		publicNode,
 	}
 	ctx.nodes.push(working)

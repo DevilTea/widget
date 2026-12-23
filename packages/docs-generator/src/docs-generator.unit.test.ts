@@ -747,7 +747,7 @@ describe('--check', () => {
 		expect(result.documented)
 			.toBe(result.members)
 		expect(result.members)
-			.toBe(69)
+			.toBe(70)
 	})
 
 	it('reports each undocumented marker with its plugin and docs path', () => {
@@ -778,12 +778,14 @@ describe('--check', () => {
 			;(survey.methods as Record<string, unknown>).extra = { description: 'Not a Method of the types.' }
 			fieldsOf(rating.config!.raw).colour = { description: 'Not a field of the types.' }
 			delete fieldsOf(rating.config!.raw).scale
+			delete (survey.watchers as Record<string, unknown>).reopen
 			rating.methods!.rate!.params = [{ description: 'The value.' }, { description: 'One too many.' }]
 		})
 		expect(problems.map(problem => [problem.kind, problem.where]))
 			.toEqual([
 				['name-mismatch', 'Survey: state'],
 				['name-mismatch', 'Survey: methods'],
+				['name-mismatch', 'Survey: watchers'],
 				['name-mismatch', 'Rating: config.raw.fields.colour'],
 				['missing-doc', 'Rating: config.raw.fields.scale'],
 				['name-mismatch', 'Rating: methods.rate.params'],
@@ -792,6 +794,7 @@ describe('--check', () => {
 			.toEqual([
 				'Survey: state: declared in the types but not in plugin.docs: submitted.',
 				'Survey: methods: in plugin.docs but not declared in the types: extra.',
+				'Survey: watchers: declared in the types but not in plugin.docs: reopen.',
 				'Rating: config.raw.fields.colour documents a field the type does not have.',
 				'Rating: config.raw.fields.scale is missing: the type declares the field "scale".',
 				'Rating: methods.rate.params has 2 entries, but the types declare 1 position(s).',
@@ -906,6 +909,7 @@ describe('emitDocs', () => {
 				state: { submitted: { summary: 'Whether the survey was sent.', type: 'boolean', authorWritable: false } },
 				properties: { progress: { type: 'number', summary: 'The share of answered questions, from 0 to 1.', tags: {} } },
 				methods: { submit: { signature: 'submit(): boolean', params: [], returns: { type: 'boolean', summary: 'Whether the survey was sent by this call.' } } },
+				watchers: { reopen: { summary: 'Opens the survey again when the share of answered questions changes after it was sent.', remarks: '' } },
 				events: { submitted: { summary: 'The survey was sent.', payload: [{ label: 'summary', type: 'SubmitSummary', summary: 'How many questions were answered, of how many.' }] } },
 				reasons: { 'empty-title': { details: null }, 'too-many-questions': { details: '{ max: number; count: number; }' } },
 			})
@@ -925,7 +929,7 @@ describe('emitDocs', () => {
 
 	it('writes null for an undeclared capability', () => {
 		expect(emitDocs(ir).plugins.Note)
-			.toMatchObject({ slots: null, state: null, properties: null, methods: null, events: null, reasons: null })
+			.toMatchObject({ slots: null, state: null, properties: null, methods: null, watchers: null, events: null, reasons: null })
 	})
 })
 

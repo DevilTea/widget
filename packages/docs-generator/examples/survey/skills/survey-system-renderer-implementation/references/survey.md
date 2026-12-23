@@ -31,6 +31,12 @@ The root of a survey document. It counts the answered questions through the `que
 Sends the survey.
 - Returns `boolean`: Whether the survey was sent by this call. Through `useMethods()` the call returns `boolean | null`: `null` when it failed (read `useMethodDiagnostics().submit`).
 
+## Watchers
+
+They run by themselves when what they watch changes, and write State or emit Events. The renderer cannot call them and needs no code for them.
+
+- `reopen`: Opens the survey again when the share of answered questions changes after it was sent.
+
 ## Events
 
 - `submitted(summary: SubmitSummary)`: The survey was sent.
@@ -46,7 +52,7 @@ Render each with `<WidgetSlot name="...">` from this widget's `useWidget()` resu
 
 ## Diagnostic reasons
 
-The diagnostics of this type's State, Properties and Methods are a union discriminated by `reason`: `details` is present exactly when the reason has a payload, and has its type.
+The diagnostics of this type's State, Properties, Methods and watchers are a union discriminated by `reason`: `details` is present exactly when the reason has a payload, and has its type.
 
 - `empty-title` (no `details`): The title has no language.
 - `too-many-questions` (`details: { max: number; count: number; }`): The `questions` slot holds more questions than `maxQuestions` allows.

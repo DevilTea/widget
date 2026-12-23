@@ -66,7 +66,7 @@ function snapshotWithDetails(details: unknown) {
 			widgetType: 't',
 			sourceSlots: [],
 			diagnostics: [{ code: 'invalid-widget-config', message: 'bad', location: { type: 'widget', nodeId: 0 }, reason: 'why', details }],
-			capabilities: { config: true, slots: false, state: false, properties: false, methods: false, events: false },
+			capabilities: { config: true, slots: false, state: false, properties: false, methods: false, watchers: false, events: false },
 			semanticSlots: [],
 			state: [],
 			properties: [],

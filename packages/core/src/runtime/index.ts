@@ -3,7 +3,7 @@
  *
  * Builds an executable `WidgetSystemRuntime` from a valid Blueprint's compiled internals: initializes state
  * (its `default`, validated through the authoritative `attemptSet`, else `null`), materializes dependency
- * callables, creates Property/Method primitives, assembles RuntimeWidget objects and wires the
+ * callables, creates Property/Method/watcher primitives, runs the `immediate` watchers, assembles RuntimeWidget objects and wires the
  * deterministic aggregate.
  *
  * Normative contract: DevilTea/widget Discussion #12, Core composition architecture topic. Historical source (migrated): diagnostic #10 consolidated handoff §11 (Runtime creation/initialization pipeline).
@@ -20,6 +20,7 @@ import type {
 import type { AnyWidgetPluginTuple } from '../plugin'
 import type { WidgetId, WidgetMemberKey } from '../types'
 import type { PrimitiveRegistryEntry } from './deps'
+import type { WatcherPrimitive } from './watchers'
 import { startBatch } from 'alien-signals'
 import { readCompiledBlueprint } from '../internal/contract'
 import { readWidgetPluginDefinition } from '../plugin'
@@ -34,6 +35,7 @@ import { createMethodPrimitive } from './method'
 import { createPropertyPrimitive } from './property'
 import { createStateLedger, createStatePrimitive, restoreInitialState } from './state'
 import { assertSyncValue } from './sync'
+import { createWatcherPrimitive, WatcherScheduler } from './watchers'
 import { buildRuntimeWidget } from './widget'
 
 /**
@@ -62,7 +64,10 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 		properties: Map<string, ReturnType<typeof createPropertyPrimitive>>
 		methods: Map<string, ReturnType<typeof createMethodPrimitive>>
 		events: Map<string, ReturnType<typeof createEventPrimitive>>
+		watchers: Map<string, WatcherPrimitive> | null
 	}>()
+
+	const { watchers: compiledWatchers, watchersByState } = compiled.analysis
 
 	// The live diagnostic aggregate has to exist before the primitives that report into it.
 	const aggregate = createRuntimeAggregate(context, compiled, registry)
@@ -91,6 +96,7 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 			properties: new Map<string, ReturnType<typeof createPropertyPrimitive>>(),
 			methods: new Map<string, ReturnType<typeof createMethodPrimitive>>(),
 			events: new Map<string, ReturnType<typeof createEventPrimitive>>(),
+			watchers: null,
 		}
 		registry.set(nodeId, entry)
 
@@ -118,6 +124,7 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 				buildConfigFragment,
 				onDiagnosticsCommitted,
 				ledger: stateLedger,
+				triggers: compiledWatchers.length === 0 ? null : watchersByState.get(`${nodeId}:${key}`) ?? null,
 			})
 			entry.state.set(key, primitive)
 		}
@@ -162,7 +169,7 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 		}
 	}
 
-	// 4. Create the property computed/diagnostics + 5. method wrappers. Each member materializes its
+	// 4. Create the property computed/diagnostics + 5. method wrappers and watchers. Each member materializes its
 	// dependency callables from the compiled tree on its first evaluation or invocation.
 	for (let nodeId = 0; nodeId < compiled.nodes.length; nodeId++) {
 		const node = compiled.nodes[nodeId]
@@ -179,7 +186,7 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 
 		for (const member of node.properties.values()) {
 			const { name } = member
-			const owner = createCallbackOwner(null, null)
+			const owner = createCallbackOwner('property', null, null)
 
 			const primitive = createPropertyPrimitive(context, {
 				widgetId: node.id,
@@ -200,7 +207,7 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 
 		for (const member of node.methods.values()) {
 			const { name } = member
-			const owner = createCallbackOwner(node.id, name, member.definition.emits)
+			const owner = createCallbackOwner('method', node.id, name, member.definition.emits)
 
 			const primitive = createMethodPrimitive(context, {
 				widgetId: node.id,
@@ -220,9 +227,41 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 			})
 			entry.methods.set(name, primitive)
 		}
+
+		if (node.watchers.size > 0) {
+			entry.watchers = new Map()
+			for (const [name, watcher] of node.watchers) {
+				entry.watchers.set(name, createWatcherPrimitive(context, watcher, {
+					widgetId: node.id,
+					name,
+					definition: watcher.definition,
+					buildConfigFragment,
+					selfNode: node.publicNode,
+					blueprintView,
+					depsTree: watcher.deps,
+					registry,
+					nodes: compiled.nodes,
+					pluginType: node.type,
+					eventDefinitions: definition.events,
+					events: definition.events === null ? null : entry.events,
+					owner: createCallbackOwner('watcher', node.id, name, watcher.definition.emits),
+					onDiagnosticsCommitted,
+				}))
+			}
+		}
 	}
 
-	// 6. Build the RuntimeWidgets (the live Runtime-level diagnostic aggregate was created up front).
+	// 6. Create the watchers and run the `immediate` ones. What they leave behind is part of the State that
+	// `resetState()` restores.
+	if (compiledWatchers.length > 0) {
+		const scheduler = new WatcherScheduler(context, registry, compiledWatchers.map(watcher => registry.get(watcher.nodeId)!.watchers!.get(watcher.name)!))
+		context.watchers = scheduler
+		scheduler.initialize()
+		for (const state of stateLedger.states)
+			state.captureInitial()
+	}
+
+	// 7. Build the RuntimeWidgets (the live Runtime-level diagnostic aggregate was created up front).
 	const runtimeWidgetsByNodeId = new Map<InternalNodeId, unknown>()
 	const nodeIdByRuntimeWidget = new Map<object, InternalNodeId>()
 	for (let nodeId = 0; nodeId < compiled.nodes.length; nodeId++) {
@@ -249,26 +288,38 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 	}
 
 	function resetState(): void {
-		restoreInitialState(context, stateLedger, 0, stateLedger.states.length)
+		const restore = (writtenOnly?: boolean): void => restoreInitialState(context, stateLedger, 0, stateLedger.states.length, writtenOnly)
+		if (context.watchers === null)
+			restore()
+		else
+			context.watchers.restore(restore)
 	}
 
 	function loadState(values: Readonly<Record<WidgetId, Readonly<Record<WidgetMemberKey, unknown>>>>): readonly LoadStateDiagnostic[] {
 		context.assertActive()
 		// Everything the caller passed is read before the first write.
 		const { candidates, diagnostics } = resolveStateValues(compiled, values)
-		runRuntimeWrite(() => {
-			startBatch()
-			try {
-				for (const { nodeId, key, value } of candidates) {
-					// As in every `set()`: the `validate` of an earlier value may have disposed the Runtime.
-					context.assertActive()
-					registry.get(nodeId)!.state.get(key)!.internal.attemptSet(value)
+		const write = (): void => {
+			for (const { nodeId, key, value } of candidates) {
+				// As in every `set()`: the `validate` of an earlier value may have disposed the Runtime.
+				context.assertActive()
+				registry.get(nodeId)!.state.get(key)!.internal.attemptSet(value)
+			}
+		}
+		if (context.watchers === null) {
+			runRuntimeWrite(() => {
+				startBatch()
+				try {
+					write()
 				}
-			}
-			finally {
-				endBatchDeferringFlush()
-			}
-		})
+				finally {
+					endBatchDeferringFlush()
+				}
+			})
+		}
+		else {
+			context.watchers.run(write, undefined)
+		}
 		return diagnostics
 	}
 
@@ -296,7 +347,7 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 		return snapshot
 	}
 
-	// 7. Finalize Runtime.
+	// 8. Finalize Runtime.
 	const runtime = {
 		blueprint,
 		get isDisposed() {

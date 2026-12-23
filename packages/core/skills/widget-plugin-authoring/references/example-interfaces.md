@@ -52,6 +52,10 @@ export interface SurveyInterfaces {
 	methods: {
 		submit: () => boolean
 	}
+	// Each watcher is a name; what it reads, triggers on and writes is declared in the builder.
+	watchers: {
+		reopen: void
+	}
 	events: {
 		submitted: [summary: SubmitSummary]
 	}

@@ -83,6 +83,7 @@ function pluginDocs(ir: SystemIr, plugin: PluginIr): WidgetPluginDocs {
 			params: method.params.map(param => ({ name: param.name, type: param.typeText, optional: param.optional, summary: param.doc })),
 			returns: { type: method.returnText, summary: method.returnsDoc },
 		})),
+		watchers: section(plugin.capabilities.watchers, plugin.watchers, watcher => text(watcher.doc)),
 		events: section(plugin.capabilities.events, plugin.events, event => ({ ...text(event.doc), payload: event.payload.map(item => ({ label: item.label, type: item.typeText, summary: item.doc })) })),
 		reasons: plugin.reasons === null ? null : section(true, plugin.reasons, reason => ({ ...text(reason.doc), details: reason.payload?.typeText ?? null })),
 	}

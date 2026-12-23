@@ -16,6 +16,7 @@
 				"state": true,
 				"properties": true,
 				"methods": true,
+				"watchers": true,
 				"events": true
 			},
 			"config": {
@@ -158,6 +159,15 @@
 					}
 				}
 			],
+			"watchers": [
+				{
+					"name": "reopen",
+					"doc": {
+						"summary": "Opens the survey again when the share of answered questions changes after it was sent.",
+						"remarks": ""
+					}
+				}
+			],
 			"events": [
 				{
 					"name": "submitted",
@@ -244,6 +254,7 @@
 				"state": true,
 				"properties": true,
 				"methods": true,
+				"watchers": false,
 				"events": true
 			},
 			"config": {
@@ -373,6 +384,7 @@
 					}
 				}
 			],
+			"watchers": [],
 			"events": [
 				{
 					"name": "rated",
@@ -459,6 +471,7 @@
 				"state": true,
 				"properties": true,
 				"methods": true,
+				"watchers": false,
 				"events": true
 			},
 			"config": {
@@ -650,6 +663,7 @@
 					}
 				}
 			],
+			"watchers": [],
 			"events": [
 				{
 					"name": "changed",
@@ -718,6 +732,7 @@
 				"state": false,
 				"properties": false,
 				"methods": false,
+				"watchers": false,
 				"events": false
 			},
 			"config": {
@@ -767,6 +782,7 @@
 			"state": [],
 			"properties": [],
 			"methods": [],
+			"watchers": [],
 			"events": [],
 			"reasons": null,
 			"typeNames": [
@@ -916,7 +932,7 @@
 	"prose": true,
 	"docsIssues": [],
 	"docsCount": {
-		"descriptions": 69,
-		"documented": 69
+		"descriptions": 70,
+		"documented": 70
 	}
 }

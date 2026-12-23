@@ -289,6 +289,7 @@ interface WidgetInterfaces {
 	state?: Record<any, any>
 	properties?: Record<any, any>
 	methods?: Record<any, (...args: any[]) => any>
+	watchers?: Record<any, void>
 	events?: Record<any, readonly any[]>
 	reasons?: Record<any, any>
 }
@@ -367,7 +368,7 @@ const plugin = createWidgetPlugin('label')
 	.done()
 
 console.log(plugin.capabilities)
-// { config: false, slots: false, state: true, properties: false, methods: false, events: false }
+// { config: false, slots: false, state: true, properties: false, methods: false, watchers: false, events: false }
 ```
 
 The type is `WidgetPluginCapabilities`:
@@ -379,6 +380,7 @@ interface WidgetPluginCapabilities {
 	readonly state: boolean
 	readonly properties: boolean
 	readonly methods: boolean
+	readonly watchers: boolean
 	readonly events: boolean
 }
 ```
@@ -397,7 +399,7 @@ names. It contains no prose, no schema and no Blueprint or Runtime state.
 ### Builder phase order
 
 ```text
-description -> interfaces -> config? -> slots? -> structure? -> state? -> properties? -> methods? -> events? -> reasons? -> done
+description -> interfaces -> config? -> slots? -> structure? -> state? -> properties? -> methods? -> watchers? -> events? -> reasons? -> done
 ```
 
 ```ts
@@ -410,6 +412,7 @@ createWidgetPlugin('counter')
 	.state(state => state /* ... */) // only if `state` is declared
 	.properties(properties => properties /* ... */) // only if `properties` is declared
 	.methods(methods => methods /* ... */) // only if `methods` is declared
+	.watchers(watchers => watchers /* ... */) // only if `watchers` is declared
 	.events({ /* one docs entry per Event */ }) // only if `events` is declared
 	.reasons({ /* one docs entry per reason */ }) // only if `reasons` is declared
 	.done()
@@ -436,6 +439,7 @@ describes (see [Documentation in the builder](#documentation-in-the-builder)):
 | `.slots()` | `description` in each slot definition |
 | `.state()`, `.properties()` | `description` in each member definition, plus the field docs of its value type |
 | `.methods()` | `description`, `params` (one entry per parameter, by position) and `returns` in each Method definition |
+| `.watchers()` | `description` in each watcher definition |
 | `.events()` | one entry per Event: `description` and `payload` (one entry per payload position) |
 | `.reasons()` | one entry per reason: `description` and `details` (the field docs of its payload) |
 
@@ -458,7 +462,7 @@ shape of what you declare is checked at runtime, though
 dynamically loaded or transpile-only plugin module still fails when it is built
 rather than at its first use.
 
-`state`, `properties` and `methods` are **not** object-map sections. Each one
+`state`, `properties`, `methods` and `watchers` are **not** object-map sections. Each one
 is a keyed-chain builder: every declared member key becomes a chainable
 method on the section object, and calling it consumes that key. The section
 callback can only return once every declared key has been called exactly
@@ -1363,6 +1367,170 @@ createWidgetPlugin('counter')
   method's own `validateArgs`.
 - Unlike properties, a method's dependency grammar includes `state.set`.
 
+### Watchers
+
+A watcher is a Method that a dependency change runs instead of a caller. It is for a State that the user may edit
+and that must also follow something else: an answer that goes back to its default when its field is hidden, or a
+value that is filled in when another answer selects a rule. A Property cannot do that, because the user edits the
+result.
+
+<!-- sample: watchers run -->
+```ts
+import { createWidgetPlugin, createWidgetSystem } from '@deviltea/widget-core'
+
+interface ShippingInterfaces {
+	state: { country: string, carrier: string }
+	properties: { suggested: string }
+	watchers: { suggestCarrier: void }
+	events: { carrierSuggested: [carrier: string] }
+}
+
+const isString = (input: unknown): input is string => typeof input === 'string'
+
+const shippingPlugin = createWidgetPlugin('shipping')
+	.description('Where an order goes, and who takes it there.')
+	.interfaces<ShippingInterfaces>()
+	.state(state => state
+		.country({ description: 'The country code.', validate: isString, default: () => 'TW' })
+		.carrier({ description: 'The carrier. The user may choose another one.', validate: isString }))
+	.properties(properties => properties.suggested({
+		description: 'The usual carrier for the country.',
+		registerDeps: ({ dep }) => ({ country: dep.self.state.get('country') }),
+		compute: ({ deps }) => {
+			const country = deps.country()
+			return country.ok && country.value === 'TW' ? 'post' : 'courier'
+		},
+	}))
+	.watchers(watchers => watchers.suggestCarrier({
+		description: 'Fills in the usual carrier when the country asks for another one.',
+		registerDeps: ({ dep }) => ({
+			suggested: dep.self.properties.get('suggested'),
+			setCarrier: dep.self.state.set('carrier'),
+		}),
+		on: ({ deps }) => [deps.suggested],
+		immediate: true,
+		emits: ['carrierSuggested'],
+		execute: ({ deps, emit }) => {
+			const suggested = deps.suggested()
+			if (!suggested.ok)
+				return
+			deps.setCarrier(suggested.value)
+			emit.carrierSuggested(suggested.value)
+		},
+	}))
+	.events({ carrierSuggested: { description: 'The carrier was filled in.', payload: [{ description: 'The carrier.' }] } })
+	.done()
+
+const blueprint = createWidgetSystem({ plugins: [shippingPlugin] })
+	.createBlueprint({ id: 'shipping', type: 'shipping' })
+if (blueprint.status !== 'valid')
+	throw new Error('invalid')
+const runtime = blueprint.createRuntime()
+const { state } = runtime.getWidget('shipping')!
+
+console.log(state.carrier.get()) // post
+
+// The user chooses another carrier, and it stays while the suggestion is the same.
+state.carrier.set('pigeon')
+state.country.set('TW')
+console.log(state.carrier.get()) // pigeon
+
+// Another suggestion replaces it, before `set()` returns.
+state.country.set('JP')
+console.log(state.carrier.get()) // courier
+```
+
+- `Interfaces['watchers']` is a record of names, each with the type `void`. The phase `.watchers()` comes after
+  `.methods()` and before `.events()`. A watcher cannot be called or subscribed to, and nothing can depend on it:
+  what it does shows in the State it writes and the Events it emits.
+- `registerDeps` has the grammar of a Method's. `on` receives what it returned and picks the State and Property
+  reads that trigger the watcher: a non-empty array, whose elements may also be objects or arrays of such reads.
+  What `on` does not pick can be read in `execute` and does not trigger.
+- `on` runs once, when the Blueprint is compiled. It names a dependency (`deps.suggested`) and does not read its
+  value: `deps.suggested()` is a type error there. Returning anything that `registerDeps` did not return throws a
+  `TypeError` when the Blueprint is compiled.
+- Write the fields in the order `registerDeps`, `on`, `execute`. TypeScript infers `deps` in that order.
+- `execute` receives what a Method's does, without `args`, and is synchronous. `emits` works as for a Method.
+- With `immediate: true` the watcher also runs once when the Runtime is created.
+
+**What the compiler checks.** The writes of a watcher are every State it sets, itself or through the Methods it
+invokes. A Method that writes in one branch only counts as writing.
+
+- Two watchers must not write the same State (`watcher-write-conflict`). Hosts and Methods may still write it.
+- What a watcher writes must not reach its own `on`, and watchers must not depend on each other in a cycle
+  (`watcher-cycle`). A watcher that reads what another one writes, in `on` or not, runs after it.
+
+The rules hold for the whole Blueprint, so two plugins that are each fine can be invalid together. The message and
+the `cycle` field of a `watcher-cycle` diagnostic list the steps of the cycle:
+
+<!-- sample: watcher-cycle run -->
+```ts
+import { createWidgetPlugin, createWidgetSystem, undocumented } from '@deviltea/widget-core'
+
+interface PriceInterfaces {
+	state: { net: number, gross: number }
+	watchers: { fillGross: void, fillNet: void }
+}
+
+const isNumber = (input: unknown): input is number => typeof input === 'number'
+
+const pricePlugin = createWidgetPlugin('price')
+	.description(undocumented)
+	.interfaces<PriceInterfaces>()
+	.state(state => state
+		.net({ description: undocumented, validate: isNumber })
+		.gross({ description: undocumented, validate: isNumber }))
+	.watchers(watchers => watchers
+		.fillGross({
+			description: undocumented,
+			registerDeps: ({ dep }) => ({ net: dep.self.state.get('net'), setGross: dep.self.state.set('gross') }),
+			on: ({ deps }) => [deps.net],
+			execute: () => {},
+		})
+		.fillNet({
+			description: undocumented,
+			registerDeps: ({ dep }) => ({ gross: dep.self.state.get('gross'), setNet: dep.self.state.set('net') }),
+			on: ({ deps }) => [deps.gross],
+			execute: () => {},
+		}))
+	.done()
+
+const blueprint = createWidgetSystem({ plugins: [pricePlugin] })
+	.createBlueprint({ id: 'price', type: 'price' })
+for (const diagnostic of blueprint.diagnostics) {
+	if (diagnostic.code === 'watcher-cycle')
+		console.log(diagnostic.location.name, diagnostic.cycle.map(step => `${step.reader.name} reads ${step.state.key}, written by ${step.writer.name}`))
+}
+// fillGross [ 'fillGross reads net, written by fillNet', 'fillNet reads gross, written by fillGross' ]
+// fillNet [ 'fillGross reads net, written by fillNet', 'fillNet reads gross, written by fillGross' ]
+```
+
+Two values that update each other, as here, cannot be two watchers. Write one Method per edit (`setNet`, `setGross`)
+that sets both States: only the caller knows which of the two the user edited.
+
+**When they run.** Core looks at the watchers when the outermost host operation (`set()`, a Method, `loadState()`,
+`widget.resetState()`) has done its writes. It goes through them once, in the order of their dependencies, and runs
+each one whose `on` differs from the values it had last. State and Property subscribers are notified after that, so
+neither they nor a `get()` after the operation see a Runtime that is partly settled.
+
+- The writes of one Method are compared once, when the Method ends. A Method that reads a State it does not write
+  itself still sees the value from before the watchers.
+- Values are compared with `===`, and `NaN` equals itself. A Property that returns a new object at every evaluation
+  therefore triggers at every evaluation. To write a State and come back to the value before within one operation
+  triggers nothing, unless `on` reads it through such a Property.
+- The Properties in `on` are evaluated when the Runtime is created, when a State they depend on is written and at
+  `runtime.resetState()`, subscribed or not.
+- An Event of a watcher is delivered when all the watchers are done, before the State and Property subscribers. An
+  Event that a Method emits itself is delivered at once, as always, and so before the watchers run.
+- A State inspection listener runs while the watchers do. When it writes State, the watchers are looked at once
+  more, at most 100 times in one operation; then a `RangeError` is reported like an exception of a listener.
+
+**When one throws.** Nobody called the watcher, so the exception does not reach the host's call. It is isolated (see
+[Receiving isolated errors](#receiving-isolated-errors)), the writes it had made stay, and the other watchers run. A
+Property in `on` that fails counts as one value, "failed": going from a success to a failure or back triggers, and a
+second failure does not. When a Method of the host throws half way, the watchers run for what it had written, and
+the host receives that exception; an endless Event loop that the watchers start then is reported, not thrown. An exception of an `immediate` watcher during creation leaves `createRuntime()`.
+
 ### Dependency grammar
 
 `registerDeps` receives a `dep` builder. Its return value (`RegisteredDeps`)
@@ -1380,7 +1548,7 @@ transport.
 
 Operations available per target, by consumer:
 
-| Operation | Property consumer | Method consumer |
+| Operation | Property consumer | Method or watcher consumer |
 |---|---|---|
 | `state.get(key)` | yes | yes |
 | `state.set(key)` | no (not on the type surface) | yes |
@@ -1409,6 +1577,8 @@ dep.parent
   `ExecutionResult`; a target's own failure is wrapped one-to-one into a
   consumer-local `dependency-target-failed` / `dependency-value-rejected`
   diagnostic rather than exposed as the target's own diagnostic type.
+- A State or Property read with `.validate()` in `registerDeps` can be picked by a watcher's `on`. The value
+  before the refinement is what triggers.
 - Only Method and Property results are frozen. The result of `state.set` and the
   results of dependency callables are fresh per call and are not frozen.
 
@@ -1484,7 +1654,7 @@ is valid only for that call:
 - `addDiagnostic` / `hasAnyDiagnostic` throw a `TypeError` when called after
   the callback returned or threw (the operation's diagnostics are already
   final).
-- The dependency callables in `deps` and the `emit` callables of a Method are
+- The dependency callables in `deps` and the `emit` callables of a Method or a watcher are
   valid only while **their own callback is the innermost running callback**: a
   Method's `emit` belongs to that Method, not to its widget, so it does not
   work while a different Method of the same widget runs either, even one that
@@ -1767,6 +1937,8 @@ node-owned ones):
 | `ambiguous-dependency-target` | several nodes share the target id | `dependency`, `related` |
 | `property-dependency-has-side-effects` | a Property depends on a Method that writes State or emits an Event, itself or through the Methods it invokes; one diagnostic per unique Property and Method pair (two dependencies of a Property on the same Method give one), and the message says which effect the Method has (it writes State, it emits an Event, or both); `related` is the Method the Property invokes | `dependency`, `related` |
 | `property-evaluation-cycle` | a cycle of dependencies that contains a Property (reported on every Property of the cycle; `related` lists every member of the cycle, the diagnostic's own Property and any Method included, in member order, and is one frozen array shared by the diagnostics of that cycle) | `related` |
+| `watcher-write-conflict` | a watcher writes a State that another watcher writes too, itself or through the Methods it invokes; reported on the later one, once per State | `related`: the other watcher |
+| `watcher-cycle` | what a watcher writes reaches its own `on`, or watchers depend on each other in a cycle; reported on every watcher of the cycle (see [Watchers](#watchers)) | `cycle`: the steps, each with `reader`, `read` (`'on'` or `'registerDeps'`), `through`, `state` and `writer` |
 | `json-incompatible-value` | the whole-source JSON-domain check found a value outside the domain; aggregate-only | `path` (source-rooted), `reason` |
 | `source-access-failed` | the whole-source check could not safely read a value (an accessor or a throwing reflection); aggregate-only | `path` |
 
@@ -1783,15 +1955,16 @@ location `{ type: 'source' }` and is never copied onto a node's `.diagnostics`.
 
 A diagnostic's `location` is one of `{ type: 'source' }`,
 `{ type: 'widget', node }`, `{ type: 'slot', node, slot }`,
-`{ type: 'slot-child', node, slot, index }`, `{ type: 'property', node, name }`
-or `{ type: 'method', node, name }`.
+`{ type: 'slot-child', node, slot, index }`, `{ type: 'property', node, name }`,
+`{ type: 'method', node, name }` or `{ type: 'watcher', node, name }`.
 
 **Order.** `blueprint.diagnostics` lists the node-local diagnostics (identity,
 config, slot and `unexpected-widget-field` facts) in a post-order walk of the
 source tree, so a child's diagnostics come before its parent's. After those come
 `duplicate-widget-id`, then the whole-source JSON diagnostics
 (`json-incompatible-value`, `source-access-failed`), then the
-`invalid-widget-structure` diagnostics, then the dependency diagnostics. The
+`invalid-widget-structure` diagnostics, then the dependency diagnostics, and the
+two watcher diagnostics last. The
 Runtime's aggregate order is different (see
 [Runtime diagnostics](#runtime-diagnostics)): it follows the semantic pre-order
 of widgets.
@@ -2120,6 +2293,10 @@ returns. It follows the rules of `RuntimeState.set()` and adds none of its own:
   after all of the writes. The order of the keys does not matter.
 - An exception thrown by `validate` reaches the caller. The values before it are set,
   the ones after it are not.
+- [Watchers](#watchers) run after the writes, as after any other operation. A listed value does not win over a
+  watcher: when the load changes the `on` of a watcher that writes a listed State, the watcher's value stays. Loading
+  the same values again keeps them, because `on` no longer changes. With a chain of *n* watchers whose results the
+  user had all edited, the saved values are in place after *n* + 1 loads.
 - `resetState()` still goes back to the values of `createRuntime()`. To go back to your
   own starting values, call `resetState()` and then `loadState(values)` again.
 
@@ -2159,6 +2336,10 @@ does not run `validate` again, so a validator never needs to accept a
 placeholder value only to support resets. `widget.resetState()` does the same
 for that one widget (it exists on every widget with a state capability).
 
+With [watchers](#watchers), the State that `runtime.resetState()` restores includes what the `immediate`
+ones wrote at creation, and no watcher runs during the reset. `widget.resetState()` is an ordinary operation:
+watchers of any widget may run after it.
+
 All restored writes form one batch: dependents recompute once, and State
 subscribers are notified only for members whose value changed. Property and
 Method diagnostic snapshots are not reset; Properties re-evaluate through
@@ -2182,7 +2363,9 @@ copy.loadState(saved)
 of every State member, keyed by widget id and then member key. Members whose
 value is `null` are omitted, and so are widgets left with no entry. The shape is
 exactly what `loadState()` accepts, so the result can be loaded into another
-Runtime directly (see [Persisted documents](#persisted-documents)). The object is
+Runtime directly (see [Persisted documents](#persisted-documents)); with
+[watchers](#watchers), a value the user had edited after one may need
+[more than one load](#loading-state-loadstate). The object is
 owned by the caller, but the values inside it are the Runtime's own references,
 not clones. It throws `WidgetSystemRuntimeDisposedError` after `dispose()`.
 
@@ -2306,6 +2489,8 @@ memory and write State once, or not at all.
   mutual dependency between Properties is reported when the Blueprint is
   compiled (`property-evaluation-cycle`). Listeners are host code the compiler
   never sees: only the runtime limit protects them.
+- When the user may edit the value as well, declare a [watcher](#watchers). Core runs it before anything is
+  notified, and the compiler reports a cycle.
 
 ### Runtime Properties
 
@@ -2451,8 +2636,8 @@ runtime.dispose()
   which returns an unsubscribe function. A public event surface is
   subscribe-only.
 - Emit authority belongs to Widget implementation contexts: the `emit` object
-  passed to a Method's `execute`, limited to the Events that Method lists in
-  its `emits` (see [Methods](#methods)), and renderer adapters through
+  passed to the `execute` of a Method or a [watcher](#watchers), limited to the
+  Events it lists in its `emits` (see [Methods](#methods)), and renderer adapters through
   [`@deviltea/widget-core/integration`](#renderer-adapter-integration).
 - A Method that declares an Event in `emits`, and a Method that invokes one, is
   not read-only, so no Property may depend on it: reading a Property never emits
@@ -2469,7 +2654,8 @@ runtime.dispose()
 - Argument types are checked by TypeScript only; there is no runtime payload
   validation.
 - Delivery is synchronous. A nested emit is delivered depth-first, and the
-  public listener list is snapshotted when `emit` starts.
+  public listener list is snapshotted when `emit` starts. The Events of [watchers](#watchers) are the
+  exception: they are queued and delivered in order when the watchers are done.
 - A public listener that throws is isolated like every other listener: the
   remaining listeners captured at emit start still run, the emitting Method
   completes normally, and the error is reported separately (see
@@ -2492,7 +2678,8 @@ runtime.dispose()
 - Events are host-facing. A widget's callbacks cannot subscribe to an Event, and
   an Event can never be the target of a dependency (`registerDeps` offers only
   State, Properties and Methods). To make one widget react to another, depend on
-  its State or Property, or let the host subscribe to the Event and call a Method.
+  its State or Property (in a Property, or in a [watcher](#watchers) when State has to change), or let the host
+  subscribe to the Event and call a Method.
 
 Events can additionally be observed passively through
 [Runtime inspection](#runtime-inspection) (`getEvent(name)`).
@@ -2518,8 +2705,9 @@ defines a code.
 | `invalid-property-result` | Property | `compute` reported a diagnostic through `addDiagnostic` | `result`, `path?`, `reason?`, `details?` |
 | `invalid-method-arguments` | Method | `validateArgs` returned `false` or reported a diagnostic | `args`, `path?`, `reason?`, `details?` |
 | `invalid-method-result` | Method | `execute` reported a diagnostic, or a dependency failed during the call | `result`, `path?`, `reason?`, `details?` |
-| `dependency-target-failed` | Property or Method | a dependency the callback used failed | `dependency`, `related`, `cause` |
-| `dependency-value-rejected` | Property or Method | a `.validate()` refinement rejected a dependency's value | `dependency`, `related`, `received` |
+| `invalid-watcher-result` | Watcher | `execute` reported a diagnostic | `path?`, `reason?`, `details?` |
+| `dependency-target-failed` | Property, Method or watcher | a dependency the callback used failed | `dependency`, `related`, `cause` |
+| `dependency-value-rejected` | Property, Method or watcher | a `.validate()` refinement rejected a dependency's value | `dependency`, `related`, `received` |
 
 What `loadState()` skipped is returned by that call and is not part of any aggregate (the five codes are listed in
 [Loading state](#loading-state-loadstate)).
@@ -2533,12 +2721,12 @@ widget.subscribeDiagnostics(listener)
 ```
 
 `RuntimeWidgetDiagnostic` is the union of only that widget's own primitive-owned
-diagnostics (`RuntimeStateDiagnostic | RuntimePropertyDiagnostic | RuntimeMethodDiagnostic`).
+diagnostics (`RuntimeStateDiagnostic | RuntimePropertyDiagnostic | RuntimeMethodDiagnostic | RuntimeWatcherDiagnostic`).
 The snapshot order is deterministic: state members -> property
-members -> method members, plugin declaration order within each capability,
+members -> method members -> watchers, plugin declaration order within each capability,
 and each primitive's own local diagnostic order preserved. A widget with no
 capabilities, or with every primitive currently succeeding, aggregates to
-`[]`.
+`[]`. A watcher has no channel of its own: its diagnostics are in the aggregates only, and stay until its next run.
 
 ```ts
 runtime.getDiagnostics() // each widget's snapshot, in Blueprint semantic order
@@ -2555,9 +2743,10 @@ has changed.
 **What the aggregate does and does not contain.** It reports the latest
 completed diagnostics of each primitive, and a Property is lazy: its
 diagnostics exist only once it has been evaluated. A freshly created Runtime
-therefore reports no Property diagnostics, and a Property nobody read is
+therefore reports no Property diagnostics, except of what its
+[watchers](#watchers) read, and a Property nobody read is
 invisible, even if reading it would fail. `resetState()` deliberately does not
-clear retained Property or Method diagnostics either, so a retained diagnostic
+clear retained Property, Method or watcher diagnostics either, so a retained diagnostic
 can describe a state that has since been reset until the Property is
 re-evaluated.
 
@@ -2638,7 +2827,8 @@ That does not make the consumer's operation successful:
   `{ ok: false, failure }`, and the computed fallback value is not exposed as
   `value`;
 - a Method whose invocation recorded any diagnostic returns a failure with an
-  `invalid-method-result` diagnostic, as described in [Runtime Methods](#runtime-methods).
+  `invalid-method-result` diagnostic, as described in [Runtime Methods](#runtime-methods);
+- a watcher has no result: the diagnostic is in its widget's aggregate, and what it wrote stays.
 
 Handling a failed dependency therefore never hides it. To succeed without the
 dependency, the consumer must avoid the failing call; for a target that may be
@@ -2941,7 +3131,7 @@ inferred from the plugin's interfaces type by tooling; neither is here.
 const inspection = inspectPlugin(plugin)
 
 inspection.type // the plugin type
-inspection.capabilities // the same six booleans as plugin.capabilities
+inspection.capabilities // the same seven booleans as plugin.capabilities
 inspection.slots // ReadonlyMap<string, PluginInspectionSlot> | null
 // { type: 'slot', name: 'content' }
 
@@ -3006,8 +3196,8 @@ inspection.getNodeId(node) // null for a foreign/forged node
   and a malformed raw slot value produces no entry at all).
 - A resolved node additionally carries `capabilities` (declared vs
   explicitly-empty presence for `config` / `slots` / `state` / `properties` /
-  `methods` / `events`), `semanticSlots`, and `state` / `properties` /
-  `methods` / `events` member inventories in declaration order. An Event
+  `methods` / `watchers` / `events`), `semanticSlots`, and `state` / `properties` /
+  `methods` / `watchers` / `events` member inventories in declaration order. An Event
   member projects its `name` only; no argument metadata is invented. State members project normalized
   `authorWritable`; Property members project `valueContractId` alongside their
   compiler-derived dependencies. A method's `transitivelyWrites` (the Method
@@ -3019,8 +3209,10 @@ inspection.getNodeId(node) // null for a foreign/forged node
   and so usable by a Property, exactly when both facts are `false`: a tool
   that filtered candidate Methods on `transitivelyWrites === false` alone must
   also test `transitivelyEmits === false`. Inspection does not list the
-  `emits` a Method declares, and `inspectPlugin` has no Method inventory.
-- Each `property`/`method` member exposes its declared dependencies, flattened
+  `emits` a Method declares, and `inspectPlugin` has no Method or watcher inventory.
+- A watcher member projects `immediate`, and each of its dependencies carries
+  `triggers`: whether its `on` picked it.
+- Each `property`/`method`/`watcher` member exposes its declared dependencies, flattened
   to `{ path, reference, status, ... }` facts: `path` is the exact container
   path from the `registerDeps()` return root (object keys stay strings
   verbatim, array/tuple indices stay numbers — never stringified). `status` is
@@ -3682,7 +3874,9 @@ the new Blueprint's `validate` rejects leaves that State at its `default`. If a
 State with a `default` can be cleared to `null`, take the snapshot with
 `{ includeNull: true }` (see [`snapshotState()`](#snapshotting-state-snapshotstate) for
 what that does to other `null` States), or the next Runtime starts it at its `default`
-again.
+again. A [watcher](#watchers) that the load triggers writes its State after the snapshot did,
+so a value the user had edited there is replaced: load the snapshot again to put it back (see
+[`loadState()`](#loading-state-loadstate) for how often).
 
 <!-- sample: state-carry-over run -->
 ```ts
@@ -4245,7 +4439,7 @@ implementing its renderers) are generated by [`@deviltea/widget-docs-generator`]
 
 - **Synchronous boundary.** Every framework-owned semantic callback
   (`validate`, `resolve`, `default`, `validateStructure`, `registerDeps`,
-  `compute`, `validateArgs`, `execute`) is synchronous. A returned
+  `compute`, `validateArgs`, `on`, `execute`) is synchronous. A returned
   Promise/thenable is a contract violation on the plugin author's side, not
   a diagnostic and not an `ExecutionResult.failure`. An `execute` or
   structure validator (slot, plugin, system) written into the builder or the
@@ -4309,8 +4503,8 @@ Some exceptions must not break the call that caused them, so Core isolates
 them: an exception thrown by a State, Property or diagnostics listener
 (`subscribe`, `subscribeDiagnostics`), a public Event listener, a disposal
 listener, an inspection listener or a `WidgetDocument` subscriber; a Property
-`compute` that throws while a subscription re-evaluates it; and the
-`RangeError` that reports a runaway loop Core has stopped (see
+`compute` that throws while a subscription re-evaluates it; an exception of a [watcher](#watchers), or of a
+Property in its `on`; and the `RangeError` that reports a runaway loop Core has stopped (see
 [When Property inspection listeners run](#when-property-inspection-listeners-run)).
 By default Core rethrows each one in a queued microtask, so the host sees it as
 an uncaught error (`uncaughtException` in Node, an `error` event on `window` in

@@ -11,6 +11,7 @@ Documentation tools take the shape from the types and every description from `pl
 | `.slots({ name: { description } })` | Each slot. |
 | State and Property definitions: `description` plus field docs | The value, and its fields when it has any. |
 | Method definitions: `description`, `params`, `returns` | The Method, one entry per parameter (by position), and the return value (left out when it returns nothing). |
+| Watcher definitions: `description` | What the watcher keeps in step, and when. |
 | `.events({ name: { description, payload } })` | Each Event of the Interfaces, and one entry per payload position. |
 | `.reasons({ reason: { description, details } })` | Each diagnostic reason; `details` documents the payload and is left out for `void`. |
 

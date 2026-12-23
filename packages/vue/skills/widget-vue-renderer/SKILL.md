@@ -166,6 +166,8 @@ declares are present.
 - A failed Method call is not rolled back: State it wrote and Events it emitted before failing stay. Render from State
   and Properties after the call rather than assuming nothing changed.
 - A renderer displays State and Properties and calls Methods. It does not keep a second copy of widget state.
+- A plugin's watchers run by themselves after a write, before the refs update. A renderer cannot call one, and must
+  not write the same State back in a Vue `watch`.
 - `authorWritable` State is meant to be set by an author or editor; other State is changed through Methods.
 - Methods are synchronous. Async work belongs to the host: listen to the Event, wait, then call a Method.
 - The adapter stamps no DOM attribute. A renderer may put `widgetId` and `widgetType` on its own root element (for

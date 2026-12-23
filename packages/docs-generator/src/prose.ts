@@ -168,6 +168,8 @@ function resetDocs(ir: SystemIr): void {
 			}
 			visit(method.returnShape, seen)
 		}
+		for (const watcher of plugin.watchers)
+			watcher.doc = emptyDoc()
 		for (const event of plugin.events) {
 			event.doc = emptyDoc()
 			for (const item of event.payload) {
@@ -301,6 +303,8 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 			walkPositions(method.params, child(at, 'params'))
 			walkNode(method.returns, child(at, 'returns'), true)
 		}
+		for (const [name, watcher] of Object.entries(docs.watchers ?? {}))
+			walkDescription(watcher.description, child(site, `watchers.${name}`))
 		for (const [name, event] of Object.entries(docs.events ?? {})) {
 			const at = child(site, `events.${name}`)
 			walkDescription(event.description, at)
@@ -636,6 +640,10 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 				apply(entry.returns, method.returnShape, child(at, 'returns'), options(false, false))
 			}
 		}
+
+		compareSection(plugin, 'watchers', plugin.capabilities.watchers ? plugin.watchers.map(watcher => watcher.name) : null, docs.watchers)
+		for (const watcher of plugin.watchers)
+			watcher.doc = docOfDescription(docs.watchers?.[watcher.name]?.description)
 
 		compareSection(plugin, 'events', plugin.capabilities.events ? plugin.events.map(event => event.name) : null, docs.events)
 		for (const event of plugin.events) {

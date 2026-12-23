@@ -15,7 +15,7 @@ export type { JsonArray, JsonObject, JsonPrimitive, JsonValue } from './json'
 export type WidgetId = string
 
 /**
- * Semantic member key domain for state / properties / methods / slots.
+ * Semantic member key domain for state / properties / methods / watchers / events / slots.
  *
  * Locked to `string`: numeric keys, symbol keys and broad string index signatures are unsupported.
  */
@@ -46,6 +46,11 @@ export interface WidgetInterfaces {
 	state?: Record<any, any>
 	properties?: Record<any, any>
 	methods?: Record<any, (...args: any[]) => any>
+	/**
+	 * The watchers, keyed by name. A watcher has no arguments, no result and no public call surface, so every
+	 * value is `void`.
+	 */
+	watchers?: Record<any, void>
 	events?: Record<any, readonly any[]>
 	/**
 	 * The diagnostic reasons the plugin reports, keyed by reason. Each value is the type of the `details`
@@ -168,6 +173,9 @@ export type WidgetMethodsOf<Interfaces extends WidgetInterfaces> = WidgetCapabil
 	? Methods
 	: never
 
+/** The declared watchers record, or `never` when the capability is absent. */
+export type WidgetWatchersOf<Interfaces extends WidgetInterfaces> = WidgetCapabilityOf<Interfaces, 'watchers'>
+
 export type WidgetEventsOf<Interfaces extends WidgetInterfaces> = WidgetCapabilityOf<Interfaces, 'events'> extends infer Events extends Record<WidgetMemberKey, readonly any[]>
 	? Events
 	: never
@@ -201,6 +209,8 @@ export type WidgetStateKeyOf<Interfaces extends WidgetInterfaces> = WidgetMember
 export type WidgetPropertyKeyOf<Interfaces extends WidgetInterfaces> = WidgetMemberKeysOf<WidgetPropertiesOf<Interfaces>>
 
 export type WidgetMethodKeyOf<Interfaces extends WidgetInterfaces> = WidgetMemberKeysOf<WidgetMethodsOf<Interfaces>>
+
+export type WidgetWatcherKeyOf<Interfaces extends WidgetInterfaces> = WidgetMemberKeysOf<WidgetWatchersOf<Interfaces>>
 
 export type WidgetEventKeyOf<Interfaces extends WidgetInterfaces> = WidgetMemberKeysOf<WidgetEventsOf<Interfaces>>
 
@@ -353,6 +363,7 @@ export type WidgetInterfacesViolationOf<Interfaces extends WidgetInterfaces>
 	= | MemberKeyDomainViolation<'state', WidgetStateOf<Interfaces>>
 		| MemberKeyDomainViolation<'properties', WidgetPropertiesOf<Interfaces>>
 		| MemberKeyDomainViolation<'methods', WidgetMethodsOf<Interfaces>>
+		| MemberKeyDomainViolation<'watchers', WidgetWatchersOf<Interfaces>>
 		| MemberKeyDomainViolation<'events', WidgetEventsOf<Interfaces>>
 		| EventArgsDomainViolation<Interfaces>
 		| MemberKeyDomainViolation<'slots', WidgetSlotsOf<Interfaces>>

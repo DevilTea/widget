@@ -45,7 +45,7 @@ describe('author catalog declared Events', () => {
 			.toBe(false)
 		const chips = (type: string): Record<string, string> => Object.fromEntries(wrapper.get(`[data-testid="author-catalog-${type}"]`)
 			.findAll('span')
-			.filter(span => ['Config', 'Slots', 'State', 'Properties', 'Methods', 'Events'].includes(span.text()))
+			.filter(span => ['Config', 'Slots', 'State', 'Properties', 'Methods', 'Watchers', 'Events'].includes(span.text()))
 			.map(span => [span.text(), span.attributes('style') ?? '']))
 		expect(chips('Notifier').Events)
 			.toContain('opacity: 1')

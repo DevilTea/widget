@@ -82,7 +82,7 @@ function describeDiagnostic(blueprint: SurveyBlueprint, diagnostic: SurveyBluepr
 		code,
 		message,
 		widgetId: location.node.id,
-		member: location.type === 'property' || location.type === 'method' ? location.name : null,
+		member: location.type === 'property' || location.type === 'method' || location.type === 'watcher' ? location.name : null,
 		sourcePath: sourcePath === null ? null : [...sourcePath],
 	}
 }

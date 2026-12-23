@@ -166,14 +166,14 @@ export function createInspectorAgent(options: CreateInspectorAgentOptions): Insp
 	const eventSubscriptions = new Map<string, () => void>()
 	// One Inspector transport has one peer. Only a handshake sets (or re-sets) the negotiated minor;
 	// standalone requests remain valid before the first handshake. Protocol 1.0 is the lowest version this
-	// Agent serves, so no capability is gated on the minor yet; the minor is still negotiated and echoed so
-	// that a later minor can add one.
+	// Agent serves; 1.1 added the watchers to the Blueprint snapshot, which a 1.0 peer does not get.
 	let negotiatedMinor: number = INSPECTOR_PROTOCOL_VERSION.minor
 	// While one request is handled, answers use the lower of the negotiated minor and the request's own
 	// envelope minor, so a peer that never handshakes still sees the shapes of the minor it speaks. This
 	// never changes `negotiatedMinor`, which event delivery uses.
 	let requestMinor: number | null = null
-	const envelopeVersion = () => ({ major: INSPECTOR_PROTOCOL_VERSION.major, minor: requestMinor ?? negotiatedMinor })
+	const answerMinor = (): number => requestMinor ?? negotiatedMinor
+	const envelopeVersion = () => ({ major: INSPECTOR_PROTOCOL_VERSION.major, minor: answerMinor() })
 	const encoding: InspectableValueEncodingOptions = valueLimits
 	const capabilities: { readonly methods: readonly InspectorRequestMethod[], readonly events: readonly InspectorEventName[] } = {
 		methods: dom === undefined
@@ -720,7 +720,7 @@ export function createInspectorAgent(options: CreateInspectorAgentOptions): Insp
 					sendError(request.requestId, protocolError('runtime-not-found', 'The requested Runtime is not registered.'))
 					return
 				}
-				sendSuccess(request, projectBlueprintSnapshot(runtimeId, runtimeInspection.blueprint, encoding))
+				sendSuccess(request, projectBlueprintSnapshot(runtimeId, runtimeInspection.blueprint, encoding, answerMinor()))
 				return
 			case 'runtime.getWidgetSnapshot': {
 				if (request.params.ref.runtimeId !== runtimeId) {

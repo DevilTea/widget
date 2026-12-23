@@ -35,6 +35,8 @@ primitive, widget, and root diagnostic channels are live: use
 is the aggregate over the whole Runtime: the diagnostics of each widget, in
 Blueprint semantic order. It contains only the diagnostics of operations that
 have completed, so a Property that has never been evaluated contributes nothing.
+A watcher has no public surface, so its diagnostics appear in the widget and root
+channels only.
 Runtime-boundary diagnostics belong to no channel: `loadState()` returns them to
 its caller, one for each part of its argument that it skipped.
 
@@ -74,7 +76,7 @@ consumers must not conflate them:
 
 - On a diagnostic a **plugin** reported through `addDiagnostic` (for example
   `invalid-widget-config`, `invalid-widget-structure`, `invalid-state-value`,
-  `invalid-property-result`, `invalid-method-result`), `reason` is an **opaque
+  `invalid-property-result`, `invalid-method-result`, `invalid-watcher-result`), `reason` is an **opaque
   string chosen by the plugin author**. The framework carries it verbatim and
   never interprets it.
 - On a diagnostic or failure the **framework** creates

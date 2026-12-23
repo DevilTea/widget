@@ -89,12 +89,12 @@ function copyLabel(): string {
 				</p>
 				<div class="flex flex-wrap gap-[4px] mb-[7px]">
 					<span
-						v-for="capability in ['config', 'slots', 'state', 'properties', 'methods', 'events'] as const"
+						v-for="capability in ['config', 'slots', 'state', 'properties', 'methods', 'watchers', 'events'] as const"
 						:key="capability"
 						class="p-[2px_5px] rounded-[999px] text-[11px] border border-lab-border"
 						:style="{ opacity: widget.capabilities[capability] ? '1' : '0.4' }"
 					>
-						{{ i18n.t(capability === 'config' ? 'Config' : capability === 'slots' ? 'Slots' : capability === 'state' ? 'State' : capability === 'properties' ? 'Properties' : capability === 'methods' ? 'Methods' : 'Events') }}
+						{{ i18n.t(capability === 'config' ? 'Config' : capability === 'slots' ? 'Slots' : capability === 'state' ? 'State' : capability === 'properties' ? 'Properties' : capability === 'methods' ? 'Methods' : capability === 'watchers' ? 'Watchers' : 'Events') }}
 					</span>
 				</div>
 				<div

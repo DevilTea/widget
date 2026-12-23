@@ -1,6 +1,6 @@
 ---
 name: widget-plugin-authoring
-description: "Write a @deviltea/widget-core plugin: the Interfaces type, the builder phases and the docs beside each definition, synchronous callbacks, diagnostics with reasons, why a failing Method is not rolled back, read-only Methods, async work at the host, and registering plugins in a System."
+description: "Write a @deviltea/widget-core plugin: the Interfaces type, the builder phases and the docs beside each definition, synchronous callbacks, diagnostics with reasons, why a failing Method is not rolled back, read-only Methods, watchers for State that follows a dependency, async work at the host, and registering plugins in a System."
 ---
 
 # Writing a Widget plugin
@@ -195,7 +195,7 @@ runtime.dispose()
 
 ## 3. Builder phases, in this order, with their docs
 
-`description → interfaces → config? → slots? → structure? → state? → properties? → methods? → events? → reasons? → done`
+`description → interfaces → config? → slots? → structure? → state? → properties? → methods? → watchers? → events? → reasons? → done`
 
 - `.description(text)` comes first; then `.interfaces<Interfaces>()`. A later phase can be skipped but not reordered.
   Section builders are sealed and capture definitions by value; a malformed declaration throws a `TypeError` naming
@@ -217,14 +217,15 @@ runtime.dispose()
 - `.methods`: `description`, `params` (one entry per parameter, required when there is one), `returns` (required when
   it returns a value), `validateArgs`, `registerDeps`, `emits` (the Events it may emit, required when it emits),
   `execute`.
+- `.watchers`: `description`, `registerDeps`, `on`, `immediate`, `emits`, `execute`, written in that order (see section 8).
 - `.events({ changed: { description, payload } })`: one entry for every Event of the Interfaces. Events are declared
-  after the Methods; `emits` names are checked against them in `done()`.
+  after the Methods and watchers; `emits` names are checked against them in `done()`.
 - `.reasons({ ... })`: one entry for every reason of the Interfaces, required when `reasons` is declared. It records
   docs only.
 
 ## 4. Every callback is synchronous
 
-All framework-owned callbacks (`validate`, `resolve`, `default`, `compute`, `validateArgs`, `execute`, the structure
+All framework-owned callbacks (`validate`, `resolve`, `default`, `compute`, `validateArgs`, `on`, `execute`, the structure
 validators) are synchronous. Returning a Promise or thenable is a contract violation: a type error where Core can
 infer it, and a runtime throw otherwise. Callback contexts close when the callback returns: `addDiagnostic`,
 `hasAnyDiagnostic`, `deps.*` and `emit` must not be kept and called later.
@@ -255,12 +256,74 @@ a read-only Method may be a dependency of a Property (otherwise: `property-depen
 rules in a read-only Method (for example `canEnter(index)`) and let the writing Methods invoke it, so the rule exists
 once.
 
-## 8. Source rules worth knowing
+## 8. Watchers: State that follows a dependency
+
+A watcher is a Method that a dependency change runs instead of a caller. Use one when a State must follow something
+and the user may still edit it. When nobody edits the value, use a Property.
+
+<!-- sample: plugin-authoring-watcher run -->
+```ts
+import { createWidgetPlugin, createWidgetSystem } from '@deviltea/widget-core'
+
+interface FieldInterfaces {
+	state: {
+		visible: boolean
+		answer: string
+	}
+	watchers: {
+		clearWhenHidden: void
+	}
+}
+
+const Field = createWidgetPlugin('Field')
+	.description('A text field that forgets its answer when it is hidden.')
+	.interfaces<FieldInterfaces>()
+	.state(state => state
+		.visible({ description: 'Whether the field is shown.', validate: (input): input is boolean => typeof input === 'boolean', default: () => true })
+		.answer({ description: 'The answer; empty at first.', validate: (input): input is string => typeof input === 'string', default: () => '' }))
+	.watchers(watchers => watchers.clearWhenHidden({
+		description: 'Empties the answer when the field becomes hidden.',
+		registerDeps: ({ dep }) => ({ visible: dep.self.state.get('visible'), setAnswer: dep.self.state.set('answer') }),
+		// Picks what triggers. Name the dependency; do not call it.
+		on: ({ deps }) => [deps.visible],
+		execute: ({ deps }) => {
+			const visible = deps.visible()
+			if (visible.ok && visible.value === false)
+				deps.setAnswer('')
+		},
+	}))
+	.done()
+
+const blueprint = createWidgetSystem({ plugins: [Field] as const })
+	.createBlueprint({ id: 'field', type: 'Field' })
+if (blueprint.status !== 'valid')
+	throw new Error('The document is invalid.')
+const { state } = blueprint.createRuntime()
+	.getWidget('field')!
+state.answer.set('blue')
+state.visible.set(false)
+console.log(JSON.stringify(state.answer.get())) // ""
+```
+
+- `on` returns a non-empty array of State or Property reads that `registerDeps` returned. The other dependencies can be
+  read in `execute` and do not trigger. `immediate: true` also runs the watcher once at creation.
+- Watchers run at the end of the operation that changed something, in the order of their dependencies, before any
+  subscriber is notified. Values are compared with `===`, so pick a primitive rather than an object that a Property
+  builds anew each time.
+- One State is written by at most one watcher (`watcher-write-conflict`), and what a watcher writes must not lead back
+  to its own `on`, also through Properties, Methods and other watchers (`watcher-cycle`). The compiler counts every
+  State a Method can write.
+- Two values that update each other are a cycle. Write one Method per edit that sets both.
+- An exception in `execute` is isolated: the host's call returns normally, and what the watcher had written stays.
+- `runtime.loadState(values)` runs watchers too. When the load triggers a watcher that writes a listed State, the
+  watcher's value stays; loading the same values again keeps them. With *n* such watchers in a chain, load *n* + 1 times.
+
+## 9. Source rules worth knowing
 
 A widget node's recognized keys are `id`, `type`, `config`, `slots` and `meta`; anything else is
 `unexpected-widget-field`. Duplicate ids are `duplicate-widget-id`. Unknown config keys are the plugin's to reject.
 
-## 9. Register and check
+## 10. Register and check
 
 `createWidgetSystem({ plugins: [A, B] as const })`: keep the tuple `as const` so the System's type lists every plugin.
 It is a type error when a slot names an unregistered plugin type, or when a plugin named by a

@@ -210,7 +210,7 @@ describe('plugin inspection', () => {
 		expect(inspection.type)
 			.toBe('inspection-card')
 		expect(inspection.capabilities)
-			.toEqual({ config: true, slots: true, state: true, properties: false, methods: false, events: false })
+			.toEqual({ config: true, slots: true, state: true, properties: false, methods: false, watchers: false, events: false })
 		// Semantic facts only: no prose and no schema.
 		expect(inspection).not.toHaveProperty('description')
 		expect(inspection).not.toHaveProperty('config')
@@ -250,7 +250,7 @@ describe('plugin inspection', () => {
 		expect(inspectPlugin(absent).slots)
 			.toBeNull()
 		expect(inspectPlugin(absent).capabilities)
-			.toEqual({ config: false, slots: false, state: false, properties: false, methods: false, events: false })
+			.toEqual({ config: false, slots: false, state: false, properties: false, methods: false, watchers: false, events: false })
 		expect(inspectPlugin(emptySlots).slots?.size)
 			.toBe(0)
 		expect(inspectPlugin(emptySlots).capabilities.slots)

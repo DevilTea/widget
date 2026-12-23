@@ -359,6 +359,11 @@ export type WidgetConfigDocs<Raw, Resolved>
 	= | { readonly description: string, readonly raw: FieldDocs<Raw>, readonly resolved: FieldDocs<Resolved> }
 		| { readonly description: Undocumented, readonly raw?: FieldDocs<Raw>, readonly resolved?: FieldDocs<Resolved> }
 
+/** The docs part of a watcher definition. */
+export interface WidgetWatcherDocs {
+	readonly description: WidgetDescription
+}
+
 /** The docs part of a slot definition. */
 export interface WidgetSlotDocs {
 	readonly description: WidgetDescription
@@ -400,6 +405,10 @@ export interface WidgetMethodDocsData {
 	readonly returns?: WidgetDescribedDocsNode | null
 }
 
+export interface WidgetWatcherDocsData {
+	readonly description: string | null
+}
+
 export interface WidgetEventDocsData {
 	readonly description: string | null
 	readonly payload?: readonly (WidgetDescribedDocsNode | null)[]
@@ -428,6 +437,7 @@ export interface WidgetPluginDocs {
 	readonly state: DocsRecord<WidgetDescribedDocsNode> | null
 	readonly properties: DocsRecord<WidgetDescribedDocsNode> | null
 	readonly methods: DocsRecord<WidgetMethodDocsData> | null
+	readonly watchers: DocsRecord<WidgetWatcherDocsData> | null
 	readonly events: DocsRecord<WidgetEventDocsData> | null
 	readonly reasons: DocsRecord<WidgetReasonDocsData> | null
 	readonly types: DocsRecord<WidgetDescribedDocsNode>

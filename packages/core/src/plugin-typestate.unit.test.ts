@@ -616,7 +616,7 @@ describe('plugin.capabilities (review round 2, diagnostic #10 amendment "declara
 			.done()
 
 		expect(plugin.capabilities)
-			.toEqual({ config: false, slots: false, state: false, properties: false, methods: false, events: false })
+			.toEqual({ config: false, slots: false, state: false, properties: false, methods: false, watchers: false, events: false })
 		expect(Object.isFrozen(plugin.capabilities))
 			.toBe(true)
 	})
@@ -642,7 +642,7 @@ describe('plugin.capabilities (review round 2, diagnostic #10 amendment "declara
 			.done()
 
 		expect(plugin.capabilities)
-			.toEqual({ config: true, slots: true, state: true, properties: true, methods: true, events: true })
+			.toEqual({ config: true, slots: true, state: true, properties: true, methods: true, watchers: false, events: true })
 	})
 
 	it('is true, with an empty inventory, for each explicitly-declared-empty capability', () => {

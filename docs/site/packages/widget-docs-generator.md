@@ -24,7 +24,7 @@ A System has two sources of truth, and the generator reads each from where it li
 
 - **The shape** comes from the TypeScript types. The generator builds a TypeScript program over the module that
   exports the System and walks `typeof system`: its plugins, each plugin's `Interfaces` (config, slots, State,
-  Properties, Methods, Events, reasons) and every named type they mention. A `WidgetRef<Types>` is read as a widget
+  Properties, Methods, watchers, Events, reasons) and every named type they mention. A `WidgetRef<Types>` is read as a widget
   reference that names `Types`.
 - **The prose** comes from `plugin.docs`, the descriptions written in the plugin builder (`.description()`, the
   config's field docs, each member's `description`, `.events({…})`, `.reasons({…})`, `defineTypeDocs`). JSDoc is not
@@ -134,7 +134,7 @@ export function describeWidget(type: string): string {
 
 - **What the module holds.** A `WidgetDocs` object (`docsVersion` is `WIDGET_DOCS_VERSION`, `2`): per plugin type its
   summary and remarks, the config with its JSON Schema, the slots with the types they expect, State (with
-  `authorWritable`), Properties, Methods, Events and reasons, with descriptions and printed types; and `types`, every
+  `authorWritable`), Properties, Methods, watchers, Events and reasons, with descriptions and printed types; and `types`, every
   named type by name. A section is `null` when the plugin does not declare the capability. The types are exported
   from `@deviltea/widget-docs-generator/docs`, which imports nothing.
 - **Slim docs.** `widgetDocs({ slim: true, … })` serves `WidgetDocsSlim`: per plugin the summary and remarks of the
@@ -261,7 +261,7 @@ kebab case):
 | Skill | For |
 | --- | --- |
 | `<system>-source-json-authoring` | Writing or repairing a document: the node grammar, one reference per widget type (config, slots, diagnostic reasons), both schemas, the flat node list and how to turn it into a tree, and repairing with Blueprint diagnostics. `--example` adds a complete document. |
-| `<system>-renderer-implementation` | Writing Vue renderers: the registration chain of the System and one reference per widget type (resolved config, State, Properties, Methods, Events, slots, reasons). It refers to the `widget-vue-renderer` skill for the API. |
+| `<system>-renderer-implementation` | Writing Vue renderers: the registration chain of the System and one reference per widget type (resolved config, State, Properties, Methods, watchers, Events, slots, reasons). It refers to the `widget-vue-renderer` skill for the API. |
 
 Install them in a project with the `skills` CLI, or ship them in a System package's `skills/` folder, where
 `npx skills experimental_sync` links them from `node_modules` for the package's users:

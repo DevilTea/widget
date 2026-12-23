@@ -16,6 +16,7 @@ import type { NonEmptyReadonlyArray } from '../types'
 import type { GraphEdge } from './deps'
 import type { WorkingNode } from './recovery'
 import { dependencyDiagnostic, methodLocation, propertyLocation } from './diagnostics'
+import { analyzeWatchers } from './watchers'
 
 interface MemberRef {
 	readonly nodeId: InternalNodeId
@@ -282,5 +283,6 @@ export function runGraphAnalysis(
 	return {
 		methodEffects,
 		invalidCycles,
+		...analyzeWatchers(nodes, semanticOrder, finalDiagnostics),
 	}
 }

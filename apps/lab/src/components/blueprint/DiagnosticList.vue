@@ -78,6 +78,7 @@ function memberLabelOf(location: BlueprintNodeLocation): string | null {
 		case 'slot-child': return `slot "${location.slot}"[${location.index}]`
 		case 'property': return `property "${location.name}"`
 		case 'method': return `method "${location.name}"`
+		case 'watcher': return `watcher "${location.name}"`
 	}
 }
 
