@@ -20,6 +20,7 @@ interface FieldInterfaces {
 let validated: unknown[] = []
 let computes = 0
 let onLoad: () => number = () => 0
+let onValidate: (input: unknown) => void = () => {}
 
 const field = createWidgetPlugin('field')
 	.description(undocumented)
@@ -30,6 +31,7 @@ const field = createWidgetPlugin('field')
 			description: undocumented,
 			validate: (input, { addDiagnostic }): input is number | null => {
 				validated.push(input)
+				onValidate(input)
 				if (input === 'throw')
 					throw new Error('validate threw')
 				if (input === 'reason')
@@ -96,6 +98,7 @@ const loose = (runtime: Pick<WidgetSystemRuntime, 'loadState'>, values: unknown)
 
 afterEach(() => {
 	onLoad = () => 0
+	onValidate = () => {}
 	setIsolatedErrorHandler(null)
 })
 
@@ -273,6 +276,19 @@ describe('loadState() is set() for several States', () => {
 		runtime.loadState(start)
 		expect(widget('a').state.answer.get())
 			.toBe(5)
+	})
+
+	it('stops with the disposed error when a validate disposes the Runtime, like the next set()', () => {
+		const { runtime } = create()
+		onValidate = (input) => {
+			if (input === 2)
+				runtime.dispose()
+		}
+
+		expect(() => runtime.loadState({ root: { answer: 2 }, a: { answer: 3 }, b: { answer: 4 } }))
+			.toThrow(WidgetSystemRuntimeDisposedError)
+		expect(validated)
+			.toEqual([2])
 	})
 
 	it('throws after dispose, before it looks at the values', () => {

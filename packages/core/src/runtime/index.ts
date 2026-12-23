@@ -259,8 +259,11 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 		runRuntimeWrite(() => {
 			startBatch()
 			try {
-				for (const { nodeId, key, value } of candidates)
+				for (const { nodeId, key, value } of candidates) {
+					// As in every `set()`: the `validate` of an earlier value may have disposed the Runtime.
+					context.assertActive()
 					registry.get(nodeId)!.state.get(key)!.internal.attemptSet(value)
+				}
 			}
 			finally {
 				endBatchDeferringFlush()
