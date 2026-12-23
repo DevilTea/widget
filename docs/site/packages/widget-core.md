@@ -2323,8 +2323,8 @@ value compares equal to the previous one. `subscribeDiagnostics()` observes a
 separate diagnostic channel and never triggers a property evaluation.
 
 A `compute` that **throws** (an implementation exception, not a Diagnostic)
-never breaks the writer that invalidated it: `state.set`, a Method call and
-`resetState()` return normally, and the other subscribers are still notified.
+never breaks the writer that invalidated it: `state.set`, a Method call,
+`loadState()` and `resetState()` return normally, and the other subscribers are still notified.
 Core reports the exception separately (a queued microtask, or the host's
 isolated-error handler, see [Receiving isolated errors](#receiving-isolated-errors)),
 once even when several subscriptions (the Property's own and its dependents')

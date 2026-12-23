@@ -217,8 +217,8 @@ export function invokeEventListenerIsolated(listener: (...args: readonly unknown
 /**
  * Nesting depth of the calls that can drive an `alien-signals` evaluation/flush and therefore have to be
  * back out of the reactive graph before a deferred propagation is safe to release: `RuntimeState`'s
- * `attemptSet`, `RuntimeMethod`'s `invoke`, `resetState` and the tracked read of a Property's result
- * computed. Purely local bookkeeping for {@link writeDeferringFlush}, not a semantic boundary of its own.
+ * `attemptSet`, `RuntimeMethod`'s `invoke`, `loadState`, `resetState` and the tracked read of a Property's
+ * result computed. Purely local bookkeeping for {@link writeDeferringFlush}, not a semantic boundary of its own.
  */
 let operationDepth = 0
 
@@ -233,8 +233,8 @@ export function isRuntimeIdle(): boolean {
 
 /**
  * alien-signals' batch depth when the outermost {@link runRuntimeOperation} frame was entered. Every batch
- * level opened inside that operation — a `RuntimeMethod` invocation's own batch, `resetState`'s batch and
- * every level {@link writeDeferringFlush} opened — is above it.
+ * level opened inside that operation — a `RuntimeMethod` invocation's own batch, the batch of `loadState` or
+ * `resetState`, and every level {@link writeDeferringFlush} opened — is above it.
  */
 let entryBatchDepth = 0
 
@@ -767,8 +767,8 @@ export function writeDeferringFlush(write: () => void): void {
 }
 
 /**
- * Closes a batch level its caller opened inside its own {@link runRuntimeOperation} frame (a
- * `RuntimeMethod` invocation's batch), unless another Runtime operation encloses that frame: the level is
+ * Closes a batch level its caller opened inside its own {@link runRuntimeOperation} frame (the
+ * batch of a `RuntimeMethod` invocation or of `loadState`), unless another Runtime operation encloses that frame: the level is
  * then left open, and the outermost frame's release closes it (see {@link releaseBatches}), exactly as it
  * closes the levels {@link writeDeferringFlush} opens.
  *
