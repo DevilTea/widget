@@ -1,9 +1,10 @@
 /**
- * Conformance: runaway Method <-> Method recursion is a valid Blueprint (Discussion #12 C0R19: a
- * method-only cycle is valid and runaway recursion is ordinary runaway recursion), so the engine's stack
- * overflow is just an implementation exception escaping the outermost invocation. It must not leave
- * alien-signals batched: afterwards every subscriber in this Runtime and in any other Runtime of the
- * realm is still notified, and the batch depth is back to its value at the outermost entry.
+ * Conformance: runaway Method <-> Method recursion is a valid Blueprint (Discussion #12, Core
+ * composition architecture topic, "Dependencies": a cycle of Methods alone is valid, and Core sets no
+ * recursion limit), so the engine's stack overflow is just an implementation exception escaping the
+ * outermost invocation. It must not leave alien-signals batched: afterwards every subscriber in this
+ * Runtime and in any other Runtime of the realm is still notified, and the batch depth is back to its
+ * value at the outermost entry.
  */
 
 import { endBatch, getBatchDepth, startBatch } from 'alien-signals'
@@ -149,7 +150,8 @@ describe('runaway Method recursion', () => {
 		expect(() => widget.methods.ping())
 			.toThrow(RangeError)
 
-		// No rollback (Discussion #12 C0R18): the committed write stays and is still delivered.
+		// No rollback (Discussion #12, Core topic, "Runtime": batching is not a transaction): the committed
+		// write stays and is still delivered.
 		expect(widget.state.a.get())
 			.toBe(1)
 		expect(values)

@@ -1,7 +1,8 @@
 /**
  * Conformance: a callback context's dependency callables (`deps.*`) and `emit` callables share the
- * lifetime of `addDiagnostic` / `hasAnyDiagnostic` (Discussion #12 C0R159 callback-context lifetime,
- * extended to every context member) and the Runtime disposal guard.
+ * lifetime of `addDiagnostic` / `hasAnyDiagnostic` and the Runtime disposal guard (Discussion #12,
+ * https://github.com/DevilTea/widget/discussions/12#discussioncomment-19570145, point 4, which extends the
+ * callback-context lifetime to every context member).
  *
  * - called after the callback that received them returned, they throw an implementation `TypeError`
  *   without reading, writing, invoking or emitting anything;
