@@ -150,6 +150,9 @@ describe('runtime diagnostic unions', () => {
 			.toEqualTypeOf<[]>()
 		expectTypeOf(runtime.loadState).returns
 			.toEqualTypeOf<readonly LoadStateDiagnostic[]>()
+		// `path` can be read without narrowing on `code`.
+		expectTypeOf<LoadStateDiagnostic['path']>()
+			.toEqualTypeOf<readonly PropertyKey[] | undefined>()
 		expectTypeOf<LoadStateDiagnostic>()
 			.not
 			.toExtend<RuntimeDiagnostic>()

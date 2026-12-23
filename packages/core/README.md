@@ -514,7 +514,7 @@ later occurrence is de-identified with its available subtree preserved.
   mutating a value in place and setting the same reference notifies nobody.
   Always `set()` a new value.
 - A throwing Property `compute` never makes a writer (`state.set`, a Method call,
-  `resetState()`) throw and never suppresses other subscribers; it is reported
+  `loadState()`, `resetState()`) throw and never suppresses other subscribers; it is reported
   separately, while `get()` and dependency reads still rethrow. The exception
   stays cached until a dependency changes — except a stack overflow (a first
   read of a chain of on the order of a thousand Properties), which the next read

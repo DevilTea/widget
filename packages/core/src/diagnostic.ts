@@ -336,7 +336,7 @@ export interface LoadStateDiagnosticLocation { readonly type: 'runtime' }
  * a State's `validate` rejects is not among them; it is that State's own `invalid-state-value` diagnostic.
  */
 export type LoadStateDiagnostic
-	= | DiagnosticBase<'invalid-state-values', LoadStateDiagnosticLocation>
+	= | (DiagnosticBase<'invalid-state-values', LoadStateDiagnosticLocation> & { readonly path?: DiagnosticPath })
 		| (DiagnosticBase<'unknown-state-widget', LoadStateDiagnosticLocation> & { readonly path: DiagnosticPath })
 		| (DiagnosticBase<'unsupported-state-target', LoadStateDiagnosticLocation> & { readonly path: DiagnosticPath })
 		| (DiagnosticBase<'invalid-state-fragment', LoadStateDiagnosticLocation> & { readonly path: DiagnosticPath })

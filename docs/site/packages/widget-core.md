@@ -2116,8 +2116,8 @@ returns. It follows the rules of `RuntimeState.set()` and adds none of its own:
   `invalid-state-value` diagnostic. An explicit `null` or `undefined` is a value like
   any other: `validate` decides.
 - A State that is not listed is not written.
-- Dependents recompute and subscribers are notified once, after all of the writes. The
-  order of the keys does not matter.
+- Dependents recompute and the subscribers of States and Properties are notified once,
+  after all of the writes. The order of the keys does not matter.
 - An exception thrown by `validate` reaches the caller. The values before it are set,
   the ones after it are not.
 - `resetState()` still goes back to the values of `createRuntime()`. To go back to your
@@ -2188,7 +2188,10 @@ not clones. It throws `WidgetSystemRuntimeDisposedError` after `dispose()`.
 
 `snapshotState({ includeNull: true })` also lists the members that are `null`. Use it
 when a State has a `default` and the user can clear it: without its `null` in the
-snapshot, loading would leave the `default` in place.
+snapshot, loading would leave the `default` in place. It lists every `null` State of the
+Runtime, a State without a `default` that was never set included. When such a State's
+`validate` rejects `null`, loading the snapshot leaves it `null` and gives it an
+`invalid-state-value` diagnostic.
 
 ### Runtime State
 
@@ -2220,7 +2223,7 @@ notification:
   then replaced. Within one outermost call it is notified again when another
   listener changes what it observes after it has run.
 - A write made while another Runtime call is in progress (a listener's `set()`,
-  Method call or `resetState()`) does not notify anyone on its own: its
+  Method call, `loadState()` or `resetState()`) does not notify anyone on its own: its
   subscribers are notified later in that same outermost call, after the write
   has returned and before the host's own call into the Runtime returns. A
   write with no Runtime call in progress notifies before it returns.
@@ -2244,7 +2247,7 @@ notification:
   call: another subscriber of it, a subscribed Property that depends on it, or a
   plain `get()` from any listener. When the read comes after that call has
   returned (a `get()` by the host), the listener is called during a later call,
-  on this Runtime or another: today a Method call, a `resetState()`, a write
+  on this Runtime or another: today a Method call, a `loadState()`, a `resetState()`, a write
   that notifies a subscriber, or a write that changes that member's diagnostics
   (a rejected `set()`, or a valid `set()` that clears earlier diagnostics, even
   when nothing observes the member) delivers it, while a `get()`, a write that
@@ -2284,7 +2287,7 @@ pass notify it 10 more times, the subscription is stopped at 10 000 and the
 and a later call delivers the current one only when what the subscription
 observes changes again. The limit applies to every subscription Core creates
 (State, Property and diagnostics subscriptions), whether the loop writes through
-`set()`, `resetState()` or Methods. Each subscription has its own count, including
+`set()`, `loadState()`, `resetState()` or Methods. Each subscription has its own count, including
 one created during the call, so a listener that creates new looping subscriptions
 on every notification is bounded per subscription, not in total. Because the
 count belongs to the host's call, including the inspection deliveries it causes,
@@ -3087,7 +3090,7 @@ widgetInspection.getEvent('change')
 A completed evaluation becomes the Property's inspection fact at once: from
 then on `getSnapshot()` returns it. Its listeners are notified later, when the
 outermost Runtime call in progress (the `get()`, `subscribe()`, `set()`, Method
-call or `resetState()` that caused the evaluation) has finished its work, and
+call, `loadState()` or `resetState()` that caused the evaluation) has finished its work, and
 before that call returns. A listener therefore never runs while Core is still
 evaluating Properties or notifying subscribers. It may read Properties, write
 State or call Methods: what it reads is current, and what it writes is
@@ -3137,7 +3140,7 @@ if it:
   can return the previous value, which can then stay cached until a write
   reaches it. On a first evaluation the read can recurse until the engine's
   stack overflows;
-- writes State, calls a Method or calls `resetState()`. Other values can stay
+- writes State, calls a Method, or calls `loadState()` or `resetState()`. Other values can stay
   out of date until a later write reaches them, and subscribers can miss a
   notification;
 - calls `dispose()`. When the evaluation is one that a write's flush started
@@ -3677,7 +3680,9 @@ edit. Entries for widgets or members that no longer exist are not an error:
 `unknown-state-member` diagnostic for each, which you can ignore or log. A value
 the new Blueprint's `validate` rejects leaves that State at its `default`. If a
 State with a `default` can be cleared to `null`, take the snapshot with
-`{ includeNull: true }`, or the next Runtime starts it at its `default` again.
+`{ includeNull: true }` (see [`snapshotState()`](#snapshotting-state-snapshotstate) for
+what that does to other `null` States), or the next Runtime starts it at its `default`
+again.
 
 <!-- sample: state-carry-over run -->
 ```ts
@@ -4350,7 +4355,7 @@ runtime.dispose()
   handler receives only the exception: nothing says which Runtime, member or
   call isolated it.
 - **One hand-over pass, in order.** An exception isolated during a Runtime call
-  (`set()`, a Method call, `resetState()`, a Property's `get()` or
+  (`set()`, a Method call, `loadState()`, `resetState()`, a Property's `get()` or
   `subscribe()`) is handed over once the outermost Runtime call in progress has
   finished its work, after every subscriber was notified, and before that call
   returns, also when it throws. That is the outermost call whichever Runtime

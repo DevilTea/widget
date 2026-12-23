@@ -32,11 +32,11 @@ is `'valid'` only when compilation produced no diagnostic of any kind. Runtime
 primitive, widget, and root diagnostic channels are live: use
 `getDiagnostics()` for the latest completed immutable snapshot and
 `subscribeDiagnostics(listener)` for future changes. The root Runtime channel
-is the aggregate over the whole Runtime: Runtime-boundary diagnostics first,
-followed by widget-owned diagnostics in Blueprint semantic order. It contains
-only the diagnostics of operations that have completed, so a Property that has
-never been evaluated contributes nothing. A widget aggregate never absorbs
-Runtime-boundary diagnostics merely because a widget id is mentioned.
+is the aggregate over the whole Runtime: the diagnostics of each widget, in
+Blueprint semantic order. It contains only the diagnostics of operations that
+have completed, so a Property that has never been evaluated contributes nothing.
+Runtime-boundary diagnostics belong to no channel: `loadState()` returns them to
+its caller, one for each part of its argument that it skipped.
 
 Disposal has its own channel, `runtime.subscribeDisposal(listener)`: each
 listener runs once, synchronously, inside the first `dispose()` call and after

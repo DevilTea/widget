@@ -427,8 +427,8 @@ export function runRuntimeOperation<Result, Argument = undefined>(fn: (argument:
 }
 
 /**
- * {@link runRuntimeOperation} for an operation that writes State (`RuntimeState`'s `attemptSet`, both
- * `resetState()`s). It executes the same statements, except that when it is entered while another operation is
+ * {@link runRuntimeOperation} for an operation that writes State (`RuntimeState`'s `attemptSet`,
+ * `loadState()`, both `resetState()`s). It executes the same statements, except that when it is entered while another operation is
  * in progress (a listener the enclosing operation's flush invokes, say) with no batch level open, it opens one,
  * which the outermost frame's release closes: its writes never flush on their own, like a nested Method
  * invocation's (see {@link endBatchDeferringFlush}). Flushing them there would run the effects they queue inside

@@ -571,8 +571,8 @@ export interface WidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple = AnyW
 	/**
 	 * Sets several States as one operation: `values` is keyed by widget id and then member key, the shape
 	 * `snapshotState()` returns. Every listed value goes through the State's `validate` and commits or is
-	 * rejected exactly as with `RuntimeState.set()`; then dependents recompute and subscribers are notified,
-	 * once. A State that is not listed is not written, and an explicit `undefined` or `null` is a value like any
+	 * rejected exactly as with `RuntimeState.set()`; then dependents recompute and the subscribers of States and
+	 * Properties are notified, once. A State that is not listed is not written, and an explicit `undefined` or `null` is a value like any
 	 * other. A widget or key this Runtime does not have is skipped and returned as a diagnostic, so an empty
 	 * result means that every listed State was attempted, not that every value was accepted. The values
 	 * themselves are passed by reference, not cloned. `resetState()` still goes back to the creation outcome.
@@ -582,7 +582,7 @@ export interface WidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple = AnyW
 	 * The current value of every State member, keyed by widget id and then member key, in exactly the
 	 * shape `loadState()` accepts. Members whose value is `null` are omitted, and so are widgets left with no
 	 * entry; `includeNull: true` lists them too, which is needed to restore a State that has a `default` and
-	 * was cleared. Returns a fresh plain object owned by the caller; the values themselves are passed by
+	 * was cleared, and also lists the States that were never set. Returns a fresh plain object owned by the caller; the values themselves are passed by
 	 * reference, not cloned.
 	 */
 	snapshotState: (options?: SnapshotStateOptions) => Record<WidgetId, Record<WidgetMemberKey, unknown>>
