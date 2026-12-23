@@ -593,8 +593,11 @@ types and refers to this skill for the API.
   reinterprets `@deviltea/widget-core` semantics; it only projects the
   existing Runtime surface into Vue-native reactivity.
 
-The current canonical Widget architecture authority is
+The design decisions behind this guide are recorded in
 [DevilTea/widget Discussion #12](https://github.com/DevilTea/widget/discussions/12).
-It contains the migrated historical Vue integration (`diagnostic #13`) and Core
-(`diagnostic #10`) decisions together with current accepted amendments; those
-current Discussion #12 decisions are authoritative over this guide.
+The opening comment of its topic
+[Vue adapter and Widget Lab](https://github.com/DevilTea/widget/discussions/12#discussioncomment-18399322)
+states the current contract, and its replies are the individual decisions. Core
+semantics are the topic
+[Core composition architecture](https://github.com/DevilTea/widget/discussions/12#discussioncomment-18398999).
+Both are authoritative over this guide.

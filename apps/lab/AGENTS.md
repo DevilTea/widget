@@ -1,15 +1,13 @@
 # AGENTS.md — widget-lab
 
-Current-state operating guide for this app. Issue numbers in this file (`#10`, `#13`, `#25`–`#30`, `#54`,
-`#60`) are historical `DevilTea/deviltea-labs` numbers (`DevilTea/widget#5` and `DevilTea/widget#8` below are current issues) (see `docs/migration/source-history.md`); current
-authority is `DevilTea/widget` Discussion #12 and current `DevilTea/widget` Issues/Discussions.
-`DevilTea/deviltea-labs#13` is the historical Widget Lab decision
-log; `DevilTea/deviltea-labs#60` tracked the post-`WidgetDocument` Lab redesign and accepted migration decisions;
-`DevilTea/deviltea-labs#10` (with its detailed source/document design in `DevilTea/deviltea-labs#54`) was the semantic authority for
-`@deviltea/widget-core` that this app never reinterprets. This file describes what is
-true in the repository right now so a fresh agent can work without replaying the issue timeline —
-when it conflicts with repo reality, fix this file; current accepted decisions in Discussion #12 win over
-stale prose here or historical `DevilTea/deviltea-labs#13` checkpoints that `DevilTea/deviltea-labs#60` explicitly supersedes.
+Current-state operating guide for this app. What the Lab may and may not do is decided in `DevilTea/widget` Discussion #12,
+topic "Vue adapter and Widget Lab" (https://github.com/DevilTea/widget/discussions/12#discussioncomment-18399322), whose opening
+comment is the current state and whose replies are the individual accepted decisions. The isolation of the preview and the
+Inspector are the topic "Preview isolation and Inspector" (https://github.com/DevilTea/widget/discussions/12#discussioncomment-18399376).
+This app never reinterprets the semantics of `@deviltea/widget-core`, which the two Core topics own. The logs from before the
+repository split are history only (see `docs/migration/source-history.md`). This file describes what is
+true in the repository right now so a fresh agent can work without replaying the decision history —
+when it conflicts with repo reality, fix this file; the current state in Discussion #12 wins over stale prose here.
 
 ## Scope and layout
 
@@ -916,8 +914,8 @@ live source workflow, and the showcases. It must not own, and must not gain:
   `use-monaco-editor.ts`) so it can never become a second, competing source of truth;
 - an editor-command architecture — every edit is a Document commit (Lab UX phase 3); the bounded Undo stack is a convenience over that path, not a history.
 
-When Lab work exposes a genuine gap in widget-core/widget-vue's public contract, canonicalize it on
-GitHub (`DevilTea/deviltea-labs#10`/`DevilTea/deviltea-labs#13`) instead of silently working around it in Lab-private code — implementation evidence
+When Lab work exposes a genuine gap in widget-core/widget-vue's public contract, settle it in the
+matching topic of `DevilTea/widget` Discussion #12 instead of silently working around it in Lab-private code — implementation evidence
 may challenge architecture, but never rewrites it locally.
 
 ## Inspectors are readonly

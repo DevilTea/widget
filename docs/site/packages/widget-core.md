@@ -4478,11 +4478,13 @@ runtime. These are requirements of the current implementation, not
 architecture rules: a `queueMicrotask` rethrow is how isolated errors are
 reported when no handler is set, and that default may change.
 
-The current canonical architecture authority is
+The design decisions behind this guide are recorded in
 [DevilTea/widget Discussion #12](https://github.com/DevilTea/widget/discussions/12).
-Its Core composition architecture topic contains the migrated historical
-`diagnostic #10` decisions plus current accepted amendments; those current
-Discussion #12 decisions are authoritative over this guide.
+The opening comments of its topics
+[Core composition architecture](https://github.com/DevilTea/widget/discussions/12#discussioncomment-18398999)
+and [Authored source, Blueprint, WidgetDocument, and SourcePatch](https://github.com/DevilTea/widget/discussions/12#discussioncomment-18399189)
+state the current contract, and their replies are the individual decisions.
+They are authoritative over this guide.
 
 #### Call-stack depth
 
