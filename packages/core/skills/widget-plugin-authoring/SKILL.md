@@ -305,6 +305,8 @@ state.visible.set(false)
 console.log(JSON.stringify(state.answer.get())) // ""
 ```
 
+- Watch a value without steps in between (a switch, a selection). A field that writes at every keystroke passes
+  through other values, and a watcher that reacts to them replaces what the user had chosen.
 - `on` returns a non-empty array of State or Property reads that `registerDeps` returned. The other dependencies can be
   read in `execute` and do not trigger. `immediate: true` also runs the watcher once at creation.
 - Watchers run at the end of the operation that changed something, in the order of their dependencies, before any
