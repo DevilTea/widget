@@ -7,8 +7,8 @@
 
 import type {
 	ExecutionResult,
+	LoadStateDiagnostic,
 	RuntimeDiagnostic,
-	RuntimeLevelDiagnostic,
 	RuntimeMethodDependencyDiagnostic,
 	RuntimeMethodDiagnostic,
 	RuntimePropertyDependencyDiagnostic,
@@ -144,12 +144,17 @@ describe('runtime diagnostic unions', () => {
 		const runtime = blueprint.createRuntime()
 		const widget = runtime.getWidget('typed')!
 
-		expectTypeOf<RuntimeLevelDiagnostic>()
-			.toExtend<RuntimeDiagnostic>()
-		expectTypeOf<RuntimeLevelDiagnostic>()
+		expectTypeOf<RuntimeDiagnostic>()
+			.toEqualTypeOf<RuntimeWidgetDiagnostic>()
+		expectTypeOf(blueprint.createRuntime).parameters
+			.toEqualTypeOf<[]>()
+		expectTypeOf(runtime.loadState).returns
+			.toEqualTypeOf<readonly LoadStateDiagnostic[]>()
+		// `path` can be read without narrowing on `code`.
+		expectTypeOf<LoadStateDiagnostic['path']>()
+			.toEqualTypeOf<readonly PropertyKey[] | undefined>()
+		expectTypeOf<LoadStateDiagnostic>()
 			.not
-			.toExtend<RuntimeWidgetDiagnostic>()
-		expectTypeOf<RuntimeWidgetDiagnostic>()
 			.toExtend<RuntimeDiagnostic>()
 		expectTypeOf(runtime.getDiagnostics)
 			.returns

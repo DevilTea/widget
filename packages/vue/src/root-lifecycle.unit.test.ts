@@ -49,8 +49,8 @@ describe('root renderer lifecycle', () => {
 	})
 
 	it('fully unmounts and remounts the internal tree when the runtime prop identity changes, even with an identical root id/type', async () => {
-		const runtimeA = createFixtureRuntime({ id: 'root', type: 'Counter' }, { overrideStateDefaults: { root: { count: 1 } } })
-		const runtimeB = createFixtureRuntime({ id: 'root', type: 'Counter' }, { overrideStateDefaults: { root: { count: 2 } } })
+		const runtimeA = createFixtureRuntime({ id: 'root', type: 'Counter' }, { root: { count: 1 } })
+		const runtimeB = createFixtureRuntime({ id: 'root', type: 'Counter' }, { root: { count: 2 } })
 
 		const widgetA = getCounterWidget(runtimeA, 'root')
 		const originalSubscribe = widgetA.state.count.subscribe.bind(widgetA.state.count)
@@ -80,7 +80,7 @@ describe('root renderer lifecycle', () => {
 	})
 
 	it('preserves subtree identity and does not remount, re-subscribe, or dispose on host re-renders with the same Runtime instance', async () => {
-		const runtime = createFixtureRuntime({ id: 'root', type: 'Counter' }, { overrideStateDefaults: { root: { count: 10 } } })
+		const runtime = createFixtureRuntime({ id: 'root', type: 'Counter' }, { root: { count: 10 } })
 		const widget = getCounterWidget(runtime, 'root')
 		const originalSubscribe = widget.state.count.subscribe.bind(widget.state.count)
 		const unsubscribeSpy = vi.fn()

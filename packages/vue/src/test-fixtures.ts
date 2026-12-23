@@ -6,7 +6,7 @@
  * `tsconfig.package.json` program (see that file's `exclude`).
  */
 
-import type { AnyWidgetPlugin, AnyWidgetPluginTuple, CreateWidgetSystemRuntimeOptions, RuntimeWidgetFor, WidgetChild, WidgetInterfaces, WidgetSystemRuntime } from '@deviltea/widget-core'
+import type { AnyWidgetPlugin, AnyWidgetPluginTuple, RuntimeWidgetFor, WidgetChild, WidgetInterfaces, WidgetSystemRuntime } from '@deviltea/widget-core'
 import type { RuntimeWidgetLike } from './context'
 import type { UseWidgetResult } from './types'
 import { createWidgetPlugin, createWidgetSystem, undocumented } from '@deviltea/widget-core'
@@ -221,12 +221,18 @@ export const capabilityFixturePlugins = [EmptyPropertiesPlugin, EmptyMethodsPlug
 
 export const capabilityFixtureSystem = createWidgetSystem({ plugins: capabilityFixturePlugins })
 
-export function createCapabilityFixtureRuntime(definition: unknown, options?: CreateWidgetSystemRuntimeOptions) {
+/** State the fixture sets right after creation, before anything is mounted. */
+type FixtureStateValues = Parameters<WidgetSystemRuntime['loadState']>[0]
+
+export function createCapabilityFixtureRuntime(definition: unknown, values?: FixtureStateValues) {
 	const blueprint = capabilityFixtureSystem.createBlueprint(definition)
 	if (blueprint.status !== 'valid')
 		throw new Error(`Invalid capability fixture blueprint: ${JSON.stringify(blueprint.diagnostics)}`)
 
-	return blueprint.createRuntime(options)
+	const runtime = blueprint.createRuntime()
+	if (values !== undefined)
+		runtime.loadState(values)
+	return runtime
 }
 
 /**
@@ -236,20 +242,26 @@ export function createCapabilityFixtureRuntime(definition: unknown, options?: Cr
  */
 export const otherFixtureSystem = createWidgetSystem({ plugins: fixturePlugins })
 
-export function createFixtureRuntime(definition: unknown, options?: CreateWidgetSystemRuntimeOptions) {
+export function createFixtureRuntime(definition: unknown, values?: FixtureStateValues) {
 	const blueprint = fixtureSystem.createBlueprint(definition)
 	if (blueprint.status !== 'valid')
 		throw new Error(`Invalid fixture blueprint: ${JSON.stringify(blueprint.diagnostics)}`)
 
-	return blueprint.createRuntime(options)
+	const runtime = blueprint.createRuntime()
+	if (values !== undefined)
+		runtime.loadState(values)
+	return runtime
 }
 
-export function createOtherFixtureRuntime(definition: unknown, options?: CreateWidgetSystemRuntimeOptions) {
+export function createOtherFixtureRuntime(definition: unknown, values?: FixtureStateValues) {
 	const blueprint = otherFixtureSystem.createBlueprint(definition)
 	if (blueprint.status !== 'valid')
 		throw new Error(`Invalid fixture blueprint: ${JSON.stringify(blueprint.diagnostics)}`)
 
-	return blueprint.createRuntime(options)
+	const runtime = blueprint.createRuntime()
+	if (values !== undefined)
+		runtime.loadState(values)
+	return runtime
 }
 
 type FixturePlugins = typeof fixturePlugins

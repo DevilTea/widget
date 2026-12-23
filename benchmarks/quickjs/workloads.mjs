@@ -43,11 +43,21 @@ function actions(runtime, ids, i, trace) {
 	return p0 + p1 + p2 + p3
 }
 
-function makeOverrides(ids, i) {
-	const overrideStateDefaults = {}
+function makeValues(ids, i) {
+	const values = {}
 	for (let k = 0; k < 5; k++)
-		overrideStateDefaults[ids[k]] = { s0: i + k, s1: i }
-	return { overrideStateDefaults }
+		values[ids[k]] = { s0: i + k, s1: i }
+	return values
+}
+
+/**
+ * A Runtime that starts with `values`. The harness also measures refs from before `loadState()` (0.5), which take the
+ * values as an option; the current `createRuntime()` ignores it.
+ */
+function createRuntimeWith(blueprint, values) {
+	const runtime = blueprint.createRuntime({ overrideStateDefaults: values })
+	runtime.loadState?.(values)
+	return runtime
 }
 
 function applyByWrite(runtime, ids, i) {
@@ -60,7 +70,7 @@ function applyByWrite(runtime, ids, i) {
 
 const logic = {
 	createOverrides(blueprint, ids, i, trace) {
-		const runtime = blueprint.createRuntime(makeOverrides(ids, i))
+		const runtime = createRuntimeWith(blueprint, makeValues(ids, i))
 		const total = actions(runtime, ids, i, trace)
 		runtime.dispose()
 		return total
@@ -106,7 +116,7 @@ export function guardStandard({ fixture, blueprint, ids }) {
 		logic.reuse(runtime, ids, i, reused)
 		for (const [name, trace] of [['createWrites', writes], ['reuse', reused]]) {
 			if (trace.length !== reference.length || trace.some((value, k) => value !== reference[k]))
-				throw new Error(`guard: ${name} does not do the same work as createRuntime({ overrideStateDefaults }) on input ${i}: [${trace}] vs [${reference}]`)
+				throw new Error(`guard: ${name} does not do the same work as createRuntime() + loadState() on input ${i}: [${trace}] vs [${reference}]`)
 		}
 		for (let k = 0; k < 3; k++) {
 			if (!String(reference[k])

@@ -3,7 +3,8 @@
 Cross-cutting Diagnostic/Result/Failure/Error conventions are maintained in
 [Widget API conventions](https://github.com/DevilTea/widget/blob/main/docs/architecture/widget-api-conventions.md).
 
-> **Upgrading?** From 0.3, follow the [migration guide to 0.4](https://deviltea.github.io/widget/migration/0.4). From
+> **Upgrading?** From 0.4, follow the [migration guide to 0.5](https://deviltea.github.io/widget/migration/0.5).
+> From 0.3, start with the [migration guide to 0.4](https://deviltea.github.io/widget/migration/0.4). From
 > 0.0.x, start with the [migration guide to 0.1](https://deviltea.github.io/widget/migration/0.1).
 
 > ESM-only package.
@@ -513,15 +514,17 @@ later occurrence is de-identified with its available subtree preserved.
   mutating a value in place and setting the same reference notifies nobody.
   Always `set()` a new value.
 - A throwing Property `compute` never makes a writer (`state.set`, a Method call,
-  `resetState()`) throw and never suppresses other subscribers; it is reported
+  `loadState()`, `resetState()`) throw and never suppresses other subscribers; it is reported
   separately, while `get()` and dependency reads still rethrow. The exception
   stays cached until a dependency changes — except a stack overflow (a first
   read of a chain of on the order of a thousand Properties), which the next read
   evaluates again, so a long chain can be warmed bottom-up.
 - `runtime.snapshotState()` returns the current State as a plain
-  `Record<WidgetId, Record<string, unknown>>` (`null` members omitted) that is
-  directly usable as `overrideStateDefaults`; `widget.resetState()` resets one
-  widget. See
+  `Record<WidgetId, Record<string, unknown>>` (`null` members omitted unless
+  `includeNull: true`), and `runtime.loadState(values)` sets such a record as one
+  operation with the rules of `set()`; it returns a diagnostic for each widget or
+  key it skipped. `widget.resetState()` resets one widget. See
+  [Loading state](https://deviltea.github.io/widget/packages/widget-core#loading-state-loadstate) and
   [Reusing a Runtime](https://deviltea.github.io/widget/packages/widget-core#reusing-a-runtime-resetstate).
 - `deps.*` and `emit` callables are valid only while their own callback is the
   innermost running callback (a Method's `emit` belongs to that Method, not to its widget). A retained callable, a timer or promise
@@ -555,10 +558,8 @@ later occurrence is de-identified with its available subtree preserved.
 - Every `RuntimeWidget` also exposes an aggregate `getDiagnostics()` /
   `subscribeDiagnostics()`: the union of only that widget's own primitive-owned
   diagnostics (state members -> property members -> method members, declaration
-  order within each capability, each primitive's own local diagnostic order),
-  never Runtime-level diagnostics even when a diagnostic mentions the same
-  `widgetId`. `runtime.getDiagnostics()` is the aggregate over the whole Runtime:
-  Runtime-boundary diagnostics first, followed by each
+  order within each capability, each primitive's own local diagnostic order).
+  `runtime.getDiagnostics()` is the aggregate over the whole Runtime: each
   `RuntimeWidget.getDiagnostics()` in Blueprint semantic widget order;
   `subscribeDiagnostics()` observes that same aggregate, and none of these
   reads/subscriptions activate Property evaluation. Because Properties are lazy,
@@ -569,7 +570,7 @@ later occurrence is de-identified with its available subtree preserved.
   [Runtime diagnostics](https://deviltea.github.io/widget/packages/widget-core#runtime-diagnostics)).
 - `runtime.dispose()` is idempotent. After disposal, `runtime.isDisposed` and
   `runtime.blueprint` stay readable, but every live query/operation
-  (including `snapshotState()`, `resetState()` and
+  (including `snapshotState()`, `loadState()`, `resetState()` and
   `RuntimeWidget.getDiagnostics()`) and every new subscription
   (including `RuntimeWidget.subscribeDiagnostics()`) throws
   `WidgetSystemRuntimeDisposedError`; unsubscribe functions obtained before

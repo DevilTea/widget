@@ -27,7 +27,7 @@ describe('property conformance', () => {
 	})
 
 	it('the first ref read activates evaluation and projects a successful ExecutionResult to its value', () => {
-		const runtime = createFixtureRuntime({ id: 'p2', type: 'Counter' }, { overrideStateDefaults: { p2: { count: 5 } } })
+		const runtime = createFixtureRuntime({ id: 'p2', type: 'Counter' }, { p2: { count: 5 } })
 		const { bridge } = mountWidgetBridge(runtime, 'p2', CounterPlugin)
 		const { doubled } = bridge.useProperties()
 

@@ -37,14 +37,14 @@ function numberOf(result: ExecutionResult<number | null, unknown>): number {
 	return result.ok ? result.value ?? 0 : 0
 }
 
-function createHarness(initial?: number) {
+function createHarness(initial = 0) {
 	const plugin = createWidgetPlugin('host')
 		.description(undocumented)
 		.interfaces<HostInterfaces>()
 		.state(state => state.n({
 			description: undocumented,
 			validate: (input): input is number => typeof input === 'number',
-			default: () => 0,
+			default: () => initial,
 		}))
 		.properties(properties => properties
 			.a({
@@ -90,7 +90,7 @@ function createHarness(initial?: number) {
 		.createBlueprint({ id: 'host', type: 'host' })
 	if (blueprint.status !== 'valid')
 		throw new Error('expected a valid Blueprint')
-	const runtime = blueprint.createRuntime(initial === undefined ? undefined : { overrideStateDefaults: { host: { n: initial } } })
+	const runtime = blueprint.createRuntime()
 	const widget = runtime.getWidget('host')!
 	return { runtime, widget }
 }

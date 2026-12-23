@@ -35,12 +35,10 @@ const definition = {
 	},
 }
 
-const overrides = {
-	overrideStateDefaults: {
-		'leaf-a': { label: 'A' },
-		'leaf-b': { label: 'B' },
-		'leaf-c': { label: 'C' },
-	},
+const labels = {
+	'leaf-a': { label: 'A' },
+	'leaf-b': { label: 'B' },
+	'leaf-c': { label: 'C' },
 }
 
 function setup(render: (scope: WidgetSlotScope) => unknown) {
@@ -90,7 +88,7 @@ function setup(render: (scope: WidgetSlotScope) => unknown) {
 			.Leaf(TrackedLeaf)
 			.EmptyState(EmptyStateRenderer))
 
-	const runtime = createFixtureRuntime(definition, overrides)
+	const runtime = createFixtureRuntime(definition, labels)
 	const wrapper = mount(WidgetRenderer, { props: { runtime } })
 	return { wrapper, runtime, mounted, unmounted, scopes, tick }
 }
@@ -242,7 +240,7 @@ describe('widgetSlot scoped default slot', () => {
 				}))
 				.EmptyState(EmptyStateRenderer))
 
-		const wrapper = mount(WidgetRenderer, { props: { runtime: createFixtureRuntime(definition, overrides) } })
+		const wrapper = mount(WidgetRenderer, { props: { runtime: createFixtureRuntime(definition, labels) } })
 
 		expect(wrapper.findAll('.leaf')
 			.map(node => node.text()))

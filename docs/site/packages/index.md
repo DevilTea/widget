@@ -11,6 +11,6 @@ The Widget packages are developed together in this repository and released toget
 - [`@deviltea/widget-vue`](./widget-vue) — thin Vue 3 renderer/reactivity integration over `@deviltea/widget-core`.
 - [`@deviltea/widget-docs-generator`](./widget-docs-generator) — build-time documentation generator: a docs object and Vite plugin, JSON Schemas, a converter for a model's output, and Agent Skills, from a System's types and its plugins' builder docs (new in `0.4.0`).
 
-Upgrading from `0.3`? Follow the [migration guide to 0.4](../migration/0.4). Upgrading from the published `0.0.x` packages? Start with the [migration guide to 0.1](../migration/0.1).
+Upgrading from `0.4`? Follow the [migration guide to 0.5](../migration/0.5). Upgrading from `0.3`? Start with the [migration guide to 0.4](../migration/0.4). Upgrading from the published `0.0.x` packages? Start with the [migration guide to 0.1](../migration/0.1).
 
 The private [Widget Lab](../lab/){target="_self"} exercises these packages as a real downstream application and architecture probe.

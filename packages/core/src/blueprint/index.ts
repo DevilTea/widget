@@ -197,7 +197,7 @@ function compileBlueprintOutsideCallbacks<Plugins extends AnyWidgetPluginTuple>(
 			getChildrenAt: validNavigator.getChildrenAt,
 			diagnostics: EMPTY_DIAGNOSTICS,
 			recompile: next => system.createBlueprint(next),
-			createRuntime: options => createWidgetSystemRuntime(blueprint, options),
+			createRuntime: () => createWidgetSystemRuntime(blueprint),
 		}
 
 		return attachInternalsAndFreeze(blueprint, compiled)

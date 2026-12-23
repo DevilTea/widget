@@ -274,8 +274,7 @@ export type RuntimePrimitiveDiagnosticLocation
 		| { readonly type: 'property', readonly widgetId: WidgetId, readonly name: WidgetMemberKey }
 		| { readonly type: 'method', readonly widgetId: WidgetId, readonly name: WidgetMemberKey }
 
-export interface RuntimeLevelDiagnosticLocation { readonly type: 'runtime' }
-export type RuntimeDiagnosticLocation = RuntimePrimitiveDiagnosticLocation | RuntimeLevelDiagnosticLocation
+export type RuntimeDiagnosticLocation = RuntimePrimitiveDiagnosticLocation
 
 export type RuntimeStateDiagnostic = DiagnosticBase<'invalid-state-value', Extract<RuntimePrimitiveDiagnosticLocation, { type: 'state' }>> & {
 	readonly candidate: unknown
@@ -327,12 +326,18 @@ export type RuntimeMethodDependencyDiagnostic = (RuntimeDependencyTargetFailedDi
 
 export type RuntimePropertyDiagnostic = RuntimePropertyResultDiagnostic | RuntimePropertyDependencyDiagnostic
 export type RuntimeMethodDiagnostic = RuntimeMethodArgsDiagnostic | RuntimeMethodResultDiagnostic | RuntimeMethodDependencyDiagnostic
-export type RuntimeLevelDiagnostic
-	= | (DiagnosticBase<'invalid-state-overrides', RuntimeLevelDiagnosticLocation> & { readonly path?: DiagnosticPath, readonly reason?: string })
-		| (DiagnosticBase<'unknown-state-override-widget', RuntimeLevelDiagnosticLocation> & { readonly path: DiagnosticPath, readonly reason?: string })
-		| (DiagnosticBase<'unsupported-state-override-target', RuntimeLevelDiagnosticLocation> & { readonly path: DiagnosticPath, readonly reason?: string })
-		| (DiagnosticBase<'invalid-state-override-fragment', RuntimeLevelDiagnosticLocation> & { readonly path: DiagnosticPath, readonly reason?: string })
-		| (DiagnosticBase<'unknown-state-override-member', RuntimeLevelDiagnosticLocation> & { readonly path: DiagnosticPath, readonly reason?: string })
-
 export type RuntimeWidgetDiagnostic = RuntimeStateDiagnostic | RuntimePropertyDiagnostic | RuntimeMethodDiagnostic
-export type RuntimeDiagnostic = RuntimeLevelDiagnostic | RuntimeWidgetDiagnostic
+export type RuntimeDiagnostic = RuntimeWidgetDiagnostic
+
+export interface LoadStateDiagnosticLocation { readonly type: 'runtime' }
+
+/**
+ * What `runtime.loadState()` skipped: the part of the given values that names no State of this Runtime. A value
+ * a State's `validate` rejects is not among them; it is that State's own `invalid-state-value` diagnostic.
+ */
+export type LoadStateDiagnostic
+	= | (DiagnosticBase<'invalid-state-values', LoadStateDiagnosticLocation> & { readonly path?: DiagnosticPath })
+		| (DiagnosticBase<'unknown-state-widget', LoadStateDiagnosticLocation> & { readonly path: DiagnosticPath })
+		| (DiagnosticBase<'unsupported-state-target', LoadStateDiagnosticLocation> & { readonly path: DiagnosticPath })
+		| (DiagnosticBase<'invalid-state-fragment', LoadStateDiagnosticLocation> & { readonly path: DiagnosticPath })
+		| (DiagnosticBase<'unknown-state-member', LoadStateDiagnosticLocation> & { readonly path: DiagnosticPath })

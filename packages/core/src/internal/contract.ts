@@ -3,7 +3,7 @@
  *
  * Normative contract: DevilTea/widget Discussion #12, Core composition architecture topic. Historical source (migrated): diagnostic #10 checkpoint B/C/E/F, amendments "Blueprint recovery edge-case contract",
  * "dependency resolution and compiled-edge invariants", "simplify method graph semantics",
- * "disposed Runtime exact error surface", "overrideStateDefaults is best-effort" and consolidated
+ * "disposed Runtime exact error surface" and consolidated
  * handoff §6/§9/§11/§13/§14/§15/§19/§20.
  *
  * The public interfaces in this module are re-exported from the package entry. The `Compiled*` model
@@ -18,6 +18,7 @@ import type {
 	BlueprintDependencyReference,
 	BlueprintDiagnostic,
 	BlueprintNodeDiagnostic,
+	LoadStateDiagnostic,
 	RuntimeDiagnostic,
 	RuntimeMethodDiagnostic,
 	RuntimePropertyDiagnostic,
@@ -412,7 +413,7 @@ export interface ValidWidgetSystemBlueprint<Plugins extends AnyWidgetPluginTuple
 	getChildren: (node: BlueprintWidgetNode<Plugins>) => readonly ResolvedBlueprintWidgetNode<Plugins, JsonValue>[]
 	getChildrenAt: (node: BlueprintWidgetNode<Plugins>, slot: WidgetMemberKey) => readonly ResolvedBlueprintWidgetNode<Plugins, JsonValue>[]
 	readonly diagnostics: readonly never[]
-	createRuntime: (options?: CreateWidgetSystemRuntimeOptions) => WidgetSystemRuntime<Plugins>
+	createRuntime: () => WidgetSystemRuntime<Plugins>
 }
 
 export interface InvalidWidgetSystemBlueprint<Plugins extends AnyWidgetPluginTuple = AnyWidgetPluginTuple, Source = unknown, Compatible extends boolean = boolean> extends WidgetSystemBlueprintBase<Plugins, Source> {
@@ -443,12 +444,9 @@ export type WidgetSystemBlueprint<Plugins extends AnyWidgetPluginTuple = AnyWidg
 // Public Runtime
 // -------------------------------------------------------------------------------------------------
 
-export interface CreateWidgetSystemRuntimeOptions {
-	/**
-	 * Initialization-only, best-effort candidate map. Own-property presence decides whether an
-	 * override exists, so an explicit `undefined` is still an explicit candidate.
-	 */
-	readonly overrideStateDefaults?: Readonly<Record<WidgetId, Readonly<Record<WidgetMemberKey, unknown>>>>
+export interface SnapshotStateOptions {
+	/** Also list the State members whose value is `null`. Default: `false`. */
+	readonly includeNull?: boolean
 }
 
 export interface RuntimeState<T> {
@@ -535,8 +533,7 @@ export type RuntimeWidgetFor<
 		/**
 		 * This widget's own aggregate diagnostic snapshot: state members -> property members -> method
 		 * members, declaration order within each capability, each primitive's own local diagnostic order.
-		 * Present regardless of declared capabilities (a widget with none aggregates to `[]`). Never
-		 * includes Runtime-level diagnostics.
+		 * Present regardless of declared capabilities (a widget with none aggregates to `[]`).
 		 */
 		getDiagnostics: () => readonly RuntimeWidgetDiagnostic[]
 		subscribeDiagnostics: (listener: (diagnostics: readonly RuntimeWidgetDiagnostic[]) => void) => () => void
@@ -564,24 +561,34 @@ export interface WidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple = AnyW
 	readonly isDisposed: boolean
 	getWidget: (id: WidgetId) => RuntimeWidget<Plugins> | null
 	/**
-	 * Restores every State member of every widget to its initialization outcome (override > default >
-	 * `null`, as validated when this Runtime was created): the same value and the same diagnostic snapshot,
-	 * without running `validate` again. All writes form one batch, so dependents recompute and subscribers
+	 * Restores every State member of every widget to its initialization outcome (its `default`, else
+	 * `null`, as validated when this Runtime was created), whatever was written or loaded since: the same
+	 * value and the same diagnostic snapshot, without running `validate` again. All writes form one batch, so dependents recompute and subscribers
 	 * are notified once. Property and Method diagnostic snapshots are not reset; Properties re-evaluate
 	 * through ordinary invalidation.
 	 */
 	resetState: () => void
 	/**
-	 * The current value of every State member, keyed by widget id and then member key, in exactly the
-	 * shape `overrideStateDefaults` accepts: `blueprint.createRuntime({ overrideStateDefaults:
-	 * runtime.snapshotState() })` reproduces every non-null value. Members whose value is `null` are
-	 * omitted, and so are widgets left with no entry. Returns a fresh plain object owned by the caller;
-	 * the values themselves are passed by reference, not cloned.
+	 * Sets several States as one operation: `values` is keyed by widget id and then member key, the shape
+	 * `snapshotState()` returns. Every listed value goes through the State's `validate` and commits or is
+	 * rejected exactly as with `RuntimeState.set()`; then dependents recompute and the subscribers of States and
+	 * Properties are notified, once. A State that is not listed is not written, and an explicit `undefined` or `null` is a value like any
+	 * other. A widget or key this Runtime does not have is skipped and returned as a diagnostic, so an empty
+	 * result means that every listed State was attempted, not that every value was accepted. The values
+	 * themselves are passed by reference, not cloned. `resetState()` still goes back to the creation outcome.
 	 */
-	snapshotState: () => Record<WidgetId, Record<WidgetMemberKey, unknown>>
+	loadState: (values: Readonly<Record<WidgetId, Readonly<Record<WidgetMemberKey, unknown>>>>) => readonly LoadStateDiagnostic[]
 	/**
-	 * Runtime-level diagnostics plus the current state/property/method diagnostic snapshots, in deterministic
-	 * order. Never history, and never activates property evaluation.
+	 * The current value of every State member, keyed by widget id and then member key, in exactly the
+	 * shape `loadState()` accepts. Members whose value is `null` are omitted, and so are widgets left with no
+	 * entry; `includeNull: true` lists them too, which is needed to restore a State that has a `default` and
+	 * was cleared, and also lists the States that were never set. Returns a fresh plain object owned by the caller; the values themselves are passed by
+	 * reference, not cloned.
+	 */
+	snapshotState: (options?: SnapshotStateOptions) => Record<WidgetId, Record<WidgetMemberKey, unknown>>
+	/**
+	 * The current state/property/method diagnostic snapshots of every widget, in deterministic order. Never
+	 * history, and never activates property evaluation.
 	 */
 	getDiagnostics: () => readonly RuntimeDiagnostic[]
 	subscribeDiagnostics: (listener: (diagnostics: readonly RuntimeDiagnostic[]) => void) => () => void
@@ -835,5 +842,4 @@ export type CompileBlueprintFn = <Plugins extends AnyWidgetPluginTuple>(
  */
 export type CreateWidgetSystemRuntimeFn = <Plugins extends AnyWidgetPluginTuple>(
 	blueprint: ValidWidgetSystemBlueprint<Plugins>,
-	options?: CreateWidgetSystemRuntimeOptions,
 ) => WidgetSystemRuntime<Plugins>

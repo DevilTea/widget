@@ -365,117 +365,43 @@ describe('dependency-call diagnostic snapshots are frozen before both collector 
 	})
 })
 
-describe('runtime.getDiagnostics() exposes an immutable runtime-level snapshot (round-3 finding 3773890376)', () => {
-	interface OverrideProbeInterfaces {
-		state: {
-			count: number
-		}
-	}
+describe('loadState() returns immutable diagnostics', () => {
+	const plugin = createWidgetPlugin('load-probe')
+		.description(undocumented)
+		.interfaces<{ state: { count: number } }>()
+		.state(state => state.count({
+			description: undocumented,
+			validate: (input): input is number => typeof input === 'number',
+			default: () => 0,
+		}))
+		.done()
 
-	it('a malformed overrideStateDefaults produces non-empty runtime-level diagnostics that reject mutation and stay canonical', () => {
-		const plugin = createWidgetPlugin('override-probe')
-			.description(undocumented)
-			.interfaces<OverrideProbeInterfaces>()
-			.state(state => state.count({
-				description: undocumented,
-				validate: (input): input is number => typeof input === 'number',
-				default: () => 0,
-			}))
-			.done()
-
-		const system = createWidgetSystem({ plugins: [plugin] })
-		const blueprint = system.createBlueprint({ id: 'root', type: 'override-probe' })
+	it.each([
+		['the whole argument is malformed', 'not-a-record'],
+		['an unknown widget', { 'does-not-exist': { count: 1 } }],
+		['a malformed fragment', { root: 1 }],
+		['an unknown member', { root: { doesNotExist: 1 } }],
+	])('%s', (_name, values) => {
+		const blueprint = createWidgetSystem({ plugins: [plugin] })
+			.createBlueprint({ id: 'root', type: 'load-probe' })
 		if (blueprint.status !== 'valid')
 			throw new Error('test fixture: expected a valid blueprint')
 
-		// A malformed (non-record) `overrideStateDefaults` is best-effort-recovered into exactly one
-		// runtime-level `state-override` diagnostic, never blocking Runtime creation.
-		const runtime = blueprint.createRuntime({ overrideStateDefaults: 'not-a-record' as unknown as Record<string, Record<string, unknown>> })
+		const diagnostics = blueprint.createRuntime()
+			.loadState(values as unknown as Record<string, Record<string, unknown>>)
 
-		const diagnostics = runtime.getDiagnostics()
-		expect(diagnostics.length)
-			.toBeGreaterThan(0)
+		expect(diagnostics)
+			.toHaveLength(1)
 		expect(Object.isFrozen(diagnostics))
 			.toBe(true)
 		expect(Object.isFrozen(diagnostics[0]))
 			.toBe(true)
-
-		const fake = { source: { type: 'forged' }, message: 'forged' }
-		expect(() => (diagnostics as unknown as unknown[]).push(fake))
-			.toThrow(TypeError)
-
-		expect(runtime.getDiagnostics())
-			.toBe(diagnostics)
-		expect(runtime.getDiagnostics())
-			.not.toContain(fake)
-		expect(runtime.getDiagnostics())
-			.not.toContain(fake)
-	})
-
-	it('a normal best-effort path (unknown widget id, valid top-level record) also produces a frozen runtime-level snapshot (round-4 finding 3774140630)', () => {
-		const plugin = createWidgetPlugin('override-probe-normal')
-			.description(undocumented)
-			.interfaces<OverrideProbeInterfaces>()
-			.state(state => state.count({
-				description: undocumented,
-				validate: (input): input is number => typeof input === 'number',
-				default: () => 0,
-			}))
-			.done()
-
-		const system = createWidgetSystem({ plugins: [plugin] })
-		const blueprint = system.createBlueprint({ id: 'root', type: 'override-probe-normal' })
-		if (blueprint.status !== 'valid')
-			throw new Error('test fixture: expected a valid blueprint')
-
-		// A *valid top-level record* whose only problem is an unknown widget id: this reaches the
-		// function's final return, not either early-return branch (`undefined` / malformed top-level).
-		const runtime = blueprint.createRuntime({ overrideStateDefaults: { 'does-not-exist': { count: 1 } } })
-
-		const diagnostics = runtime.getDiagnostics()
-		expect(diagnostics.length)
-			.toBeGreaterThan(0)
-		expect(Object.isFrozen(diagnostics))
+		expect(Object.isFrozen(diagnostics[0]!.location))
 			.toBe(true)
-
-		const fake = { source: { type: 'forged' }, message: 'forged' }
-		expect(() => (diagnostics as unknown as unknown[]).push(fake))
-			.toThrow(TypeError)
-		expect(runtime.getDiagnostics())
-			.toBe(diagnostics)
-		expect(runtime.getDiagnostics())
-			.not.toContain(fake)
-	})
-
-	it('an unknown state key on a known widget (also the final-return path) produces a frozen runtime-level snapshot too', () => {
-		const plugin = createWidgetPlugin('override-probe-unknown-key')
-			.description(undocumented)
-			.interfaces<OverrideProbeInterfaces>()
-			.state(state => state.count({
-				description: undocumented,
-				validate: (input): input is number => typeof input === 'number',
-				default: () => 0,
-			}))
-			.done()
-
-		const system = createWidgetSystem({ plugins: [plugin] })
-		const blueprint = system.createBlueprint({ id: 'root', type: 'override-probe-unknown-key' })
-		if (blueprint.status !== 'valid')
-			throw new Error('test fixture: expected a valid blueprint')
-
-		const runtime = blueprint.createRuntime({ overrideStateDefaults: { root: { doesNotExist: 1 } } })
-
-		const diagnostics = runtime.getDiagnostics()
-		expect(diagnostics.length)
-			.toBeGreaterThan(0)
-		expect(Object.isFrozen(diagnostics))
-			.toBe(true)
-
-		const fake = { source: { type: 'forged' }, message: 'forged' }
-		expect(() => (diagnostics as unknown as unknown[]).push(fake))
-			.toThrow(TypeError)
-		expect(runtime.getDiagnostics())
-			.toBe(diagnostics)
+		if ('path' in diagnostics[0]!) {
+			expect(Object.isFrozen(diagnostics[0].path))
+				.toBe(true)
+		}
 	})
 })
 
