@@ -159,17 +159,13 @@ export const QuotePlugin = createWidgetPlugin('Quote')
 						.get('method') }] as const)),
 			}),
 			compute: ({ deps }): QuoteAnswers => {
-				const answers: Record<string, Record<string, unknown>> = {}
-				for (const group of [deps.items, deps.rush, deps.delivery]) {
-					for (const [id, reads] of Object.entries(group)) {
-						answers[id] = Object.fromEntries(Object.entries(reads)
-							.map(([name, read]) => {
-								const result = (read as () => { ok: boolean, value?: unknown })()
-								return [name, result.ok ? result.value : null] as const
-							}))
-					}
-				}
-				return answers
+				// `fromEntries` also takes a widget whose id is `__proto__`; an assignment would lose it.
+				return Object.fromEntries([deps.items, deps.rush, deps.delivery].flatMap(group => Object.entries(group)
+					.map(([id, reads]) => [id, Object.fromEntries(Object.entries(reads)
+						.map(([name, read]) => {
+							const result = (read as () => { ok: boolean, value?: unknown })()
+							return [name, result.ok ? result.value : null] as const
+						}))] as const)))
 			},
 		})
 		.quote({

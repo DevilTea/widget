@@ -64,6 +64,18 @@ describe('the same JSON as a live Runtime', () => {
 			.toMatchObject({ applied: false, cents: 0, reason: null })
 	})
 
+	it('carries the answers of a widget with any id, `__proto__` included', () => {
+		const document = JSON.parse(presetText('quote-default')
+			.replace('"id": "rush"', '"id": "__proto__"'))
+		const { runtime } = createQuoteRuntime(JSON.stringify(document))
+		widgetOfType(runtime, '__proto__', 'RushSurcharge').state.enabled.set(true)
+		const answers = valueOf(widgetOfType(runtime, 'quote', 'Quote').properties.answers.get())
+		expect(Object.keys(answers))
+			.toContain('__proto__')
+		expect(evaluateQuote(JSON.parse(JSON.stringify({ quote: document, answers }))).outcome)
+			.toEqual(readQuoteOutcome(runtime))
+	})
+
 	it('answers the same, however often it is asked: it keeps nothing between calls', () => {
 		const request = { quote: parsedPreset(), answers: { flyers: { quantity: 77 } } }
 		const first = evaluateQuoteJson(JSON.stringify(request))

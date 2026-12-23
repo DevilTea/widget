@@ -154,12 +154,12 @@ test.describe('the same rules in the page and in a Web Worker', () => {
 
 		await quantity(page, 'flyers')
 			.fill('600')
-		await widget(page, 'rush')
-			.getByTestId('quote-rush')
-			.check()
 		await widget(page, 'delivery')
 			.getByTestId('quote-delivery')
 			.selectOption('courier')
+		await widget(page, 'rush')
+			.getByTestId('quote-rush')
+			.check()
 
 		// 600 x 9 + 3500 + 2900 = 11800; 5% off 590; rush 25% 2950; courier 900; taxable 15060; tax 21% 3163; total 18223
 		await expect(preview.getByTestId('quote-total'))

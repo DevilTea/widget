@@ -46,7 +46,6 @@ export const quoteRulesTourScript: TutorialScript = {
 	observationTargets: [
 		{ widgetId: 'flyers', member: { type: 'state', key: 'quantity' } },
 		{ widgetId: 'rush', member: { type: 'state', key: 'enabled' } },
-		{ widgetId: 'delivery', member: { type: 'state', key: 'method' } },
 		{ widgetId: 'quote', member: { type: 'property', key: 'totalQuantity' } },
 	],
 	steps: [

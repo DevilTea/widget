@@ -332,7 +332,7 @@ async function runEdit(path: ConfigPath, edit: ConfigEdit, widget: string): Prom
 						>
 							<span class="shrink-0 rounded-full bg-elevated px-1.5 font-mono text-[11px] text-muted">{{ problem.code }}</span>
 							<span class="min-w-0 flex-1">
-								<span class="block wrap-anywhere">{{ problem.message }}</span>
+								<span class="block wrap-anywhere whitespace-pre-line">{{ problem.message }}</span>
 								<span class="block wrap-anywhere font-mono text-[11px] text-muted">{{ problem.locationLabel }}</span>
 							</span>
 						</button>
@@ -344,7 +344,7 @@ async function runEdit(path: ConfigPath, edit: ConfigEdit, widget: string): Prom
 							class="flex items-start gap-2 rounded-(--lab-radius) border border-default bg-default px-2 py-1 text-default outline-none focus-visible:ring-2 focus-visible:ring-primary"
 						>
 							<span class="shrink-0 rounded-full bg-elevated px-1.5 font-mono text-[11px] text-muted">{{ problem.code ?? i18n.t('JSON syntax') }}</span>
-							<span class="min-w-0 flex-1 wrap-anywhere">{{ problem.kind === 'syntax' ? `SyntaxError: ${problem.message}` : problem.message }}</span>
+							<span class="min-w-0 flex-1 wrap-anywhere whitespace-pre-line">{{ problem.kind === 'syntax' ? `SyntaxError: ${problem.message}` : problem.message }}</span>
 						</div>
 					</li>
 				</ul>
@@ -374,7 +374,7 @@ async function runEdit(path: ConfigPath, edit: ConfigEdit, widget: string): Prom
 						:data-problem-code="problem.code ?? 'syntax-error'"
 						class="wrap-anywhere"
 					>
-						<span class="font-mono">{{ problem.code }}</span>: {{ problem.message }}
+						<span class="font-mono">{{ problem.code }}</span>: <span class="whitespace-pre-line">{{ problem.message }}</span>
 						<span
 							v-if="problem.locationLabel !== null"
 							class="block font-mono text-[11px] text-muted"
@@ -449,7 +449,7 @@ async function runEdit(path: ConfigPath, edit: ConfigEdit, widget: string): Prom
 						:data-problem-code="problem.code ?? 'syntax-error'"
 						class="wrap-anywhere"
 					>
-						<span class="font-mono">{{ problem.code }}</span>: {{ problem.message }}
+						<span class="font-mono">{{ problem.code }}</span>: <span class="whitespace-pre-line">{{ problem.message }}</span>
 					</li>
 				</ul>
 				<div class="text-xs text-muted">

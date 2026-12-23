@@ -119,6 +119,11 @@ describe('a loop of watchers in Problems', () => {
 			.toContain('one.forth, one.back')
 		expect(group.text())
 			.toContain('Core reports this loop at its watchers; show those 2 diagnostics')
+		// Core puts one step of the loop on each line of the message, and the row keeps the lines.
+		expect(render('en')
+			.findAll('[data-testid="problem-row"] .whitespace-pre-line')
+			.map(row => row.text()))
+			.toEqual(['A loop:\n  one\n  two', 'A loop:\n  one\n  two'])
 		expect(render('zh-TW')
 			.get('[data-testid="problem-group"]')
 			.text())
