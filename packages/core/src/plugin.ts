@@ -6,7 +6,7 @@
  * consolidated handoff §2/§3/§4.
  */
 
-import type { DependencyBuilder, DependencyConsumer, EmptyRegisteredDeps, RegisteredDeps, SlotChildDependencyTarget, ToExecutedDeps } from './dep'
+import type { DependencyBuilder, DependencyConsumer, EmptyRegisteredDeps, RegisteredDeps, SlotChildDependencyTarget, ToExecutedDeps, WatchableDeps } from './dep'
 import type {
 	DiagnosticCollector,
 	RelativePluginStructureDiagnosticInput,
@@ -28,6 +28,8 @@ import type {
 	WidgetSlotDocs,
 	WidgetSlotDocsData,
 	WidgetValueDocs,
+	WidgetWatcherDocs,
+	WidgetWatcherDocsData,
 } from './docs'
 import type {
 	BlueprintCompileView,
@@ -57,6 +59,7 @@ import type {
 	WidgetSlotNameOf,
 	WidgetStateKeyOf,
 	WidgetStateValueOf,
+	WidgetWatcherKeyOf,
 } from './types'
 import { captureDescription, captureDocsNode, captureDocsPositions, createDocsRecord, readingDocs, undocumented, WidgetDocsSerializer } from './docs'
 
@@ -136,6 +139,15 @@ export interface ErasedWidgetMethodDefinition {
 	readonly execute: (ctx: any) => unknown
 }
 
+export interface ErasedWidgetWatcherDefinition {
+	readonly registerDeps: (ctx: any) => RegisteredDeps
+	readonly on: (ctx: { readonly deps: any }) => readonly unknown[]
+	readonly immediate?: boolean
+	/** The declared Events, a frozen copy; checked against the events section by `done()`. */
+	readonly emits?: readonly WidgetMemberKey[]
+	readonly execute: (ctx: any) => unknown
+}
+
 /** A declared Event carries no semantic definition: its name is the declaration (its docs live on `plugin.docs`). */
 export type ErasedWidgetEventDefinition = Readonly<Record<never, never>>
 
@@ -153,6 +165,7 @@ export interface WidgetPluginDefinition {
 	readonly state: ReadonlyMap<WidgetMemberKey, ErasedWidgetStateMemberDefinition> | null
 	readonly properties: ReadonlyMap<WidgetMemberKey, ErasedWidgetPropertyDefinition> | null
 	readonly methods: ReadonlyMap<WidgetMemberKey, ErasedWidgetMethodDefinition> | null
+	readonly watchers: ReadonlyMap<WidgetMemberKey, ErasedWidgetWatcherDefinition> | null
 	readonly events: ReadonlyMap<WidgetMemberKey, ErasedWidgetEventDefinition> | null
 }
 
@@ -177,6 +190,7 @@ export interface WidgetPluginCapabilities {
 	readonly state: boolean
 	readonly properties: boolean
 	readonly methods: boolean
+	readonly watchers: boolean
 	readonly events: boolean
 }
 
@@ -337,6 +351,21 @@ export type WidgetMethodEventEmitter<Interfaces extends WidgetInterfaces, Emits 
 export type WidgetEventEmitterContext<Interfaces extends WidgetInterfaces, Emits extends WidgetEventKeyOf<Interfaces> = never> = HasWidgetCapability<Interfaces, 'events'> extends true
 	? { readonly emit: WidgetMethodEventEmitter<Interfaces, Emits> }
 	: unknown
+
+/** What a watcher's `execute` receives: a Method's context without `args`. */
+export type WidgetWatcherExecuteContext<
+	Interfaces extends WidgetInterfaces,
+	Deps extends RegisteredDeps,
+	Emits extends WidgetEventKeyOf<Interfaces> = never,
+>
+	= & {
+		readonly widget: SelfBlueprintWidgetNode<Interfaces>
+		readonly blueprint: BlueprintRuntimeView
+		readonly deps: ToExecutedDeps<Deps, 'watcher'>
+	}
+	& DiagnosticCollector<RelativeValueDiagnosticInput<Interfaces>>
+	& WidgetResolvedConfigContext<Interfaces>
+	& WidgetEventEmitterContext<Interfaces, Emits>
 
 export type WidgetMethodExecuteContext<
 	Interfaces extends WidgetInterfaces,
@@ -526,6 +555,42 @@ export type WidgetMethodDefinition<
 		& WidgetMethodDefinitionFields<Interfaces, Name, Deps, Result, Emits>
 		& ([Emits] extends [never] ? unknown : { readonly emits: readonly Emits[] })
 
+interface WidgetWatcherDefinitionFields<
+	Interfaces extends WidgetInterfaces,
+	Deps extends RegisteredDeps,
+	Result,
+	Emits extends WidgetEventKeyOf<Interfaces>,
+> {
+	/** Everything `execute` reads, writes and invokes, declared like a Method's. */
+	readonly registerDeps: (ctx: WidgetRegisterDepsContext<Interfaces, 'method'>) => Deps
+	/**
+	 * Picks, out of what `registerDeps` returned, the State and Property reads whose change runs the watcher
+	 * (an element may also be a container of such reads). It names dependencies and reads no value: it runs once,
+	 * when the Blueprint is compiled.
+	 */
+	readonly on: (ctx: { readonly deps: Deps }) => readonly [WatchableDeps, ...WatchableDeps[]]
+	/** Also run once when the Runtime is created, after every State got its `default`. Omitted means `false`. */
+	readonly immediate?: boolean
+	/** The Events this watcher may emit. Omitted or empty means none. */
+	readonly emits?: readonly Emits[]
+	readonly execute: (ctx: WidgetWatcherExecuteContext<Interfaces, Deps, Emits>) => WidgetSynchronousResult<Result>
+}
+
+/**
+ * A watcher: a Method that a dependency change runs instead of a caller. It takes no arguments and what
+ * `execute` returns is ignored. Write `registerDeps`, `on` and `execute` in this order: TypeScript infers `Deps`
+ * from the first for the other two. `Emits` works as in {@link WidgetMethodDefinition}.
+ */
+export type WidgetWatcherDefinition<
+	Interfaces extends WidgetInterfaces,
+	Deps extends RegisteredDeps,
+	Result = unknown,
+	Emits extends WidgetEventKeyOf<Interfaces> = never,
+>
+	= & WidgetWatcherDocs
+		& WidgetWatcherDefinitionFields<Interfaces, Deps, Result, Emits>
+		& ([Emits] extends [never] ? unknown : { readonly emits: readonly Emits[] })
+
 /**
  * What `.events()` takes: one docs entry for every Event of `Interfaces['events']`, keyed by the Event name
  * (the keys are the Events declared at run time). Each entry has a `description` and a `payload`, one docs
@@ -599,6 +664,17 @@ export type WidgetMethodsSection<
 			) => WidgetMethodsSection<Interfaces, Exclude<Remaining, Name>>
 		}
 
+export type WidgetWatchersSection<
+	Interfaces extends WidgetInterfaces,
+	Remaining extends WidgetWatcherKeyOf<Interfaces>,
+>
+	= & WidgetSectionMarker<'watchers', Remaining>
+		& {
+			[Name in Remaining]: <const Deps extends RegisteredDeps, Result = unknown, const Emits extends WidgetEventKeyOf<Interfaces> = never>(
+				definition: WidgetWatcherDefinition<Interfaces, Deps, Result, Emits>,
+			) => WidgetWatchersSection<Interfaces, Exclude<Remaining, Name>>
+		}
+
 // -------------------------------------------------------------------------------------------------
 // Outer capability-phase typestate
 // -------------------------------------------------------------------------------------------------
@@ -621,14 +697,14 @@ export interface WidgetPluginDonePhase<Type extends string, Interfaces extends W
  * `Interfaces['reasons']` is declared (it is not a capability). Part of the type-level order diagnostics
  * only; past `.description()` and `.interfaces()` the runtime builder is order-agnostic.
  */
-type WidgetPluginPhaseOrder = readonly ['config', 'slots', 'structure', 'state', 'properties', 'methods', 'events', 'reasons']
+type WidgetPluginPhaseOrder = readonly ['config', 'slots', 'structure', 'state', 'properties', 'methods', 'watchers', 'events', 'reasons']
 
 type WidgetPluginPhaseName = WidgetPluginPhaseOrder[number]
 
 /** The phases that exist only when their `Interfaces` key is declared. */
 type WidgetPluginCapabilityPhaseName = Exclude<WidgetPluginPhaseName, 'structure'>
 
-type WidgetPluginPhaseOrderText = 'Order: description -> interfaces -> config? -> slots? -> structure? -> state? -> properties? -> methods? -> events? -> reasons? -> done()'
+type WidgetPluginPhaseOrderText = 'Order: description -> interfaces -> config? -> slots? -> structure? -> state? -> properties? -> methods? -> watchers? -> events? -> reasons? -> done()'
 
 /**
  * The phases available for `Interfaces`: every phase whose capability was declared, plus `structure`,
@@ -667,8 +743,9 @@ type WidgetPluginMisplacedArguments<Interfaces extends WidgetInterfaces, Phase e
 				: Phase extends 'state' ? [build: Violation & ((section: WidgetStateSection<Interfaces, WidgetStateKeyOf<Interfaces>>) => unknown)]
 					: Phase extends 'properties' ? [build: Violation & ((section: WidgetPropertiesSection<Interfaces, WidgetPropertyKeyOf<Interfaces>>) => unknown)]
 						: Phase extends 'methods' ? [build: Violation & ((section: WidgetMethodsSection<Interfaces, WidgetMethodKeyOf<Interfaces>>) => unknown)]
-							: Phase extends 'events' ? [definitions: Violation & WidgetEventDefinitions<Interfaces>]
-								: [definitions: Violation & WidgetReasonDefinitions<Interfaces>]
+							: Phase extends 'watchers' ? [build: Violation & ((section: WidgetWatchersSection<Interfaces, WidgetWatcherKeyOf<Interfaces>>) => unknown)]
+								: Phase extends 'events' ? [definitions: Violation & WidgetEventDefinitions<Interfaces>]
+									: [definitions: Violation & WidgetReasonDefinitions<Interfaces>]
 
 type WidgetPluginPhaseOrderReason<
 	Phase extends WidgetPluginPhaseName,
@@ -721,12 +798,24 @@ interface WidgetPluginEventsPhaseMembers<Type extends string, Interfaces extends
 	) => WidgetPluginReasonsPhase<Type, Interfaces>
 }
 
+interface WidgetPluginWatchersPhaseMembers<Type extends string, Interfaces extends WidgetInterfaces> {
+	watchers: (
+		build: (
+			section: WidgetWatchersSection<Interfaces, WidgetWatcherKeyOf<Interfaces>>,
+		) => WidgetWatchersSection<Interfaces, never>,
+	) => WidgetPluginEventsPhase<Type, Interfaces>
+}
+
+export type WidgetPluginWatchersPhase<Type extends string, Interfaces extends WidgetInterfaces> = HasWidgetCapability<Interfaces, 'watchers'> extends true
+	? WidgetPluginOrderedPhase<WidgetPluginWatchersPhaseMembers<Type, Interfaces>, Interfaces, 'watchers'>
+	: WidgetPluginEventsPhase<Type, Interfaces>
+
 interface WidgetPluginMethodsPhaseMembers<Type extends string, Interfaces extends WidgetInterfaces> {
 	methods: (
 		build: (
 			section: WidgetMethodsSection<Interfaces, WidgetMethodKeyOf<Interfaces>>,
 		) => WidgetMethodsSection<Interfaces, never>,
-	) => WidgetPluginEventsPhase<Type, Interfaces>
+	) => WidgetPluginWatchersPhase<Type, Interfaces>
 }
 
 interface WidgetPluginPropertiesPhaseMembers<Type extends string, Interfaces extends WidgetInterfaces> {
@@ -756,7 +845,7 @@ export type WidgetPluginEventsPhase<Type extends string, Interfaces extends Widg
 
 export type WidgetPluginMethodsPhase<Type extends string, Interfaces extends WidgetInterfaces> = HasWidgetCapability<Interfaces, 'methods'> extends true
 	? WidgetPluginOrderedPhase<WidgetPluginMethodsPhaseMembers<Type, Interfaces>, Interfaces, 'methods'>
-	: WidgetPluginEventsPhase<Type, Interfaces>
+	: WidgetPluginWatchersPhase<Type, Interfaces>
 
 export type WidgetPluginPropertiesPhase<Type extends string, Interfaces extends WidgetInterfaces> = HasWidgetCapability<Interfaces, 'properties'> extends true
 	? WidgetPluginOrderedPhase<WidgetPluginPropertiesPhaseMembers<Type, Interfaces>, Interfaces, 'properties'>
@@ -791,11 +880,13 @@ export type WidgetPluginStructurePhase<Type extends string, Interfaces extends W
 		? WidgetPluginStructureStage<Type, Interfaces, 'properties', WidgetPluginPropertiesPhaseMembers<Type, Interfaces>>
 		: HasWidgetCapability<Interfaces, 'methods'> extends true
 			? WidgetPluginStructureStage<Type, Interfaces, 'methods', WidgetPluginMethodsPhaseMembers<Type, Interfaces>>
-			: HasWidgetCapability<Interfaces, 'events'> extends true
-				? WidgetPluginStructureStage<Type, Interfaces, 'events', WidgetPluginEventsPhaseMembers<Type, Interfaces>>
-				: HasWidgetCapability<Interfaces, 'reasons'> extends true
-					? WidgetPluginStructureStage<Type, Interfaces, 'reasons', WidgetPluginReasonsPhaseMembers<Type, Interfaces>>
-					: WidgetPluginStructureStage<Type, Interfaces, 'done', WidgetPluginDonePhase<Type, Interfaces>>
+			: HasWidgetCapability<Interfaces, 'watchers'> extends true
+				? WidgetPluginStructureStage<Type, Interfaces, 'watchers', WidgetPluginWatchersPhaseMembers<Type, Interfaces>>
+				: HasWidgetCapability<Interfaces, 'events'> extends true
+					? WidgetPluginStructureStage<Type, Interfaces, 'events', WidgetPluginEventsPhaseMembers<Type, Interfaces>>
+					: HasWidgetCapability<Interfaces, 'reasons'> extends true
+						? WidgetPluginStructureStage<Type, Interfaces, 'reasons', WidgetPluginReasonsPhaseMembers<Type, Interfaces>>
+						: WidgetPluginStructureStage<Type, Interfaces, 'done', WidgetPluginDonePhase<Type, Interfaces>>
 
 /**
  * `slots: never` is the canonical explicit-empty slots declaration (diagnostic #10 amendment
@@ -847,6 +938,7 @@ interface WidgetPluginDraft {
 	methods: Map<WidgetMemberKey, ErasedWidgetMethodDefinition> | null
 	/** The Methods that declared `emits`, in declaration order; `null` when none did (the common case). */
 	emittingMethods: WidgetMemberKey[] | null
+	watchers: Map<WidgetMemberKey, ErasedWidgetWatcherDefinition> | null
 	events: Map<WidgetMemberKey, ErasedWidgetEventDefinition> | null
 	docs: WidgetPluginDocsDraft
 }
@@ -881,11 +973,12 @@ interface WidgetPluginDocsDraft {
 	state: Map<WidgetMemberKey, CapturedDocsNode> | null
 	properties: Map<WidgetMemberKey, CapturedDocsNode> | null
 	methods: Map<WidgetMemberKey, CapturedMethodDocs> | null
+	watchers: Map<WidgetMemberKey, string | null> | null
 	events: Map<WidgetMemberKey, CapturedEventDocs> | null
 	reasons: Map<WidgetMemberKey, CapturedReasonDocs> | null
 }
 
-type WidgetPluginSectionName = 'config' | 'slots' | 'state' | 'properties' | 'methods' | 'events' | 'reasons'
+type WidgetPluginSectionName = 'config' | 'slots' | 'state' | 'properties' | 'methods' | 'watchers' | 'events' | 'reasons'
 
 /** The sections declared with definition objects; Events and reasons are declared by docs only. */
 type WidgetPluginDefinitionSectionName = Exclude<WidgetPluginSectionName, 'events' | 'reasons'>
@@ -907,6 +1000,7 @@ const definitionFieldRules: Readonly<Record<WidgetPluginDefinitionSectionName, r
 	state: [['validate', 'function', true], ['default', 'function', false], ['authorWritable', 'boolean', false]],
 	properties: [['compute', 'function', true], ['registerDeps', 'function', false], ['valueContract', 'value-contract', false]],
 	methods: [['validateArgs', 'function', true], ['execute', 'function', true], ['registerDeps', 'function', false]],
+	watchers: [['registerDeps', 'function', true], ['on', 'function', true], ['execute', 'function', true], ['immediate', 'boolean', false]],
 }
 
 /** The one definition every declared Event shares. */
@@ -974,10 +1068,10 @@ function captureDefinition(pluginType: string, section: WidgetPluginDefinitionSe
 			throw pluginContractViolation(pluginType, subject, `has an invalid "${field}" field (expected ${fieldKindExpectations[kind]}, got ${describeValue(value)})`)
 	}
 
-	// A Method's declared Event names are checked and captured by value too. Only a Method that declares
+	// The Event names a Method or a watcher declares are checked and captured by value too. Only one that declares
 	// `emits` pays for it (a copy of the list and of the frozen definition): every other definition costs one
 	// comparison and one property read here, and is returned exactly as it was frozen above.
-	if (section === 'methods') {
+	if (section === 'methods' || section === 'watchers') {
 		const emits = captured.emits
 		if (emits !== undefined) {
 			if (!isNameArray(emits))
@@ -986,6 +1080,19 @@ function captureDefinition(pluginType: string, section: WidgetPluginDefinitionSe
 		}
 	}
 	return captured
+}
+
+/** Every name of `emits` is a declared Event, listed once. Allocates nothing (a duplicate is an earlier equal entry). */
+function assertDeclaredEvents(pluginType: string, section: 'methods' | 'watchers', name: WidgetMemberKey, emits: readonly WidgetMemberKey[] | undefined, events: ReadonlyMap<WidgetMemberKey, unknown> | null): void {
+	if (emits === undefined)
+		return
+	for (let index = 0; index < emits.length; index++) {
+		const event = emits[index]!
+		if (events === null || !events.has(event))
+			throw pluginContractViolation(pluginType, memberSubject(section, name), `has an invalid "emits" field (Event "${event}" is not declared in section "events")`)
+		if (emits.indexOf(event) !== index)
+			throw pluginContractViolation(pluginType, memberSubject(section, name), `has an invalid "emits" field (Event "${event}" is listed more than once)`)
+	}
 }
 
 /** The keys of a State or Property definition that hold its docs. */
@@ -1113,7 +1220,7 @@ function buildSection<Docs>(
 /**
  * Starts the plugin builder for one plugin `type`.
  *
- * Phase order is `description -> interfaces -> config? -> slots? -> structure? -> state? -> properties? -> methods? -> events? -> reasons? -> done()`;
+ * Phase order is `description -> interfaces -> config? -> slots? -> structure? -> state? -> properties? -> methods? -> watchers? -> events? -> reasons? -> done()`;
  * a capability phase exists only when its capability is declared, the `reasons` phase only when
  * `Interfaces['reasons']` is declared, while the optional `structure` phase (the plugin-level structure
  * validator) is available to every plugin. Calling a phase out of order (or repeating it) fails type-checking
@@ -1129,6 +1236,7 @@ export function createWidgetPlugin<const Type extends string>(type: Type): Widge
 		properties: null,
 		methods: null,
 		emittingMethods: null,
+		watchers: null,
 		events: null,
 		docs: {
 			description: null,
@@ -1137,6 +1245,7 @@ export function createWidgetPlugin<const Type extends string>(type: Type): Widge
 			state: null,
 			properties: null,
 			methods: null,
+			watchers: null,
 			events: null,
 			reasons: null,
 		},
@@ -1225,6 +1334,15 @@ export function createWidgetPlugin<const Type extends string>(type: Type): Widge
 			return builder
 		},
 
+		watchers(build: (section: any) => unknown) {
+			const members = new Map<WidgetMemberKey, ErasedWidgetWatcherDefinition>()
+			const docs = new Map<WidgetMemberKey, string | null>()
+			draft.watchers = members
+			draft.docs.watchers = docs
+			buildSection(type, 'watchers', members, build, (subject, definition) => captureDescription(definition.description, docsSubject(type, subject), ''), docs)
+			return builder
+		},
+
 		events(definitions: Readonly<Record<WidgetMemberKey, unknown>>) {
 			const members = new Map<WidgetMemberKey, ErasedWidgetEventDefinition>()
 			const docs = new Map<WidgetMemberKey, CapturedEventDocs>()
@@ -1261,21 +1379,15 @@ export function createWidgetPlugin<const Type extends string>(type: Type): Widge
 		},
 
 		done(): WidgetPlugin<Type, WidgetInterfaces> {
-			// Events are declared after Methods, so a declared `emits` is checked against them here. Only the
-			// Methods that declared one are visited, with no allocation (a duplicate is an earlier equal entry).
+			// Events are declared after Methods and watchers, so a declared `emits` is checked against them here. Only
+			// the Methods that declared one are visited.
 			if (draft.emittingMethods !== null) {
-				for (const name of draft.emittingMethods) {
-					const emits = draft.methods?.get(name)?.emits
-					if (emits === undefined)
-						continue
-					for (let index = 0; index < emits.length; index++) {
-						const event = emits[index]!
-						if (draft.events === null || !draft.events.has(event))
-							throw pluginContractViolation(type, memberSubject('methods', name), `has an invalid "emits" field (Event "${event}" is not declared in section "events")`)
-						if (emits.indexOf(event) !== index)
-							throw pluginContractViolation(type, memberSubject('methods', name), `has an invalid "emits" field (Event "${event}" is listed more than once)`)
-					}
-				}
+				for (const name of draft.emittingMethods)
+					assertDeclaredEvents(type, 'methods', name, draft.methods?.get(name)?.emits, draft.events)
+			}
+			if (draft.watchers !== null) {
+				for (const [name, { emits }] of draft.watchers)
+					assertDeclaredEvents(type, 'watchers', name, emits, draft.events)
 			}
 
 			const docs = serializePluginDocs(type, draft.docs)
@@ -1288,6 +1400,7 @@ export function createWidgetPlugin<const Type extends string>(type: Type): Widge
 				state: draft.state,
 				properties: draft.properties,
 				methods: draft.methods,
+				watchers: draft.watchers,
 				events: draft.events,
 			})
 
@@ -1302,6 +1415,7 @@ export function createWidgetPlugin<const Type extends string>(type: Type): Widge
 				state: definition.state !== null,
 				properties: definition.properties !== null,
 				methods: definition.methods !== null,
+				watchers: definition.watchers !== null,
 				events: definition.events !== null,
 			})
 
@@ -1366,6 +1480,7 @@ function serializePluginDocs(pluginType: string, docs: WidgetPluginDocsDraft): W
 			data.returns = serializer.described(captured.returns, `${path}.returns`)
 		return Object.freeze(data)
 	})
+	const watchers = record<string | null, WidgetWatcherDocsData>('watchers', docs.watchers, description => Object.freeze({ description }))
 	const events = record<CapturedEventDocs, WidgetEventDocsData>('events', docs.events, (captured, path) => {
 		const data: { description: string | null, payload?: WidgetEventDocsData['payload'] } = { description: captured.description }
 		if (captured.payload !== undefined)
@@ -1386,6 +1501,7 @@ function serializePluginDocs(pluginType: string, docs: WidgetPluginDocsDraft): W
 		state,
 		properties,
 		methods,
+		watchers,
 		events,
 		reasons,
 		types: serializer.types(),

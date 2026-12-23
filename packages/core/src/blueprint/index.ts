@@ -90,6 +90,7 @@ function buildCompiledNodes(nodes: readonly WorkingNode[], diagnosticsByNode: Re
 			state: node.state,
 			properties: node.properties,
 			methods: node.methods,
+			watchers: node.watchers,
 		}
 	})
 }

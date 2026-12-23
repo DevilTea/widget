@@ -12,7 +12,7 @@ export interface InspectorProtocolVersion {
 	readonly minor: number
 }
 
-export const INSPECTOR_PROTOCOL_VERSION = Object.freeze({ major: 1, minor: 0 }) satisfies InspectorProtocolVersion
+export const INSPECTOR_PROTOCOL_VERSION = Object.freeze({ major: 1, minor: 1 }) satisfies InspectorProtocolVersion
 
 export interface InspectorCapabilities {
 	readonly methods: readonly InspectorRequestMethod[]
@@ -67,6 +67,8 @@ export interface InspectorBlueprintCapabilities {
 	readonly state: boolean
 	readonly properties: boolean
 	readonly methods: boolean
+	/** Since protocol 1.1; absent from an answer in protocol 1.0. */
+	readonly watchers?: boolean
 	readonly events: boolean
 }
 
@@ -140,6 +142,17 @@ export interface InspectorMethodMember {
 	readonly dependencies: readonly InspectorDependency[]
 }
 
+/** One dependency of a watcher. `triggers` says whether a change of what it reads runs the watcher. */
+export type InspectorWatcherDependency = InspectorDependency & { readonly triggers: boolean }
+
+export interface InspectorWatcherMember {
+	readonly type: 'watcher'
+	readonly name: string
+	/** The watcher also runs once when a Runtime is created. */
+	readonly immediate: boolean
+	readonly dependencies: readonly InspectorWatcherDependency[]
+}
+
 export type InspectorDiagnosticLocation
 	= | { readonly type: 'source' }
 		| { readonly type: 'widget', readonly nodeId: number }
@@ -147,6 +160,7 @@ export type InspectorDiagnosticLocation
 		| { readonly type: 'slot-child', readonly nodeId: number, readonly slot: string, readonly index: number }
 		| { readonly type: 'property', readonly nodeId: number, readonly name: string }
 		| { readonly type: 'method', readonly nodeId: number, readonly name: string }
+		| { readonly type: 'watcher', readonly nodeId: number, readonly name: string }
 
 export interface InspectorDiagnostic {
 	readonly code: string
@@ -174,6 +188,8 @@ export interface InspectorBlueprintNode {
 	readonly state?: readonly InspectorStateMember[]
 	readonly properties?: readonly InspectorPropertyMember[]
 	readonly methods?: readonly InspectorMethodMember[]
+	/** Since protocol 1.1; absent from an answer in protocol 1.0. */
+	readonly watchers?: readonly InspectorWatcherMember[]
 	readonly events?: readonly InspectorEventMember[]
 	readonly diagnostics: readonly InspectorDiagnostic[]
 }

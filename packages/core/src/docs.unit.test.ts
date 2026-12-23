@@ -64,6 +64,7 @@ interface SurveyInterfaces {
 	state: { answers: { readonly done: number } }
 	properties: { visible: boolean }
 	methods: { submit: (note: string) => { readonly id: string } }
+	watchers: { announce: void, tidy: void }
 	events: { submitted: [response: { readonly id: string }], reset: [] }
 	reasons: { 'empty': void, 'too-long': { readonly max: number } }
 }
@@ -103,6 +104,9 @@ function surveyPlugin() {
 			validateArgs: (args): args is [string] => typeof args[0] === 'string',
 			execute: () => ({ id: 'r1' }),
 		}))
+		.watchers(watchers => watchers
+			.announce({ description: 'Runs when the progress changes.', registerDeps: ({ dep }) => ({ answers: dep.self.state.get('answers') }), on: ({ deps }) => [deps.answers], execute: () => {} })
+			.tidy({ description: undocumented, registerDeps: ({ dep }) => ({ answers: dep.self.state.get('answers') }), on: ({ deps }) => [deps.answers], execute: () => {} }))
 		.events({
 			submitted: { description: 'The survey was submitted.', payload: [{ description: 'The response.', fields: { id: { description: 'Its id.' } } }] },
 			reset: undocumented,
@@ -138,6 +142,7 @@ const expectedDocs: WidgetPluginDocs = {
 			returns: { description: 'The stored response.', fields: { id: { description: 'Its id.' } } },
 		},
 	},
+	watchers: { announce: { description: 'Runs when the progress changes.' }, tidy: { description: null } },
 	events: {
 		submitted: { description: 'The survey was submitted.', payload: [{ description: 'The response.', fields: { id: { description: 'Its id.' } } }] },
 		reset: { description: null },
@@ -207,7 +212,7 @@ describe('plugin.docs', () => {
 			.done()
 
 		expect(plain.docs)
-			.toEqual({ description: 'Nothing to it.', config: null, slots: null, state: null, properties: null, methods: null, events: null, reasons: null, types: {} })
+			.toEqual({ description: 'Nothing to it.', config: null, slots: null, state: null, properties: null, methods: null, watchers: null, events: null, reasons: null, types: {} })
 	})
 
 	it('keeps an explicitly empty section empty (`slots: never`, an empty events record)', () => {

@@ -172,7 +172,7 @@ describe('declared reasons type `reason` and `details` of every plugin-authored 
 			.done()
 
 		expect(plugin.capabilities)
-			.toEqual({ config: false, slots: false, state: false, properties: false, methods: false, events: false })
+			.toEqual({ config: false, slots: false, state: false, properties: false, methods: false, watchers: false, events: false })
 		expect(plugin.capabilities).not.toHaveProperty('reasons')
 	})
 })

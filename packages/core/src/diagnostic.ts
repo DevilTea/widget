@@ -144,12 +144,19 @@ export interface BlueprintMethodDiagnosticLocation<Plugins extends AnyWidgetPlug
 	readonly name: WidgetMemberKey
 }
 
+export interface BlueprintWatcherDiagnosticLocation<Plugins extends AnyWidgetPluginTuple = AnyWidgetPluginTuple> {
+	readonly type: 'watcher'
+	readonly node: ResolvedBlueprintWidgetNode<Plugins>
+	readonly name: WidgetMemberKey
+}
+
 export type BlueprintNodeDiagnosticLocation<Plugins extends AnyWidgetPluginTuple = AnyWidgetPluginTuple>
 	= | BlueprintWidgetDiagnosticLocation<Plugins>
 		| BlueprintSlotDiagnosticLocation<Plugins>
 		| BlueprintSlotChildDiagnosticLocation<Plugins>
 		| BlueprintPropertyDiagnosticLocation<Plugins>
 		| BlueprintMethodDiagnosticLocation<Plugins>
+		| BlueprintWatcherDiagnosticLocation<Plugins>
 
 export type BlueprintDiagnosticLocation<Plugins extends AnyWidgetPluginTuple = AnyWidgetPluginTuple>
 	= | BlueprintSourceDiagnosticLocation
@@ -164,10 +171,12 @@ export type BlueprintDependencyDiagnosticLocation<Plugins extends AnyWidgetPlugi
 	= | BlueprintWidgetDiagnosticLocation<Plugins>
 		| BlueprintPropertyDiagnosticLocation<Plugins>
 		| BlueprintMethodDiagnosticLocation<Plugins>
+		| BlueprintWatcherDiagnosticLocation<Plugins>
 
 export type BlueprintDependencyMember
 	= | { readonly type: 'property', readonly name: WidgetMemberKey }
 		| { readonly type: 'method', readonly name: WidgetMemberKey }
+		| { readonly type: 'watcher', readonly name: WidgetMemberKey }
 
 export interface BlueprintDependencyReference {
 	readonly target:
@@ -233,6 +242,34 @@ export type BlueprintDependencyDiagnostic<Plugins extends AnyWidgetPluginTuple =
 		readonly related: NonEmptyReadonlyArray<BlueprintDependencyDiagnosticLocation<Plugins>>
 	})
 
+/**
+ * One step of a `watcher-cycle`: `reader` depends on `state`, which `writer` writes, itself or through the
+ * Methods it invokes. The `writer` of a step is the `reader` of the next one, and the last step's `writer` is the
+ * first step's `reader`.
+ */
+export interface BlueprintWatcherCycleStep<Plugins extends AnyWidgetPluginTuple = AnyWidgetPluginTuple> {
+	readonly reader: BlueprintWatcherDiagnosticLocation<Plugins>
+	/** Whether the reader's `on` picks the read, or its `registerDeps` only registers it. */
+	readonly read: 'on' | 'registerDeps'
+	/** The Properties and Methods the read goes through, from the watcher to the State; empty for a direct read. */
+	readonly through: readonly (BlueprintPropertyDiagnosticLocation<Plugins> | BlueprintMethodDiagnosticLocation<Plugins>)[]
+	readonly state: { readonly node: ResolvedBlueprintWidgetNode<Plugins>, readonly key: WidgetMemberKey }
+	readonly writer: BlueprintWatcherDiagnosticLocation<Plugins>
+}
+
+/**
+ * A violated rule of the watchers of a Blueprint. `watcher-write-conflict`: the watcher writes a State that the
+ * `related` watcher writes too. `watcher-cycle`: the watcher is on a cycle, whose steps `cycle` lists; one array
+ * may be shared by the diagnostics of the watchers on it.
+ */
+export type BlueprintWatcherDiagnostic<Plugins extends AnyWidgetPluginTuple = AnyWidgetPluginTuple>
+	= | (DiagnosticBase<'watcher-write-conflict', BlueprintWatcherDiagnosticLocation<Plugins>> & {
+		readonly related: NonEmptyReadonlyArray<BlueprintWatcherDiagnosticLocation<Plugins>>
+	})
+	| (DiagnosticBase<'watcher-cycle', BlueprintWatcherDiagnosticLocation<Plugins>> & {
+		readonly cycle: NonEmptyReadonlyArray<BlueprintWatcherCycleStep<Plugins>>
+	})
+
 export type JsonCompatibilityReason
 	= | 'undefined'
 		| 'non-finite-number'
@@ -263,6 +300,7 @@ export type BlueprintNodeDiagnostic<Plugins extends AnyWidgetPluginTuple = AnyWi
 		| BlueprintConfigDiagnostic<Plugins>
 		| BlueprintStructureDiagnostic<Plugins>
 		| BlueprintDependencyDiagnostic<Plugins>
+		| BlueprintWatcherDiagnostic<Plugins>
 
 export type BlueprintDiagnostic<Plugins extends AnyWidgetPluginTuple = AnyWidgetPluginTuple>
 	= BlueprintSourceDiagnostic | BlueprintNodeDiagnostic<Plugins>
@@ -273,6 +311,7 @@ export type RuntimePrimitiveDiagnosticLocation
 	= | { readonly type: 'state', readonly widgetId: WidgetId, readonly key: WidgetMemberKey }
 		| { readonly type: 'property', readonly widgetId: WidgetId, readonly name: WidgetMemberKey }
 		| { readonly type: 'method', readonly widgetId: WidgetId, readonly name: WidgetMemberKey }
+		| { readonly type: 'watcher', readonly widgetId: WidgetId, readonly name: WidgetMemberKey }
 
 export type RuntimeDiagnosticLocation = RuntimePrimitiveDiagnosticLocation
 
@@ -304,15 +343,19 @@ export type RuntimeMethodResultDiagnostic = DiagnosticBase<'invalid-method-resul
 	readonly details?: JsonValue
 }
 
+/** Where a dependency can lead: nothing can depend on a watcher. */
+type RuntimeDependencyTargetLocation = Exclude<RuntimePrimitiveDiagnosticLocation, { type: 'watcher' }>
+
 export type RuntimeDependencyTargetFailedDiagnostic = DiagnosticBase<'dependency-target-failed', RuntimePrimitiveDiagnosticLocation> & {
 	readonly dependency: BlueprintDependencyReference
-	readonly related: NonEmptyReadonlyArray<RuntimePrimitiveDiagnosticLocation>
-	readonly cause: RuntimeWidgetDiagnostic
+	readonly related: NonEmptyReadonlyArray<RuntimeDependencyTargetLocation>
+	/** The diagnostic of the member depended on, which is never a watcher. */
+	readonly cause: RuntimeStateDiagnostic | RuntimePropertyDiagnostic | RuntimeMethodDiagnostic
 }
 
 export type RuntimeDependencyValueRejectedDiagnostic = DiagnosticBase<'dependency-value-rejected', RuntimePrimitiveDiagnosticLocation> & {
 	readonly dependency: BlueprintDependencyReference
-	readonly related: NonEmptyReadonlyArray<RuntimePrimitiveDiagnosticLocation>
+	readonly related: NonEmptyReadonlyArray<RuntimeDependencyTargetLocation>
 	readonly received: unknown
 }
 
@@ -324,9 +367,21 @@ export type RuntimeMethodDependencyDiagnostic = (RuntimeDependencyTargetFailedDi
 	readonly location: Extract<RuntimePrimitiveDiagnosticLocation, { type: 'method' }>
 }
 
+export type RuntimeWatcherDependencyDiagnostic = (RuntimeDependencyTargetFailedDiagnostic | RuntimeDependencyValueRejectedDiagnostic) & {
+	readonly location: Extract<RuntimePrimitiveDiagnosticLocation, { type: 'watcher' }>
+}
+
+/** What a watcher reported with `addDiagnostic()`. A watcher returns nothing, so there is no `result`. */
+export type RuntimeWatcherResultDiagnostic = DiagnosticBase<'invalid-watcher-result', Extract<RuntimePrimitiveDiagnosticLocation, { type: 'watcher' }>> & {
+	readonly path?: DiagnosticPath
+	readonly reason?: string
+	readonly details?: JsonValue
+}
+
 export type RuntimePropertyDiagnostic = RuntimePropertyResultDiagnostic | RuntimePropertyDependencyDiagnostic
 export type RuntimeMethodDiagnostic = RuntimeMethodArgsDiagnostic | RuntimeMethodResultDiagnostic | RuntimeMethodDependencyDiagnostic
-export type RuntimeWidgetDiagnostic = RuntimeStateDiagnostic | RuntimePropertyDiagnostic | RuntimeMethodDiagnostic
+export type RuntimeWatcherDiagnostic = RuntimeWatcherResultDiagnostic | RuntimeWatcherDependencyDiagnostic
+export type RuntimeWidgetDiagnostic = RuntimeStateDiagnostic | RuntimePropertyDiagnostic | RuntimeMethodDiagnostic | RuntimeWatcherDiagnostic
 export type RuntimeDiagnostic = RuntimeWidgetDiagnostic
 
 export interface LoadStateDiagnosticLocation { readonly type: 'runtime' }

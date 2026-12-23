@@ -8,7 +8,7 @@ The Widget documentation generator. It reads a Widget System's TypeScript types 
 `plugin.docs` (the descriptions written in the plugin builder; JSDoc is not read) and produces:
 
 - a docs object per System, served by a Vite plugin as `virtual:widget-docs/<name>`;
-- `ir.json`: every plugin's config, slots, State, Properties, Methods, Events and reasons with their documentation;
+- `ir.json`: every plugin's config, slots, State, Properties, Methods, watchers, Events and reasons with their documentation;
 - `schema/document.schema.json`: JSON Schema 2020-12 of the document tree;
 - `schema/document.llm.schema.json`: a conservative flat node-list schema for non-strict structured output;
 - `skills/`: two Agent Skills for the System, `<system>-source-json-authoring` and `<system>-renderer-implementation`,

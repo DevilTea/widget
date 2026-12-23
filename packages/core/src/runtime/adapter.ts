@@ -90,7 +90,7 @@ export function setIsolatedErrorHandler(handler: IsolatedErrorHandler | null | u
  * boundary, outside the current alien-signals flush: to the handler when one is set (see
  * {@link handOverIsolatedException}), otherwise by a queued microtask rethrow.
  */
-function reportIsolatedException(error: unknown): void {
+export function reportIsolatedException(error: unknown): void {
 	if (isolatedErrorHandler !== null) {
 		handOverIsolatedException(error, false)
 		return
@@ -101,7 +101,7 @@ function reportIsolatedException(error: unknown): void {
 }
 
 /**
- * Exception objects a subscription's tracked read threw that are queued for reporting and not reported yet.
+ * Exception objects a subscription's tracked read, or a watcher's `on`, threw that are queued for reporting and not reported yet.
  * One failing Property is re-read by each of its subscriptions and by every dependent's, and each read
  * rethrows the one cached exception object; it is reported once per synchronous turn, not once per read.
  * With a handler set the turn is the hand-over pass: an exception handed over stays here until the pass ends
@@ -109,7 +109,8 @@ function reportIsolatedException(error: unknown): void {
  */
 const queuedReadExceptions = new Set<unknown>()
 
-function reportTrackedReadException(error: unknown): void {
+/** Reports an exception a Property read of Core's own rethrew: a subscription's, or a watcher's `on`. */
+export function reportTrackedReadException(error: unknown): void {
 	// Only objects: two equal thrown primitives may be unrelated failures.
 	if ((typeof error !== 'object' || error === null) && typeof error !== 'function') {
 		reportIsolatedException(error)

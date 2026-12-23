@@ -94,7 +94,7 @@ describe('the skills the packages ship', () => {
 	it('describe the 0.4 builder in Core, and the useWidget() surface in Vue, without JSDoc, constraint tags or the generator\'s API', () => {
 		const core = read(join(skillFiles.core, 'SKILL.md'))
 		expect(core)
-			.toContain('`description → interfaces → config? → slots? → structure? → state? → properties? → methods? → events? → reasons? → done`')
+			.toContain('`description → interfaces → config? → slots? → structure? → state? → properties? → methods? → watchers? → events? → reasons? → done`')
 		expect(core)
 			.toContain('**A failing Method is not rolled back.**')
 		const coreAll = markdownFiles(skillFiles.core)

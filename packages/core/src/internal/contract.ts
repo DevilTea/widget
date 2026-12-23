@@ -33,6 +33,7 @@ import type {
 	ErasedWidgetMethodDefinition,
 	ErasedWidgetPropertyDefinition,
 	ErasedWidgetStateMemberDefinition,
+	ErasedWidgetWatcherDefinition,
 	WidgetInterfacesOf,
 	WidgetPlugin,
 	WidgetPluginTypeOf,
@@ -699,6 +700,15 @@ export interface CompiledMethodMember {
 	readonly transitivelyEmits: boolean
 }
 
+export interface CompiledWatcherMember {
+	readonly nodeId: InternalNodeId
+	readonly name: WidgetMemberKey
+	readonly definition: ErasedWidgetWatcherDefinition
+	readonly deps: CompiledDependencyTree
+	/** The leaves of `deps` that `on` picked, each once: State and Property reads only. */
+	readonly on: readonly CompiledDependency[]
+}
+
 export interface CompiledRawSlot {
 	readonly slot: string
 	/**
@@ -742,6 +752,7 @@ export interface CompiledResolvedWidgetNode<Plugins extends AnyWidgetPluginTuple
 	readonly state: ReadonlyMap<WidgetMemberKey, CompiledStateMember>
 	readonly properties: ReadonlyMap<WidgetMemberKey, CompiledPropertyMember>
 	readonly methods: ReadonlyMap<WidgetMemberKey, CompiledMethodMember>
+	readonly watchers: ReadonlyMap<WidgetMemberKey, CompiledWatcherMember>
 }
 
 export type CompiledWidgetNode<Plugins extends AnyWidgetPluginTuple = AnyWidgetPluginTuple>
@@ -750,7 +761,7 @@ export type CompiledWidgetNode<Plugins extends AnyWidgetPluginTuple = AnyWidgetP
 
 export interface CompiledMemberRef {
 	readonly nodeId: InternalNodeId
-	readonly member: BlueprintDependencyMember
+	readonly member: Exclude<BlueprintDependencyMember, { readonly type: 'watcher' }>
 }
 
 /**
@@ -767,6 +778,13 @@ export interface CompiledGraphAnalysis {
 	 * Cyclic SCCs containing at least one Property. Each one invalidates the Blueprint.
 	 */
 	readonly invalidCycles: readonly (readonly CompiledMemberRef[])[]
+	/** Every watcher, in the order they run: one that reads what another writes comes after it. */
+	readonly watchers: readonly CompiledWatcherMember[]
+	/**
+	 * By State (`${nodeId}:${key}`), the ascending indexes into `watchers` of those whose `on` reads it, directly or
+	 * through Properties and Methods.
+	 */
+	readonly watchersByState: ReadonlyMap<string, readonly number[]>
 }
 
 /**

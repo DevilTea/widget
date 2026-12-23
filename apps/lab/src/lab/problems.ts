@@ -104,6 +104,7 @@ function describeLocation(location: BlueprintDiagnosticLocation, inspection: Blu
 		case 'slot-child': return `${base} · slot "${location.slot}"[${location.index}]`
 		case 'property': return `${base} · property "${location.name}"`
 		case 'method': return `${base} · method "${location.name}"`
+		case 'watcher': return `${base} · watcher "${location.name}"`
 	}
 }
 
@@ -283,7 +284,7 @@ function cycleMemberLabel(location: BlueprintDiagnosticLocation, inspection: Blu
 	const nodeId = location.type === 'source' ? null : inspection.getNodeId(location.node)
 	const node = nodeId === null ? null : inspection.getNode(nodeId)
 	const widget = node === null ? '?' : node.resolved ? node.node.id : (node.id ?? '?')
-	return location.type === 'property' || location.type === 'method' ? `${widget}.${location.name}` : widget
+	return location.type === 'property' || location.type === 'method' || location.type === 'watcher' ? `${widget}.${location.name}` : widget
 }
 
 /**

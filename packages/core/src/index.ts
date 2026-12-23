@@ -11,6 +11,7 @@ export type {
 	ContractDependencyTarget,
 	DependencyBuilder,
 	DependencyConsumer,
+	DependencyExecutor,
 	EmptyRegisteredDeps,
 	MaybeOptional,
 	MethodInvokeDepExpression,
@@ -28,6 +29,7 @@ export type {
 	ToExecutedDeps,
 	UnknownTargetDependencyOperations,
 	UnknownTargetStateDependencyOperations,
+	WatchableDeps,
 } from './dep'
 
 export { EMPTY_DIAGNOSTICS, WidgetSystemRuntimeDisposedError, WidgetSystemRuntimeReentrancyError } from './diagnostic'
@@ -52,6 +54,9 @@ export type {
 	BlueprintSourceDiagnosticLocation,
 	BlueprintStructureDiagnostic,
 	BlueprintStructureDiagnosticLocation,
+	BlueprintWatcherCycleStep,
+	BlueprintWatcherDiagnostic,
+	BlueprintWatcherDiagnosticLocation,
 	BlueprintWidgetDiagnosticLocation,
 	DiagnosticBase,
 	DiagnosticCollector,
@@ -79,6 +84,9 @@ export type {
 	RuntimePropertyDiagnostic,
 	RuntimePropertyResultDiagnostic,
 	RuntimeStateDiagnostic,
+	RuntimeWatcherDependencyDiagnostic,
+	RuntimeWatcherDiagnostic,
+	RuntimeWatcherResultDiagnostic,
 	RuntimeWidgetDiagnostic,
 	SourceAccessDiagnostic,
 } from './diagnostic'
@@ -112,6 +120,8 @@ export type {
 	WidgetSlotDocsData,
 	WidgetValueDocs,
 	WidgetVoidReasonDetailsViolation,
+	WidgetWatcherDocs,
+	WidgetWatcherDocsData,
 } from './docs'
 
 export { defineFieldDocs, defineTypeDocs, undocumented } from './docs'
@@ -213,6 +223,7 @@ export type {
 	WidgetPluginTypeOf,
 	WidgetPluginValidateStructure,
 	WidgetPluginValidateStructureContext,
+	WidgetPluginWatchersPhase,
 	WidgetPropertiesSection,
 	WidgetPropertyComputeContext,
 	WidgetPropertyDefinition,
@@ -229,6 +240,9 @@ export type {
 	WidgetStateValidateContext,
 	WidgetUndeclaredMemberViolation,
 	WidgetValueContract,
+	WidgetWatcherDefinition,
+	WidgetWatcherExecuteContext,
+	WidgetWatchersSection,
 } from './plugin'
 
 export { setIsolatedErrorHandler } from './runtime/adapter'
@@ -314,4 +328,6 @@ export type {
 	WidgetStateKeyOf,
 	WidgetStateOf,
 	WidgetStateValueOf,
+	WidgetWatcherKeyOf,
+	WidgetWatchersOf,
 } from './types'

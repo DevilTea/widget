@@ -31,6 +31,8 @@ export type {
 	BlueprintInspectionSemanticSlot,
 	BlueprintInspectionSourceSlot,
 	BlueprintInspectionStateMember,
+	BlueprintInspectionWatcherDependency,
+	BlueprintInspectionWatcherMember,
 	InspectionNodeId,
 	InspectionObservable,
 	InvalidBlueprintInspectionDependency,

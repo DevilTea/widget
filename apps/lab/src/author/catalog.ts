@@ -70,7 +70,7 @@ export function createAuthorCatalogViewModel(system: WidgetSystem<AnyWidgetPlugi
 			const configSchema = entry.capabilities.config && Object.hasOwn(configSchemas, entry.type) ? configSchemas[entry.type]! : null
 			return {
 				entry,
-				capabilities: pluginsByType.get(entry.type)?.capabilities ?? { config: false, slots: false, state: false, properties: false, methods: false, events: false },
+				capabilities: pluginsByType.get(entry.type)?.capabilities ?? { config: false, slots: false, state: false, properties: false, methods: false, watchers: false, events: false },
 				description: docText(documentation),
 				configDescription: entry.capabilities.config ? docText(documentation?.config) : null,
 				slots: (entry.slots ?? []).map(name => ({ name, description: memberDocText(documentation?.slots, name) })),

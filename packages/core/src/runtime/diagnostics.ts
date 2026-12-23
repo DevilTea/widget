@@ -11,6 +11,8 @@ import type {
 	RuntimePropertyDependencyDiagnostic,
 	RuntimePropertyResultDiagnostic,
 	RuntimeStateDiagnostic,
+	RuntimeWatcherDependencyDiagnostic,
+	RuntimeWatcherResultDiagnostic,
 	RuntimeWidgetDiagnostic,
 } from '../diagnostic'
 import type { WidgetId, WidgetMemberKey } from '../types'
@@ -98,6 +100,10 @@ function methodLocation(widgetId: WidgetId, name: WidgetMemberKey) {
 	return { type: 'method' as const, widgetId, name }
 }
 
+function watcherLocation(widgetId: WidgetId, name: WidgetMemberKey) {
+	return { type: 'watcher' as const, widgetId, name }
+}
+
 export function buildStateValidationDiagnostic(widgetId: WidgetId, key: WidgetMemberKey, candidate: unknown, input: RelativeValueDiagnosticInput): RuntimeStateDiagnostic {
 	return {
 		code: 'invalid-state-value',
@@ -154,6 +160,18 @@ export function buildMethodResultDiagnostic(widgetId: WidgetId, name: WidgetMemb
 	}
 }
 
+/** A watcher returns nothing, so unlike a Method's the diagnostic carries no `result`. */
+export function buildWatcherResultDiagnostic(widgetId: WidgetId, name: WidgetMemberKey, input: RelativeValueDiagnosticInput): RuntimeWatcherResultDiagnostic {
+	return {
+		code: 'invalid-watcher-result',
+		location: watcherLocation(widgetId, name),
+		message: input.message,
+		...(input.path === undefined ? {} : { path: input.path }),
+		...(input.reason === undefined ? {} : { reason: input.reason }),
+		...(input.details === undefined ? {} : { details: input.details }),
+	}
+}
+
 export interface ReceivedBox { readonly value: unknown }
 
 export interface DependencyDiagnosticParams {
@@ -188,4 +206,16 @@ export function buildMethodDependencyDiagnostic(params: DependencyDiagnosticPara
 	if (params.received !== undefined)
 		return { ...base, code: 'dependency-value-rejected', received: params.received.value } as RuntimeMethodDependencyDiagnostic
 	return { ...base, code: 'dependency-target-failed', cause: params.cause! } as RuntimeDependencyTargetFailedDiagnostic & { location: { type: 'method', widgetId: WidgetId, name: WidgetMemberKey } }
+}
+
+export function buildWatcherDependencyDiagnostic(params: DependencyDiagnosticParams): RuntimeWatcherDependencyDiagnostic {
+	const base = {
+		location: watcherLocation(params.widgetId, params.name),
+		dependency: params.dependency,
+		related: [params.related] as const,
+		message: params.message,
+	}
+	if (params.received !== undefined)
+		return { ...base, code: 'dependency-value-rejected', received: params.received.value } as RuntimeWatcherDependencyDiagnostic
+	return { ...base, code: 'dependency-target-failed', cause: params.cause! } as RuntimeWatcherDependencyDiagnostic
 }

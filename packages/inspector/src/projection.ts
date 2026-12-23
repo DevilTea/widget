@@ -3,7 +3,8 @@ import type {
 	BlueprintNodeDiagnostic,
 	BlueprintNodeDiagnosticLocation,
 	RuntimeMethodDiagnostic,
-	RuntimeWidgetDiagnostic,
+	RuntimePropertyDiagnostic,
+	RuntimeStateDiagnostic,
 } from '@deviltea/widget-core'
 import type {
 	BlueprintInspection,
@@ -27,6 +28,7 @@ import type {
 	InspectorSlot,
 } from './protocol'
 import type { InspectableValue, InspectableValueEncodingOptions } from './value'
+import { INSPECTOR_PROTOCOL_VERSION } from './protocol'
 import { encodeInspectableValue } from './value'
 
 function wireNodeId(nodeId: InspectionNodeId): number {
@@ -94,9 +96,14 @@ function projectDependency(dependency: BlueprintInspectionDependency): Inspector
 	return { ...base, status: 'absent' }
 }
 
+/** The first protocol minor that knows watchers: a peer below it gets the shapes of 1.0. */
+const WATCHERS_MINOR = 1
+
+/** `null` for a location the peer cannot be told: a node of another Blueprint, or a watcher below {@link WATCHERS_MINOR}. */
 function projectDiagnosticLocation(
 	inspection: BlueprintInspection,
 	location: BlueprintNodeDiagnosticLocation,
+	protocolMinor: number,
 ): InspectorDiagnosticLocation | null {
 	const nodeId = inspection.getNodeId(location.node)
 	if (nodeId === null)
@@ -113,6 +120,8 @@ function projectDiagnosticLocation(
 			return { type: 'property', nodeId: wireId, name: location.name }
 		case 'method':
 			return { type: 'method', nodeId: wireId, name: location.name }
+		case 'watcher':
+			return protocolMinor < WATCHERS_MINOR ? null : { type: 'watcher', nodeId: wireId, name: location.name }
 	}
 }
 
@@ -120,14 +129,15 @@ function projectDiagnostic(
 	inspection: BlueprintInspection,
 	diagnostic: BlueprintNodeDiagnostic,
 	encoding: InspectableValueEncodingOptions,
+	protocolMinor: number,
 ): InspectorDiagnostic | null {
-	const location = projectDiagnosticLocation(inspection, diagnostic.location)
+	const location = projectDiagnosticLocation(inspection, diagnostic.location, protocolMinor)
 	if (location === null)
 		return null
 
 	const related = 'related' in diagnostic && diagnostic.related !== undefined
 		? diagnostic.related
-				.map(item => projectDiagnosticLocation(inspection, item))
+				.map(item => projectDiagnosticLocation(inspection, item, protocolMinor))
 				.filter((item): item is InspectorDiagnosticLocation => item !== null)
 		: undefined
 
@@ -157,13 +167,16 @@ export function projectBlueprintSnapshot(
 	runtimeId: string,
 	inspection: BlueprintInspection,
 	encoding: InspectableValueEncodingOptions,
+	/** The minor the answer is in: watchers are left out below 1.1. */
+	protocolMinor: number = INSPECTOR_PROTOCOL_VERSION.minor,
 ): InspectorBlueprintSnapshot {
+	const withWatchers = protocolMinor >= WATCHERS_MINOR
 	return {
 		runtimeId,
 		rootNodeId: wireNodeId(inspection.rootNodeId),
 		nodes: inspection.nodes.map((node) => {
 			const diagnostics = node.node.diagnostics
-				.map(diagnostic => projectDiagnostic(inspection, diagnostic, encoding))
+				.map(diagnostic => projectDiagnostic(inspection, diagnostic, encoding, protocolMinor))
 				.filter((diagnostic): diagnostic is InspectorDiagnostic => diagnostic !== null)
 			const base = {
 				nodeId: wireNodeId(node.nodeId),
@@ -184,6 +197,7 @@ export function projectBlueprintSnapshot(
 					state: node.capabilities.state,
 					properties: node.capabilities.properties,
 					methods: node.capabilities.methods,
+					...(withWatchers ? { watchers: node.capabilities.watchers } : {}),
 					events: node.capabilities.events,
 				},
 				events: node.events.map(event => ({ type: 'event' as const, name: event.name })),
@@ -209,6 +223,16 @@ export function projectBlueprintSnapshot(
 					transitivelyEmits: member.transitivelyEmits,
 					dependencies: member.dependencies.map(projectDependency),
 				})),
+				...(withWatchers
+					? {
+							watchers: node.watchers.map(member => ({
+								type: 'watcher' as const,
+								name: member.name,
+								immediate: member.immediate,
+								dependencies: member.dependencies.map(dependency => ({ ...projectDependency(dependency), triggers: dependency.triggers })),
+							})),
+						}
+					: {}),
 			}
 		}),
 		invalidCycles: inspection.invalidCycles.map(cycle => ({
@@ -220,7 +244,13 @@ export function projectBlueprintSnapshot(
 	}
 }
 
-function projectRuntimeDiagnosticLocation(location: RuntimeWidgetDiagnostic['location']): InspectorRuntimeDiagnostic['location'] {
+/**
+ * What a State, Property or Method can report. The Runtime diagnostics of watchers do not reach the wire: a watcher
+ * is no Runtime member, and nothing can depend on one, so none is the cause of another diagnostic either.
+ */
+type RuntimeMemberDiagnostic = RuntimeStateDiagnostic | RuntimePropertyDiagnostic | RuntimeMethodDiagnostic
+
+function projectRuntimeDiagnosticLocation(location: RuntimeMemberDiagnostic['location']): InspectorRuntimeDiagnostic['location'] {
 	return {
 		type: location.type,
 		widgetId: location.widgetId,
@@ -228,7 +258,7 @@ function projectRuntimeDiagnosticLocation(location: RuntimeWidgetDiagnostic['loc
 	}
 }
 
-function projectRuntimeDiagnostic(diagnostic: RuntimeWidgetDiagnostic, encoding: InspectableValueEncodingOptions): InspectorRuntimeDiagnostic {
+function projectRuntimeDiagnostic(diagnostic: RuntimeMemberDiagnostic, encoding: InspectableValueEncodingOptions): InspectorRuntimeDiagnostic {
 	return {
 		code: diagnostic.code,
 		message: diagnostic.message,

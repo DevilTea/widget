@@ -429,6 +429,7 @@ describe('dispose() emits no final value/diagnostic notification', () => {
 			properties: new Map(),
 			methods: new Map(),
 			events: new Map(),
+			watchers: null,
 		}
 		const aggregate = createRuntimeWidgetDiagnosticsAggregate(context, entry, 'w')
 		aggregate.subscribeDiagnostics(() => {})

@@ -57,7 +57,7 @@ describe('config and Event metadata that protocol 1.0 no longer carries', () => 
 			const blueprint = await client.request('blueprint.getSnapshot', { runtimeId: 'runtime-metadata' })
 			const node = blueprint.nodes.find(candidate => candidate.widgetId === 'configured')
 			expect(node?.capabilities)
-				.toEqual({ config: true, slots: false, state: false, properties: false, methods: true, events: true })
+				.toEqual({ config: true, slots: false, state: false, properties: false, methods: true, watchers: false, events: true })
 			expect(node)
 				.not
 				.toHaveProperty('config')

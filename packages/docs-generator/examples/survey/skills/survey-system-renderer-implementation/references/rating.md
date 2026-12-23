@@ -29,6 +29,10 @@ Chooses a value.
 - `value: number`: The value, from 1 to the scale.
 - Returns `number`: The chosen value. Through `useMethods()` the call returns `number | null`: `null` when it failed (read `useMethodDiagnostics().rate`).
 
+## Watchers
+
+No watchers.
+
 ## Events
 
 - `rated(value: number)`: A value was chosen.
@@ -40,7 +44,7 @@ No slots: `WidgetSlot` is not on the surface.
 
 ## Diagnostic reasons
 
-The diagnostics of this type's State, Properties and Methods are a union discriminated by `reason`: `details` is present exactly when the reason has a payload, and has its type.
+The diagnostics of this type's State, Properties, Methods and watchers are a union discriminated by `reason`: `details` is present exactly when the reason has a payload, and has its type.
 
 - `out-of-range` (`details: { min: number; max: number; received: number; }`): The value is outside the scale.
   - `min`: The lowest allowed value.

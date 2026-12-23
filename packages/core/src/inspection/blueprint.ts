@@ -35,6 +35,8 @@ import type {
 	BlueprintInspectionSemanticSlot,
 	BlueprintInspectionSourceSlot,
 	BlueprintInspectionStateMember,
+	BlueprintInspectionWatcherDependency,
+	BlueprintInspectionWatcherMember,
 	InspectionNodeId,
 } from './types'
 import { isCompiledDependency, isCoreBlueprint, readCompiledBlueprint } from '../internal/contract'
@@ -109,12 +111,14 @@ function projectDependency(leaf: CompiledDependency, path: readonly (string | nu
  * built the tree (array index order; object key order — `Object.keys()` of a `registerDeps()`-authored
  * container preserves the plugin's own insertion order, including special names like `__proto__`).
  */
-function flattenDependencies(tree: CompiledDependencyTree): readonly BlueprintInspectionDependency[] {
-	const result: BlueprintInspectionDependency[] = []
+function flattenDependencies(tree: CompiledDependencyTree): readonly BlueprintInspectionDependency[]
+function flattenDependencies<Projected>(tree: CompiledDependencyTree, project: (leaf: CompiledDependency, path: readonly (string | number)[]) => Projected): readonly Projected[]
+function flattenDependencies(tree: CompiledDependencyTree, project: (leaf: CompiledDependency, path: readonly (string | number)[]) => unknown = projectDependency): readonly unknown[] {
+	const result: unknown[] = []
 
 	function walk(node: CompiledDependencyTree, path: readonly (string | number)[]): void {
 		if (isCompiledDependency(node)) {
-			result.push(projectDependency(node, path))
+			result.push(project(node, path))
 			return
 		}
 
@@ -205,6 +209,20 @@ function buildMethodMembers(compiledNode: CompiledResolvedWidgetNode): readonly 
 	return Object.freeze(result)
 }
 
+function buildWatcherMembers(compiledNode: CompiledResolvedWidgetNode): readonly BlueprintInspectionWatcherMember[] {
+	const result: BlueprintInspectionWatcherMember[] = []
+	for (const [name, member] of compiledNode.watchers) {
+		result.push(Object.freeze({
+			type: 'watcher' as const,
+			name,
+			immediate: member.definition.immediate === true,
+			dependencies: flattenDependencies(member.deps, (leaf, path): BlueprintInspectionWatcherDependency =>
+				Object.freeze({ ...projectDependency(leaf, path), triggers: member.on.includes(leaf) })),
+		}))
+	}
+	return Object.freeze(result)
+}
+
 /**
  * Reuses the plugin's own public `capabilities` fact object (diagnostic #10 amendment "declaration-presence
  * semantics and public `WidgetPlugin.capabilities`") rather than re-deriving presence from the erased
@@ -243,6 +261,7 @@ function buildNode<Plugins extends AnyWidgetPluginTuple>(compiledNode: CompiledW
 		state: buildStateMembers(compiledNode),
 		properties: buildPropertyMembers(compiledNode),
 		methods: buildMethodMembers(compiledNode),
+		watchers: buildWatcherMembers(compiledNode),
 		events: buildEventMembers(compiledNode),
 	}) as BlueprintInspectionNode<Plugins>
 }

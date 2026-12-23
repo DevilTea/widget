@@ -177,6 +177,10 @@ function rendererReference(ir: SystemIr, plugin: PluginIr): string {
 			: `: ${oneLine(method.returnsDoc)
 				.replace(/\.$/, '')}`}. Through \`useMethods()\` the call returns \`${method.returnText} | null\`: \`null\` when it failed (read \`useMethodDiagnostics().${method.name}\`).`, '')
 	}
+	lines.push('## Watchers', '', plugin.watchers.length === 0
+		? 'No watchers.'
+		: `They run by themselves when what they watch changes, and write State or emit Events. The renderer cannot call them and needs no code for them.\n\n${plugin.watchers.map(watcher => `- \`${watcher.name}\`: ${inline(watcher.doc)}`)
+			.join('\n')}`, '')
 	lines.push('## Events', '', plugin.events.length === 0
 		? 'No Events.'
 		: plugin.events.map(event => [
@@ -189,7 +193,7 @@ function rendererReference(ir: SystemIr, plugin: PluginIr): string {
 	lines.push('## Slots', '', plugin.slots.length === 0 ? 'No slots: `WidgetSlot` is not on the surface.' : `${slotList(plugin)}\n\nRender each with \`<WidgetSlot name="...">\` from this widget's \`useWidget()\` result.`, '')
 	lines.push('## Diagnostic reasons', '', plugin.reasons === null || plugin.reasons.length === 0
 		? 'None declared: a diagnostic of this type may carry any `reason` string and any JSON `details`.'
-		: `The diagnostics of this type's State, Properties and Methods are a union discriminated by \`reason\`: \`details\` is present exactly when the reason has a payload, and has its type.\n\n${reasonList(plugin.reasons)}`, '')
+		: `The diagnostics of this type's State, Properties, Methods and watchers are a union discriminated by \`reason\`: \`details\` is present exactly when the reason has a payload, and has its type.\n\n${reasonList(plugin.reasons)}`, '')
 	const excerpt = typeExcerpt(ir, plugin.typeNames)
 	if (excerpt !== '')
 		lines.push('## Referenced types', '', fence(TYPE_FENCE, excerpt), '', typeNotes(ir, plugin.typeNames, new Set(copiedOnlyOf(ir, shapesOf(plugin)))), '')
@@ -308,7 +312,7 @@ The schemas only get the structure roughly right. The arbiter is the compiler:
 
 	// --- renderer-implementation ---------------------------------------------------------------------
 	const renderer = `skills/${system}-renderer-implementation`
-	files[`${renderer}/SKILL.md`] = `${frontmatter(`${system}-renderer-implementation`, `Implement Vue renderers for the ${ir.system} widget types with @deviltea/widget-vue: the registration chain, and each type's config, State, Properties, Methods, Events, slots and diagnostic reasons. The widget-vue-renderer skill explains the API.`)}
+	files[`${renderer}/SKILL.md`] = `${frontmatter(`${system}-renderer-implementation`, `Implement Vue renderers for the ${ir.system} widget types with @deviltea/widget-vue: the registration chain, and each type's config, State, Properties, Methods, watchers, Events, slots and diagnostic reasons. The widget-vue-renderer skill explains the API.`)}
 # Implementing ${ir.system} renderers
 
 This skill lists what is specific to ${ir.system}. The API it uses (\`createWidgetVueRenderer\`, the root renderer,
@@ -333,8 +337,8 @@ plugin of its type.
 
 ## Types
 
-Each reference lists the type's resolved config, State (with \`authorWritable\`), Properties, Methods, Events, slots
-and diagnostic reasons, with their descriptions.
+Each reference lists the type's resolved config, State (with \`authorWritable\`), Properties, Methods, watchers, Events,
+slots and diagnostic reasons, with their descriptions.
 
 ${ir.plugins.map(plugin => `- \`${plugin.type}\`: \`references/${kebab(plugin.type)}.md\``)
 	.join('\n')}

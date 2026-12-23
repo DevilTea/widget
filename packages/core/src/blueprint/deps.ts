@@ -19,10 +19,13 @@ import type { WidgetId } from '../types'
 import type { WorkingNode } from './recovery'
 import type { CompileFacade } from './view'
 import { createDependencyBuilder, createWidgetDependencyTarget, isDepExpression, readDepExpression } from '../dep'
-import { compiledDependencyBrand } from '../internal/contract'
+import { compiledDependencyBrand, isCompiledDependency } from '../internal/contract'
 import { readWidgetPluginDefinition } from '../plugin'
 import { assertSyncValue } from '../runtime/sync'
 import { dependencyDiagnostic, sharedWidgetLocation, widgetLocation } from './diagnostics'
+
+/** The member id of a watcher, which is no member of the evaluation graph. */
+const NO_MEMBER_ID = -1
 
 export interface GraphEdge {
 	readonly fromKind: 'property' | 'method'
@@ -102,12 +105,12 @@ function configFragment(node: WorkingNode): Record<string, unknown> {
 		: {}
 }
 
-function walkDeps(value: unknown, resolveLeaf: (leaf: AnyDepExpression) => CompiledDependency): CompiledDependencyTree {
+function walkDeps(value: unknown, resolveLeaf: (leaf: AnyDepExpression) => CompiledDependency, source = 'registerDeps()'): CompiledDependencyTree {
 	if (isDepExpression(value))
 		return resolveLeaf(value)
 
 	if (Array.isArray(value))
-		return Object.freeze(value.map(item => walkDeps(item, resolveLeaf))) as CompiledDependencyTree
+		return Object.freeze(value.map(item => walkDeps(item, resolveLeaf, source))) as CompiledDependencyTree
 
 	if (typeof value === 'object' && value !== null) {
 		// A `registerDeps` container's keys are arbitrary plugin-authored strings, including special
@@ -118,13 +121,13 @@ function walkDeps(value: unknown, resolveLeaf: (leaf: AnyDepExpression) => Compi
 		// prototype-safe data property (COMMENT amendment: builder/member-key special-name safety).
 		const result: Record<string, CompiledDependencyTree> = Object.create(null)
 		for (const key of Object.keys(value))
-			result[key] = walkDeps((value as Record<string, unknown>)[key], resolveLeaf)
+			result[key] = walkDeps((value as Record<string, unknown>)[key], resolveLeaf, source)
 		return Object.freeze(result)
 	}
 
 	// A non-expression, non-container leaf can only be reached through a plugin `any`/contract escape
 	// (COMMENT 31 §10): treat it the same as a `registerDeps` implementation throw, not as user data.
-	throw new TypeError('registerDeps() returned a value that is neither a dependency expression nor a container of one; this is a plugin implementation bug.')
+	throw new TypeError(`${source} returned a value that is neither a dependency expression nor a container of one; this is a plugin implementation bug.`)
 }
 
 function describeMissingTarget(target: BlueprintDependencyReference['target']): string {
@@ -249,7 +252,7 @@ function resolveLeaf(
 		const toId = memberIds.baseByNodeId[targetNodeId]! + memberIds.offsetsByNodeId[targetNodeId]!.properties.get(operation.name)!
 		// `ownerMemberId * count + toId` is injective because `toId < count`.
 		const key = ownerMemberId * memberIds.count + toId
-		if (!edgeKeys.has(key)) {
+		if (member.type !== 'watcher' && !edgeKeys.has(key)) {
 			edgeKeys.add(key)
 			edges.push({ fromKind: member.type, fromNodeId: ownerNodeId, fromName: member.name, fromId: ownerMemberId, toKind: 'property', toNodeId: targetNodeId, toName: operation.name, toId, reference })
 		}
@@ -265,7 +268,7 @@ function resolveLeaf(
 		}
 		const toId = memberIds.baseByNodeId[targetNodeId]! + memberIds.offsetsByNodeId[targetNodeId]!.methods.get(operation.name)!
 		const key = ownerMemberId * memberIds.count + toId
-		if (!edgeKeys.has(key)) {
+		if (member.type !== 'watcher' && !edgeKeys.has(key)) {
 			edgeKeys.add(key)
 			edges.push({ fromKind: member.type, fromNodeId: ownerNodeId, fromName: member.name, fromId: ownerMemberId, toKind: 'method', toNodeId: targetNodeId, toName: operation.name, toId, reference })
 		}
@@ -383,5 +386,73 @@ export function resolveDependencies(
 		}
 	}
 
+	// Watchers last, in the same order. Nothing can depend on a watcher, so its leaves add no evaluation-graph
+	// edge: `analyzeWatchers` reads the compiled trees.
+	for (const nodeId of semanticOrder) {
+		const node = nodes[nodeId]!
+		if (!node.resolved || node.plugin === null)
+			continue
+		const definition = readWidgetPluginDefinition(node.plugin)
+		if (definition.watchers === null)
+			continue
+
+		const configFrag = configFragment(node)
+		for (const [name, watcherDefinition] of definition.watchers) {
+			const rawDeps: unknown = watcherDefinition.registerDeps({
+				widget: compileFacade.facadeForNodeId(nodeId),
+				blueprint: compileFacade.view,
+				dep: createDependencyBuilder<never, 'method'>(),
+				slot: (slotName: unknown) => slotChildTargets(nodes, node, `Watcher "${name}"'s registerDeps`, slotName),
+				...configFrag,
+			})
+			assertSyncValue(rawDeps, `Watcher "${name}"'s registerDeps`)
+
+			const member: BlueprintDependencyMember = { type: 'watcher', name }
+			const leafByExpression = new Map<AnyDepExpression, CompiledDependency>()
+			const deps = walkDeps(rawDeps, (expression) => {
+				// An expression that is registered in two places is one leaf: `on` cannot tell the places apart.
+				let leaf = leafByExpression.get(expression)
+				if (leaf === undefined) {
+					leaf = resolve(nodeId, NO_MEMBER_ID, member, expression)
+					leafByExpression.set(expression, leaf)
+				}
+				return leaf
+			})
+			const on = pickTriggers(name, watcherDefinition.on({ deps: rawDeps }), leafByExpression)
+			node.watchers.set(name, { nodeId, name, definition: watcherDefinition, deps, on })
+		}
+	}
+
 	return { edges, memberCount: memberIds.count, directWriteSeeds, directEmitSeeds }
+}
+
+/**
+ * The leaves `on` picked, each once. `on` returns the very expressions `registerDeps` returned, so identity tells
+ * them; anything else is a contract violation.
+ */
+function pickTriggers(name: string, picked: unknown, leafByExpression: ReadonlyMap<AnyDepExpression, CompiledDependency>): readonly CompiledDependency[] {
+	if (!Array.isArray(picked) || picked.length === 0)
+		throw new TypeError(`Watcher "${name}"'s on must return a non-empty array of dependencies. This is a plugin implementation bug.`)
+	const triggers = new Set<CompiledDependency>()
+	walkDeps(picked, (expression) => {
+		const leaf = leafByExpression.get(expression)
+		if (leaf === undefined)
+			throw new TypeError(`Watcher "${name}"'s on returned a dependency that its registerDeps did not return. This is a plugin implementation bug.`)
+		const { type } = leaf.reference.operation
+		if (type !== 'state-get' && type !== 'property-get')
+			throw new TypeError(`Watcher "${name}"'s on returned a ${type} dependency; only State and Property reads can trigger. This is a plugin implementation bug.`)
+		triggers.add(leaf)
+		return leaf
+	}, `Watcher "${name}"'s on`)
+	return Object.freeze([...triggers])
+}
+
+/** Every leaf of a compiled dependency tree, in container order. */
+export function* compiledLeaves(tree: CompiledDependencyTree): Generator<CompiledDependency> {
+	if (isCompiledDependency(tree)) {
+		yield tree
+		return
+	}
+	for (const child of Object.values(tree))
+		yield* compiledLeaves(child as CompiledDependencyTree)
 }

@@ -71,16 +71,16 @@ contract described below. See
 [Design constraints](https://deviltea.github.io/widget/packages/widget-core#design-constraints)
 in the full guide for the exact boundary.
 
-Capability presence (`config`/`slots`/`state`/`properties`/`methods`/`events`)
+Capability presence (`config`/`slots`/`state`/`properties`/`methods`/`watchers`/`events`)
 is declaration presence, independent of whether a capability's own domain is
 empty — a completed plugin exposes these facts at runtime as
-`plugin.capabilities: { config, slots, state, properties, methods, events }`
+`plugin.capabilities: { config, slots, state, properties, methods, watchers, events }`
 (all `boolean`, immutable). See
 [Reading capability presence at runtime](https://deviltea.github.io/widget/packages/widget-core#reading-capability-presence-at-runtime-plugin-capabilities)
 in the full guide.
 
 The phase order of `createWidgetPlugin` is
-`description → interfaces → config? → slots? → structure? → state? → properties? → methods? → events? → reasons? → done`.
+`description → interfaces → config? → slots? → structure? → state? → properties? → methods? → watchers? → events? → reasons? → done`.
 `.structure(validateStructure)` is an optional plugin-level structure validator
 available to every plugin (it is not a capability); `.slots(definitions)` takes
 only the slot definitions, `.events(definitions)` one docs entry per declared
@@ -510,6 +510,12 @@ later occurrence is de-identified with its available subtree preserved.
   with `T` exactly as declared (never `T | null`):
   `{ ok: true, value }` or `{ ok: false, failure: { diagnostics: [...] } }`.
   A `void` Method returns `{ ok: true, value: undefined }`.
+- A declared watcher is a Method that a dependency change runs instead of a caller: its `on` picks the State and
+  Property reads that trigger it, and it writes State that the user may edit too. The watchers run once, in the
+  order of their dependencies, at the end of the outermost operation and before any State or Property subscriber
+  is notified. Two watchers that write one State, or watchers that depend on each other in a cycle, make the
+  Blueprint invalid (`watcher-write-conflict`, `watcher-cycle`). See
+  [Watchers](https://deviltea.github.io/widget/packages/widget-core#watchers).
 - State values are immutable by contract: change detection is identity-based, so
   mutating a value in place and setting the same reference notifies nobody.
   Always `set()` a new value.
@@ -557,7 +563,7 @@ later occurrence is de-identified with its available subtree preserved.
   `subscribeDiagnostics()`), never a history.
 - Every `RuntimeWidget` also exposes an aggregate `getDiagnostics()` /
   `subscribeDiagnostics()`: the union of only that widget's own primitive-owned
-  diagnostics (state members -> property members -> method members, declaration
+  diagnostics (state members -> property members -> method members -> watchers, declaration
   order within each capability, each primitive's own local diagnostic order).
   `runtime.getDiagnostics()` is the aggregate over the whole Runtime: each
   `RuntimeWidget.getDiagnostics()` in Blueprint semantic widget order;

@@ -251,7 +251,7 @@ describe('widgetSystem catalog', () => {
 		expect(system.catalog.widgets[0])
 			.toEqual({
 				type: 'card',
-				capabilities: { config: true, slots: true, state: false, properties: false, methods: false, events: true },
+				capabilities: { config: true, slots: true, state: false, properties: false, methods: false, watchers: false, events: true },
 				slots: ['content'],
 			})
 		expect(system.catalog.widgets[0]!.capabilities)
@@ -259,7 +259,7 @@ describe('widgetSystem catalog', () => {
 		expect(system.catalog.widgets[1])
 			.toEqual({
 				type: 'label',
-				capabilities: { config: false, slots: false, state: false, properties: false, methods: false, events: false },
+				capabilities: { config: false, slots: false, state: false, properties: false, methods: false, watchers: false, events: false },
 				slots: null,
 			})
 		expect(Object.isFrozen(system.catalog.widgets[0]))

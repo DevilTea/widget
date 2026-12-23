@@ -94,6 +94,8 @@ export interface WidgetPluginDocs extends WidgetDocsText {
 	state: Record<string, WidgetDocsState> | null
 	properties: Record<string, WidgetDocsMember> | null
 	methods: Record<string, WidgetDocsMethod> | null
+	/** What runs by itself when State or a Property changes. A watcher has no type and no call surface. */
+	watchers: Record<string, WidgetDocsText> | null
 	events: Record<string, WidgetDocsEvent> | null
 	/** `null` when the Interfaces declare no `reasons`. */
 	reasons: Record<string, WidgetDocsReason> | null
@@ -135,7 +137,7 @@ export interface WidgetPluginDocsSlim extends WidgetDocsSlimText {
 /**
  * The slim docs object (`widgetDocs({ slim: true })`): per plugin the summary and remarks of the plugin, its config,
  * its slots and its Events, and the config schema. No `types` section, no printed types, no tags, State, Properties,
- * Methods or reasons.
+ * Methods, watchers or reasons.
  */
 export interface WidgetDocsSlim {
 	docsVersion: typeof WIDGET_DOCS_VERSION

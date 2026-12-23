@@ -465,6 +465,7 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 			state: [],
 			properties: [],
 			methods: [],
+			watchers: [],
 			events: [],
 			reasons: null,
 			typeNames: [],
@@ -534,6 +535,7 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 				doc: emptyDoc(),
 			}
 		})
+		plugin.watchers = (membersOf(interfaces, 'watchers') ?? []).map(({ symbol }) => ({ name: symbol.name, doc: emptyDoc() }))
 		plugin.events = (membersOf(interfaces, 'events') ?? []).map(({ symbol, type: memberType }): EventIr => {
 			const elements = checker.isTupleType(memberType) ? checker.getTypeArguments(memberType as ts.TypeReference) : []
 			const labels = checker.isTupleType(memberType) ? (memberType as ts.TupleTypeReference).target.labeledElementDeclarations : undefined
@@ -597,9 +599,9 @@ function compareNames(label: string, fromTypes: readonly string[], fromRuntime: 
 
 /**
  * Fills the runtime-only facts and records every difference between the types and the runtime in `ir.mismatches`:
- * capability presence (all six), and the names of slots, State, Properties and Events. Method names are not compared
- * here: neither the catalog nor `inspectPlugin` has a Method inventory (`plugin.docs` has one; `applyPluginDocs`
- * compares it). The runtime-only facts are `authorWritable` and the prose, which `applyPluginDocs` reads from
+ * capability presence (all seven), and the names of slots, State, Properties and Events. Method and watcher names are
+ * not compared here: neither the catalog nor `inspectPlugin` lists them (`plugin.docs` does; `applyPluginDocs`
+ * compares them). The runtime-only facts are `authorWritable` and the prose, which `applyPluginDocs` reads from
  * `plugin.docs`.
  */
 export function applyRuntimeFacts(ir: SystemIr, runtime: RuntimeFacts): void {

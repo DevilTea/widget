@@ -89,6 +89,7 @@ export interface BlueprintInspectionCapabilities {
 	readonly state: boolean
 	readonly properties: boolean
 	readonly methods: boolean
+	readonly watchers: boolean
 	readonly events: boolean
 }
 
@@ -174,6 +175,20 @@ export interface BlueprintInspectionMethodMember {
 	readonly dependencies: readonly BlueprintInspectionDependency[]
 }
 
+/**
+ * One dependency of a watcher. `triggers` says whether its `on` picked the dependency, so that a change of what it
+ * reads runs the watcher.
+ */
+export type BlueprintInspectionWatcherDependency = BlueprintInspectionDependency & { readonly triggers: boolean }
+
+export interface BlueprintInspectionWatcherMember {
+	readonly type: 'watcher'
+	readonly name: WidgetMemberKey
+	/** Whether the watcher also runs once when a Runtime is created. */
+	readonly immediate: boolean
+	readonly dependencies: readonly BlueprintInspectionWatcherDependency[]
+}
+
 export interface BlueprintInspectionNodeBase<Plugins extends AnyWidgetPluginTuple = AnyWidgetPluginTuple> {
 	readonly nodeId: InspectionNodeId
 	/**
@@ -208,6 +223,7 @@ export interface ResolvedBlueprintInspectionNode<Plugins extends AnyWidgetPlugin
 	readonly state: readonly BlueprintInspectionStateMember[]
 	readonly properties: readonly BlueprintInspectionPropertyMember[]
 	readonly methods: readonly BlueprintInspectionMethodMember[]
+	readonly watchers: readonly BlueprintInspectionWatcherMember[]
 	readonly events: readonly BlueprintInspectionEventMember[]
 }
 

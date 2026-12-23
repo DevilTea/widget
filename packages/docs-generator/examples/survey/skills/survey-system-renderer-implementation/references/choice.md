@@ -31,6 +31,10 @@ Chooses an option, replacing the choice unless the question takes several.
 - `id: string`: The id of the option.
 - Returns `readonly string[]`: The ids now chosen. Through `useMethods()` the call returns `readonly string[] | null`: `null` when it failed (read `useMethodDiagnostics().select`).
 
+## Watchers
+
+No watchers.
+
 ## Events
 
 - `changed(selected: readonly string[])`: The choice changed.
@@ -42,7 +46,7 @@ No slots: `WidgetSlot` is not on the surface.
 
 ## Diagnostic reasons
 
-The diagnostics of this type's State, Properties and Methods are a union discriminated by `reason`: `details` is present exactly when the reason has a payload, and has its type.
+The diagnostics of this type's State, Properties, Methods and watchers are a union discriminated by `reason`: `details` is present exactly when the reason has a payload, and has its type.
 
 - `unknown-option` (`details: { id: string; }`): The id names no option of the question.
   - `id`: The id given.

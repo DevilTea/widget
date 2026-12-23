@@ -26,6 +26,7 @@ import type { RuntimeContext } from './context'
 import type { PrimitiveRegistryEntry } from './deps'
 import type { StateLedger } from './state'
 import { readWidgetPluginDefinition } from '../plugin'
+import { isRuntimeIdle } from './adapter'
 import { createRuntimeWidgetDiagnosticsAggregate } from './aggregate'
 import { restoreInitialState } from './state'
 
@@ -48,7 +49,12 @@ export function buildRuntimeWidget(context: RuntimeContext, node: CompiledResolv
 		for (const key of entry.state.keys())
 			stateSurface[key] = entry.state.get(key)!.public
 		widget.state = Object.freeze(stateSurface)
-		widget.resetState = () => restoreInitialState(context, ledger, stateStart, stateEnd)
+		widget.resetState = () => {
+			if (context.watchers === null)
+				restoreInitialState(context, ledger, stateStart, stateEnd)
+			else
+				context.watchers.run(writtenOnly => restoreInitialState(context, ledger, stateStart, stateEnd, writtenOnly), isRuntimeIdle())
+		}
 	}
 
 	if (definition.properties !== null) {

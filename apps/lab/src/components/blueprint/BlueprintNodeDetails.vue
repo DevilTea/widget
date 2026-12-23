@@ -157,7 +157,7 @@ function readConfigFields(node: { readonly rawConfig?: unknown, readonly config?
 					{{ i18n.t('Members') }}
 				</h5>
 				<p class="m-0 text-[11px]">
-					{{ node.state.length }} State · {{ node.properties.length }} {{ node.properties.length === 1 ? 'Property' : 'Properties' }} · {{ node.methods.length }} {{ node.methods.length === 1 ? 'Method' : 'Methods' }} · {{ node.events.length }} {{ node.events.length === 1 ? 'Event' : 'Events' }}
+					{{ node.state.length }} State · {{ node.properties.length }} {{ node.properties.length === 1 ? 'Property' : 'Properties' }} · {{ node.methods.length }} {{ node.methods.length === 1 ? 'Method' : 'Methods' }} · {{ node.watchers.length }} {{ node.watchers.length === 1 ? 'watcher' : 'watchers' }} · {{ node.events.length }} {{ node.events.length === 1 ? 'Event' : 'Events' }}
 				</p>
 			</section>
 

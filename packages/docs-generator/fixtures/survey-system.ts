@@ -94,6 +94,9 @@ export interface SurveyInterfaces {
 	methods: {
 		submit: () => boolean
 	}
+	watchers: {
+		reopen: void
+	}
 	events: {
 		submitted: [summary: SubmitSummary]
 	}
@@ -187,6 +190,17 @@ export const SurveyPlugin = createWidgetPlugin('Survey')
 			deps.setSubmitted(true)
 			emit.submitted({ answered, total: deps.answered.length })
 			return true
+		},
+	}))
+	.watchers(watchers => watchers.reopen({
+		description: 'Opens the survey again when the share of answered questions changes after it was sent.',
+		registerDeps: ({ dep }) => ({
+			progress: dep.self.properties.get('progress'),
+			setSubmitted: dep.self.state.set('submitted'),
+		}),
+		on: ({ deps }) => [deps.progress],
+		execute: ({ deps }) => {
+			deps.setSubmitted(false)
 		},
 	}))
 	.events({ submitted: { description: 'The survey was sent.', payload: [{ description: 'How many questions were answered, of how many.', ref: submitSummaryDocs }] } })

@@ -74,6 +74,8 @@ export interface CreateStatePrimitiveParams {
 	readonly onDiagnosticsCommitted: () => void
 	/** The Runtime's State ledger; the new primitive takes the next ordinal. */
 	readonly ledger: StateLedger
+	/** The watchers whose `on` reads this State (see `watchersByState` of the graph analysis), or `null` for none. */
+	readonly triggers: readonly number[] | null
 }
 
 /**
@@ -108,12 +110,14 @@ export function createStateLedger(stateCount: number): StateLedger {
  * the marks set, since its own write may still be uncommitted when it returns; the next top-level reset
  * visits those States again, exactly as a full scan would, and clears the marks.
  *
+ * A Runtime with watchers wraps the restore in an operation of its own (see `./watchers`), so that caller passes
+ * `writtenOnly` as it was before that operation started.
+ *
  * Like `set()`, a restore made while another Runtime operation is in progress does not flush on its own: the
  * outermost operation notifies the subscribers (see `runRuntimeWrite`).
  */
-export function restoreInitialState(context: RuntimeContext, ledger: StateLedger, first: number, end: number): void {
+export function restoreInitialState(context: RuntimeContext, ledger: StateLedger, first: number, end: number, writtenOnly = isRuntimeIdle()): void {
 	context.assertActive()
-	const writtenOnly = isRuntimeIdle()
 	runRuntimeWrite(() => {
 		startBatch()
 		try {
@@ -190,6 +194,13 @@ export function createStatePrimitive(context: RuntimeContext, params: CreateStat
 		// have changed the State again.
 		for (const entry of listenersSnapshot)
 			invokeListenerIsolated(entry.listener, readInspectionSnapshot())
+	}
+
+	/** What follows a changed value, once its diagnostic snapshot is committed too. */
+	function publishChange(value: unknown): void {
+		if (params.triggers !== null && context.watchers !== null)
+			context.watchers.mark(params.triggers)
+		publishInspectionSnapshot(value)
 	}
 
 	/**
@@ -279,7 +290,7 @@ export function createStatePrimitive(context: RuntimeContext, params: CreateStat
 		valueSignal(candidate)
 		commitDiagnostics(EMPTY_DIAGNOSTICS)
 		if (candidate !== previous)
-			publishInspectionSnapshot(candidate)
+			publishChange(candidate)
 		return { ok: true, value: candidate }
 	}
 
@@ -300,7 +311,7 @@ export function createStatePrimitive(context: RuntimeContext, params: CreateStat
 			valueSignal(initialValue)
 			commitDiagnostics(initialDiagnostics)
 			if (initialValue !== previous)
-				publishInspectionSnapshot(initialValue)
+				publishChange(initialValue)
 		},
 		get: () => valueSignal(),
 		getDiagnostics: () => diagnosticsSignal(),
@@ -330,7 +341,9 @@ export function createStatePrimitive(context: RuntimeContext, params: CreateStat
 		},
 		set(value: unknown) {
 			context.assertActive()
-			return internal.attemptSet(value)
+			return context.watchers === null
+				? internal.attemptSet(value)
+				: context.watchers.run(internal.attemptSet, value)
 		},
 		subscribe(listener) {
 			context.assertActive()

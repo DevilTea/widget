@@ -600,13 +600,16 @@ describe('method members and the protocol major', () => {
 		const fixture = createFixture()
 		try {
 			const ref = await fixture.refOf('probe')
-			expect(fixture.raw(0, 'runtime.subscribeMember', { ref, member: { type: 'bogus', name: 'x' } }))
-				.toMatchObject({ ok: false, protocol: INSPECTOR_PROTOCOL_VERSION, error: { code: 'invalid-params' } })
-			expect(fixture.raw(0, 'runtime.noSuchMethod', {}))
-				.toMatchObject({ ok: false, protocol: INSPECTOR_PROTOCOL_VERSION, error: { code: 'unknown-method' } })
-			// An invalid message whose envelope still carries a valid version (the method is not a string).
-			expect(fixture.raw(0, 1 as unknown as string, {}))
-				.toMatchObject({ ok: false, protocol: INSPECTOR_PROTOCOL_VERSION, error: { code: 'invalid-message' } })
+			for (const minor of [0, INSPECTOR_PROTOCOL_VERSION.minor]) {
+				const protocol = { major: INSPECTOR_PROTOCOL_VERSION.major, minor }
+				expect(fixture.raw(minor, 'runtime.subscribeMember', { ref, member: { type: 'bogus', name: 'x' } }))
+					.toMatchObject({ ok: false, protocol, error: { code: 'invalid-params' } })
+				expect(fixture.raw(minor, 'runtime.noSuchMethod', {}))
+					.toMatchObject({ ok: false, protocol, error: { code: 'unknown-method' } })
+				// An invalid message whose envelope still carries a valid version (the method is not a string).
+				expect(fixture.raw(minor, 1 as unknown as string, {}))
+					.toMatchObject({ ok: false, protocol, error: { code: 'invalid-message' } })
+			}
 			// An incompatible major is answered at the Agent's own version, whatever minor it names.
 			fixture.pair.client.send({ protocol: { major: 9, minor: 0 }, kind: 'request', requestId: 'major-9', method: 'runtime.list', params: {} })
 			expect(fixture.responses()
@@ -642,14 +645,15 @@ describe('method members and the protocol major', () => {
 
 	it('sends one Method memberChanged per change after a re-handshake, at the negotiated version', async () => {
 		const fixture = createFixture()
+		const minor = INSPECTOR_PROTOCOL_VERSION.minor
 		try {
 			const ref = await fixture.refOf('probe')
-			expect(fixture.raw(0, 'handshake', { protocol: INSPECTOR_PROTOCOL_VERSION }))
+			expect(fixture.raw(minor, 'handshake', { protocol: INSPECTOR_PROTOCOL_VERSION }))
 				.toMatchObject({ ok: true })
-			expect(fixture.raw(0, 'runtime.subscribeMember', { ref, member: { type: 'method', name: 'check' } }))
+			expect(fixture.raw(minor, 'runtime.subscribeMember', { ref, member: { type: 'method', name: 'check' } }))
 				.toMatchObject({ ok: true })
 			fixture.probe.methods.check(false)
-			fixture.raw(0, 'handshake', { protocol: INSPECTOR_PROTOCOL_VERSION })
+			fixture.raw(minor, 'handshake', { protocol: INSPECTOR_PROTOCOL_VERSION })
 			fixture.probe.methods.check(true)
 			fixture.probe.methods.check(false)
 			const changes = fixture.rawEvents.filter(event => event.event === 'runtime.memberChanged')

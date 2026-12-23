@@ -10,6 +10,7 @@ import type {
 	BlueprintDiagnostic,
 	BlueprintStructureDiagnostic,
 	BlueprintStructureDiagnosticLocation,
+	BlueprintWatcherDiagnosticLocation,
 	BlueprintWidgetDiagnosticLocation,
 	DiagnosticCollector,
 	DiagnosticPath,
@@ -90,6 +91,10 @@ export function methodLocation(node: ResolvedBlueprintWidgetNode, name: WidgetMe
 	return { type: 'method', node, name }
 }
 
+export function watcherLocation(node: ResolvedBlueprintWidgetNode, name: WidgetMemberKey): BlueprintWatcherDiagnosticLocation {
+	return { type: 'watcher', node, name }
+}
+
 export function definitionDiagnostic(node: BlueprintWidgetNode, code: BlueprintDefinitionDiagnostic['code'], message: string, path?: DiagnosticPath, related?: readonly BlueprintWidgetDiagnosticLocation[]): BlueprintDiagnostic {
 	const location = widgetLocation(node)
 	return {
@@ -127,9 +132,7 @@ export function structureDiagnostic(node: ResolvedBlueprintWidgetNode, message: 
 }
 
 export function dependencyDiagnostic(node: ResolvedBlueprintWidgetNode, member: BlueprintDependencyMember, code: BlueprintDependencyDiagnostic['code'], message: string, dependency?: BlueprintDependencyReference, related?: readonly BlueprintDependencyDiagnosticLocation[]): BlueprintDependencyDiagnostic {
-	const location: BlueprintDependencyDiagnosticLocation = member.type === 'property'
-		? propertyLocation(node, member.name)
-		: methodLocation(node, member.name)
+	const location: BlueprintDependencyDiagnosticLocation = { type: member.type, node, name: member.name }
 	return {
 		code,
 		location,

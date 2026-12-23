@@ -264,9 +264,9 @@ describe('inspector protocol validation', () => {
 			.toBe(false)
 	})
 
-	it('declares protocol 1.0 and treats every 0.x peer as a different major', () => {
+	it('declares protocol 1.1 and treats every 0.x peer as a different major', () => {
 		expect(INSPECTOR_PROTOCOL_VERSION)
-			.toEqual({ major: 1, minor: 0 })
+			.toEqual({ major: 1, minor: 1 })
 		for (const minor of [0, 1, 2, 3, 4, 5]) {
 			expect(isCompatibleProtocolVersion({ major: 0, minor }))
 				.toBe(false)

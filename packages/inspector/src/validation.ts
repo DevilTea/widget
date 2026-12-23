@@ -224,6 +224,7 @@ export function isBlueprintCapabilities(value: unknown): value is InspectorBluep
 		&& typeof value.state === 'boolean'
 		&& typeof value.properties === 'boolean'
 		&& typeof value.methods === 'boolean'
+		&& (value.watchers === undefined || typeof value.watchers === 'boolean')
 		&& typeof value.events === 'boolean'
 }
 
@@ -285,6 +286,7 @@ export function isDiagnosticLocation(value: unknown): value is InspectorDiagnost
 			return isNodeId(value.nodeId) && typeof value.slot === 'string' && isNodeId(value.index)
 		case 'property':
 		case 'method':
+		case 'watcher':
 			return isNodeId(value.nodeId) && typeof value.name === 'string'
 		default:
 			return false
@@ -325,6 +327,13 @@ function isMethodMember(value: unknown): boolean {
 		&& Array.isArray(value.dependencies) && value.dependencies.every(isDependency)
 }
 
+function isWatcherMember(value: unknown): boolean {
+	return isRecord(value) && value.type === 'watcher' && typeof value.name === 'string'
+		&& typeof value.immediate === 'boolean'
+		&& Array.isArray(value.dependencies)
+		&& value.dependencies.every(dependency => isDependency(dependency) && typeof (dependency as { readonly triggers?: unknown }).triggers === 'boolean')
+}
+
 export function isBlueprintNode(value: unknown): value is InspectorBlueprintNode {
 	if (!isRecord(value) || !isNodeId(value.nodeId) || typeof value.resolved !== 'boolean'
 		|| !Array.isArray(value.sourceSlots) || !value.sourceSlots.every(isSlot)
@@ -339,6 +348,8 @@ export function isBlueprintNode(value: unknown): value is InspectorBlueprintNode
 		&& Array.isArray(value.state) && value.state.every(isStateMember)
 		&& Array.isArray(value.properties) && value.properties.every(isPropertyMember)
 		&& Array.isArray(value.methods) && value.methods.every(isMethodMember)
+		// Absent from a peer that speaks protocol 1.0.
+		&& (value.watchers === undefined || (Array.isArray(value.watchers) && value.watchers.every(isWatcherMember)))
 		&& Array.isArray(value.events) && value.events.every(isEventMember)
 }
 

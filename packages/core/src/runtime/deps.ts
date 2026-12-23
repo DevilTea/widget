@@ -20,8 +20,8 @@
  * state-get/property-get/method-invoke/state-set materialization table).
  */
 
-import type { DependencyConsumer, DependencyRefinement } from '../dep'
-import type { BlueprintDependencyReference, RuntimeMethodDependencyDiagnostic, RuntimePrimitiveDiagnosticLocation, RuntimePropertyDependencyDiagnostic, RuntimeWidgetDiagnostic } from '../diagnostic'
+import type { DependencyExecutor, DependencyRefinement } from '../dep'
+import type { BlueprintDependencyReference, RuntimeMethodDependencyDiagnostic, RuntimePrimitiveDiagnosticLocation, RuntimePropertyDependencyDiagnostic, RuntimeWatcherDependencyDiagnostic, RuntimeWidgetDiagnostic } from '../diagnostic'
 import type { ExecutionResult } from '../execution-result'
 import type { CompiledDependency, CompiledDependencyTree, CompiledWidgetNode } from '../internal/contract'
 import type { WidgetId, WidgetMemberKey } from '../types'
@@ -32,9 +32,10 @@ import type { EventPrimitive } from './event'
 import type { MethodPrimitive } from './method'
 import type { PropertyPrimitive } from './property'
 import type { StatePrimitive } from './state'
+import type { WatcherPrimitive } from './watchers'
 import { isCompiledDependency } from '../internal/contract'
 import { callbackScope } from './context'
-import { buildMethodDependencyDiagnostic, buildPropertyDependencyDiagnostic, deepFreezeDiagnostic, freezeDiagnosticSnapshot } from './diagnostics'
+import { buildMethodDependencyDiagnostic, buildPropertyDependencyDiagnostic, buildWatcherDependencyDiagnostic, deepFreezeDiagnostic, freezeDiagnosticSnapshot } from './diagnostics'
 import { assertSyncValue, throwClosedCallbackMember } from './sync'
 
 export interface PrimitiveRegistryEntry {
@@ -42,10 +43,14 @@ export interface PrimitiveRegistryEntry {
 	readonly properties: ReadonlyMap<WidgetMemberKey, PropertyPrimitive>
 	readonly methods: ReadonlyMap<WidgetMemberKey, MethodPrimitive>
 	readonly events: ReadonlyMap<WidgetMemberKey, EventPrimitive>
+	/** `null` for a widget without watchers. */
+	readonly watchers: ReadonlyMap<WidgetMemberKey, WatcherPrimitive> | null
 }
 
+type ConsumerDependencyDiagnostic = RuntimePropertyDependencyDiagnostic | RuntimeMethodDependencyDiagnostic | RuntimeWatcherDependencyDiagnostic
+
 export interface DepsMaterializeParams {
-	readonly consumer: DependencyConsumer
+	readonly consumer: DependencyExecutor
 	readonly ownerWidgetId: WidgetId
 	readonly ownerName: WidgetMemberKey
 	readonly registry: ReadonlyMap<number, PrimitiveRegistryEntry>
@@ -72,7 +77,7 @@ function consumerDependencyDiagnostic(
 	received: ReceivedBox | undefined,
 	related: RuntimePrimitiveDiagnosticLocation,
 	cause?: RuntimeWidgetDiagnostic,
-): RuntimePropertyDependencyDiagnostic | RuntimeMethodDependencyDiagnostic {
+): ConsumerDependencyDiagnostic {
 	const base = {
 		widgetId: params.ownerWidgetId,
 		name: params.ownerName,
@@ -82,12 +87,19 @@ function consumerDependencyDiagnostic(
 		related,
 		message,
 	}
-	return params.consumer === 'property' ? buildPropertyDependencyDiagnostic(base) : buildMethodDependencyDiagnostic(base)
+	switch (params.consumer) {
+		case 'property':
+			return buildPropertyDependencyDiagnostic(base)
+		case 'method':
+			return buildMethodDependencyDiagnostic(base)
+		case 'watcher':
+			return buildWatcherDependencyDiagnostic(base)
+	}
 }
 
 function reportDependencyDiagnostic(
 	params: DepsMaterializeParams,
-	diagnostic: RuntimePropertyDependencyDiagnostic | RuntimeMethodDependencyDiagnostic,
+	diagnostic: ConsumerDependencyDiagnostic,
 	dedupe: DedupeDescriptor,
 ): void {
 	// `assertCallableOpen` passed, so the owner is running and `sink` is its current invocation's.

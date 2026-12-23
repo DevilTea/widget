@@ -10,6 +10,7 @@
  */
 
 import type { DedupeDescriptor } from './collector'
+import type { WatcherScheduler } from './watchers'
 import { WidgetSystemRuntimeDisposedError } from '../diagnostic'
 import { invokeListenerIsolated } from './adapter'
 
@@ -28,18 +29,20 @@ export interface ActiveDiagnosticSink {
  * re-wrapping `deps` on every operation.
  */
 export interface CallbackOwner {
+	/** Which callback this is: a Property's `compute`, or the `execute` of a Method or a watcher. */
+	readonly kind: 'property' | 'method' | 'watcher'
 	/** The diagnostic sink of this owner's innermost running invocation; `null` while none runs. */
 	sink: ActiveDiagnosticSink | null
-	/** The widget a Method owner belongs to, or `null` (Property `compute`); only names the owner in an error. */
+	/** The widget a Method or watcher owner belongs to, or `null` (Property `compute`); only names the owner in an error. */
 	readonly widgetId: string | null
-	/** The Method a Method owner runs, or `null` (Property `compute`); only names the owner in an error. */
-	readonly method: string | null
-	/** The Events a Method owner declared in `emits` (the definition's own frozen list), or `undefined`. */
+	/** The name of the Method or watcher, or `null` (Property `compute`); only names the owner in an error. */
+	readonly name: string | null
+	/** The Events a Method or watcher owner declared in `emits` (the definition's own frozen list), or `undefined`. */
 	readonly emits: readonly string[] | undefined
 }
 
-export function createCallbackOwner(widgetId: string | null, method: string | null, emits?: readonly string[]): CallbackOwner {
-	return { sink: null, widgetId, method, emits }
+export function createCallbackOwner(kind: CallbackOwner['kind'], widgetId: string | null, name: string | null, emits?: readonly string[]): CallbackOwner {
+	return { kind, sink: null, widgetId, name, emits }
 }
 
 /**
@@ -101,6 +104,8 @@ export interface RuntimeContext {
 	isDisposed: () => boolean
 	assertActive: () => void
 	readonly emitNesting: EmitNesting
+	/** `null` for a Runtime without watchers, whose operations then pay one null check each. */
+	watchers: WatcherScheduler | null
 	/**
 	 * Registers an alien-signals disposal handle created for a Runtime-owned public subscription.
 	 * Returns an idempotent unsubscribe function safe to call before or after Runtime disposal.
@@ -135,6 +140,7 @@ export function createRuntimeContext(): RuntimeContext {
 		isDisposed: () => disposed,
 		assertActive,
 		emitNesting: { depth: 0, unwinding: null },
+		watchers: null,
 
 		registerSubscription(rawDispose) {
 			let unsubscribed = false

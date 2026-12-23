@@ -40,7 +40,7 @@ export declare const system: WidgetSystem<readonly [WidgetPlugin<'Tags', TagsInt
 const facts: RuntimeFacts = {
 	plugins: [{
 		type: 'Tags',
-		capabilities: { config: true, slots: false, state: true, properties: false, methods: false, events: false },
+		capabilities: { config: true, slots: false, state: true, properties: false, methods: false, watchers: false, events: false },
 		slots: null,
 		state: [{ name: 'legacy', authorWritable: false }],
 		properties: null,
@@ -56,6 +56,7 @@ const facts: RuntimeFacts = {
 			state: { legacy: { description: 'The old counter.' } },
 			properties: null,
 			methods: null,
+			watchers: null,
 			events: null,
 			reasons: null,
 			types: {},

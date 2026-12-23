@@ -18,6 +18,7 @@ interface WireInterfaces {
 	state: { count: number }
 	properties: { label: string, doubled: number }
 	methods: { bump: () => number, ping: () => void }
+	watchers: { sync: void }
 	events: { pinged: [] }
 }
 
@@ -50,6 +51,14 @@ const WirePlugin = createWidgetPlugin('WireFixture')
 			emits: ['pinged'],
 			execute: ({ emit }) => emit.pinged(),
 		}))
+	.watchers(watchers => watchers
+		.sync({
+			description: undocumented,
+			registerDeps: ({ dep }) => ({ doubled: dep.self.properties.get('doubled'), count: dep.self.state.get('count') }),
+			on: ({ deps }) => [deps.doubled],
+			immediate: true,
+			execute: () => {},
+		}))
 	.events({ pinged: undocumented })
 	.done()
 
@@ -63,6 +72,33 @@ const CyclePlugin = createWidgetPlugin('WireCycle')
 	.properties(properties => properties
 		.p1({ description: undocumented, registerDeps: ({ dep }) => ({ read: dep.self.properties.get('p2') }), compute: () => null })
 		.p2({ description: undocumented, registerDeps: ({ dep }) => ({ read: dep.self.properties.get('p1') }), compute: () => null }))
+	.done()
+
+interface ConflictInterfaces {
+	state: { source: number, target: number }
+	watchers: { first: void, second: void }
+}
+
+/** Two watchers write one State: the second is reported. */
+const ConflictPlugin = createWidgetPlugin('WireConflict')
+	.description(undocumented)
+	.interfaces<ConflictInterfaces>()
+	.state(state => state
+		.source({ description: undocumented, validate: (input): input is number => typeof input === 'number', default: () => 0 })
+		.target({ description: undocumented, validate: (input): input is number => typeof input === 'number', default: () => 0 }))
+	.watchers(watchers => watchers
+		.first({
+			description: undocumented,
+			registerDeps: ({ dep }) => ({ source: dep.self.state.get('source'), set: dep.self.state.set('target') }),
+			on: ({ deps }) => [deps.source],
+			execute: () => {},
+		})
+		.second({
+			description: undocumented,
+			registerDeps: ({ dep }) => ({ source: dep.self.state.get('source'), set: dep.self.state.set('target') }),
+			on: ({ deps }) => [deps.source],
+			execute: () => {},
+		}))
 	.done()
 
 const system = createWidgetSystem({ plugins: [WirePlugin, CyclePlugin] })
@@ -114,6 +150,7 @@ describe('wire projection builds every DTO field by field', () => {
 						state: taint(node.state),
 						properties: taint(node.properties),
 						methods: taint(node.methods),
+						watchers: taint(node.watchers),
 						events: taint(node.events),
 						sourceSlots: taint(node.sourceSlots),
 					}),
@@ -170,6 +207,85 @@ describe('wire projection builds every DTO field by field', () => {
 		}
 	})
 
+	it('carries the watchers of a node, with what triggers each', () => {
+		const node = projectBlueprintSnapshot('runtime-x', inspectBlueprint(createBlueprint()), {}).nodes[0]!
+		expect(node.capabilities?.watchers)
+			.toBe(true)
+		expect(node.watchers?.map(watcher => ({ ...watcher, dependencies: watcher.dependencies.map(dependency => [dependency.path, dependency.reference.operation.type, dependency.triggers]) })))
+			.toEqual([{
+				type: 'watcher',
+				name: 'sync',
+				immediate: true,
+				dependencies: [
+					[['doubled'], 'property-get', true],
+					[['count'], 'state-get', false],
+				],
+			}])
+	})
+
+	it('sends a peer of protocol 1.0 exactly the shapes of 1.0: no watchers, and no diagnostic of one', async () => {
+		const pair = createInProcessInspectorTransportPair()
+		const agent = createInspectorAgent({ runtime: createBlueprint()
+			.createRuntime(), transport: pair.agent, runtimeId: 'runtime-x' })
+		const answers: { readonly result: { readonly nodes: readonly Record<string, unknown>[] }, readonly protocol: unknown }[] = []
+		pair.client.subscribe(message => void answers.push(message as typeof answers[number]))
+		try {
+			for (const minor of [0, 1])
+				pair.client.send({ protocol: { major: 1, minor }, kind: 'request', requestId: `minor-${minor}`, method: 'blueprint.getSnapshot', params: { runtimeId: 'runtime-x' } })
+			const [old, current] = answers
+			expect(old!.protocol)
+				.toEqual({ major: 1, minor: 0 })
+			expect(JSON.stringify(old)).not.toContain('watcher')
+			expect(nodeKeys(old!.result.nodes[0]!.capabilities as Record<string, unknown>))
+				.toEqual(['config', 'events', 'methods', 'properties', 'slots', 'state'])
+			// Nothing else differs between the two answers.
+			const { watchers, capabilities, ...node } = current!.result.nodes[0]!
+			const { watchers: capability, ...otherCapabilities } = capabilities as Record<string, unknown>
+			expect(watchers)
+				.toHaveLength(1)
+			expect(capability)
+				.toBe(true)
+			expect({ ...node, capabilities: otherCapabilities })
+				.toEqual(old!.result.nodes[0])
+			// Both are answers the validator of this version accepts.
+			for (const answer of answers) {
+				expect(isBlueprintNode(answer.result.nodes[0]))
+					.toBe(true)
+			}
+		}
+		finally {
+			agent.dispose()
+		}
+
+		const conflicting = createWidgetSystem({ plugins: [ConflictPlugin] })
+			.createBlueprint({ id: 'w', type: 'WireConflict' })
+		const inspection = inspectBlueprint(conflicting)
+		expect(projectBlueprintSnapshot('runtime-x', inspection, {}, 1).nodes[0]!.diagnostics.map(diagnostic => [diagnostic.code, diagnostic.location]))
+			.toEqual([['watcher-write-conflict', { type: 'watcher', nodeId: 0, name: 'second' }]])
+		expect(projectBlueprintSnapshot('runtime-x', inspection, {}, 0).nodes[0]!.diagnostics)
+			.toEqual([])
+	})
+
+	it('rejects malformed watchers', () => {
+		const node = projectBlueprintSnapshot('runtime-x', inspectBlueprint(createBlueprint()), {}).nodes[0]!
+		const watcher = node.watchers![0]!
+		expect(isBlueprintNode({ ...node, watchers: [watcher] }))
+			.toBe(true)
+		for (const broken of [
+			{ ...watcher, immediate: 'yes' },
+			{ ...watcher, name: 1 },
+			{ ...watcher, type: 'method' },
+			{ ...watcher, dependencies: [{ ...watcher.dependencies[0], triggers: undefined }] },
+		]) {
+			expect(isBlueprintNode({ ...node, watchers: [broken] }))
+				.toBe(false)
+		}
+		expect(isBlueprintNode({ ...node, watchers: {} }))
+			.toBe(false)
+		expect(isBlueprintNode({ ...node, capabilities: { ...node.capabilities, watchers: 'yes' } }))
+			.toBe(false)
+	})
+
 	it('requires the member metadata that protocol 1.0 always carries', () => {
 		const node = projectBlueprintSnapshot('runtime-x', inspectBlueprint(createBlueprint()), {}).nodes[0]!
 		const without = (value: unknown, name: string): unknown => JSON.parse(JSON.stringify(value, (key, item: unknown) => key === name ? undefined : item))
@@ -192,16 +308,16 @@ describe('wire projection builds every DTO field by field', () => {
 			.toBe(false)
 	})
 
-	it('declares protocol 1.0 and reports it in the handshake', async () => {
+	it('declares protocol 1.1 and reports it in the handshake', async () => {
 		expect(INSPECTOR_PROTOCOL_VERSION)
-			.toEqual({ major: 1, minor: 0 })
+			.toEqual({ major: 1, minor: 1 })
 		const pair = createInProcessInspectorTransportPair()
 		const agent = createInspectorAgent({ runtime: createBlueprint()
 			.createRuntime(), transport: pair.agent })
 		const client = createInspectorClient(pair.client)
 		try {
 			expect((await client.handshake()).protocol)
-				.toEqual({ major: 1, minor: 0 })
+				.toEqual({ major: 1, minor: 1 })
 		}
 		finally {
 			client.dispose()

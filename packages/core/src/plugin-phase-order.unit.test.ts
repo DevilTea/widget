@@ -300,7 +300,7 @@ describe('builder phase-order markers (type-level)', () => {
 		expectTypeOf(plugin)
 			.toEqualTypeOf<WidgetPlugin<'structure-without-slots', StateOnlyInterfaces>>()
 		expect(plugin.capabilities)
-			.toEqual({ config: false, slots: false, state: true, properties: false, methods: false, events: false })
+			.toEqual({ config: false, slots: false, state: true, properties: false, methods: false, watchers: false, events: false })
 	})
 
 	it('takes only the slot definitions in `.slots()`; the plugin-level validator moved to `.structure()`', () => {
@@ -408,7 +408,7 @@ describe('builder phase-order markers (type-level)', () => {
 			.toEqualTypeOf<WidgetPlugin<'skipping', StateAndEventsInterfaces>>()
 
 		expect(full.capabilities)
-			.toEqual({ config: true, slots: true, state: true, properties: true, methods: true, events: true })
+			.toEqual({ config: true, slots: true, state: true, properties: true, methods: true, watchers: false, events: true })
 		expect(skipping.type)
 			.toBe('skipping')
 	})

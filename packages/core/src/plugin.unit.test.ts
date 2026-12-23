@@ -290,7 +290,7 @@ describe('declared member shapes are validated before done() returns', () => {
 			.methods((m: any) => m.run({ description: undocumented, validateArgs: fn, execute: fn, registerDeps: undefined }))
 			.done()
 		expect(plugin.capabilities)
-			.toEqual({ config: true, slots: true, state: true, properties: true, methods: true, events: false })
+			.toEqual({ config: true, slots: true, state: true, properties: true, methods: true, watchers: false, events: false })
 	})
 
 	it('rejects non-object config, slots and slot definitions', () => {

@@ -12,6 +12,7 @@ import type {
 	BlueprintDependencyTarget,
 	RuntimeMethodDependencyDiagnostic,
 	RuntimePropertyDependencyDiagnostic,
+	RuntimeWatcherDependencyDiagnostic,
 } from './diagnostic'
 import type { ExecutionResult } from './execution-result'
 import type {
@@ -136,9 +137,17 @@ export type RegisteredDeps
  */
 export type EmptyRegisteredDeps = Record<never, never>
 
-type DependencyDiagnosticOf<Consumer extends DependencyConsumer> = Consumer extends 'property'
+/**
+ * Who executes a dependency. A watcher declares its dependencies with the grammar of a Method
+ * ({@link DependencyConsumer}); only the location of the diagnostics it gets back differs.
+ */
+export type DependencyExecutor = DependencyConsumer | 'watcher'
+
+type DependencyDiagnosticOf<Consumer extends DependencyExecutor> = Consumer extends 'property'
 	? RuntimePropertyDependencyDiagnostic
-	: RuntimeMethodDependencyDiagnostic
+	: Consumer extends 'watcher'
+		? RuntimeWatcherDependencyDiagnostic
+		: RuntimeMethodDependencyDiagnostic
 
 /**
  * Runtime materialization of one branded dependency leaf.
@@ -146,7 +155,7 @@ type DependencyDiagnosticOf<Consumer extends DependencyConsumer> = Consumer exte
  * Reads/invocations are callables returning `ExecutionResult`; state setters are write callables
  * whose absent-target no-op still succeeds with the original candidate.
  */
-export type ToExecutedDep<Expression, Consumer extends DependencyConsumer> = Expression extends { readonly [depExpressionBrand]: infer Meta }
+export type ToExecutedDep<Expression, Consumer extends DependencyExecutor> = Expression extends { readonly [depExpressionBrand]: infer Meta }
 	? Meta extends { readonly kind: 'state-get', readonly value: infer Value, readonly optional: infer Optional extends boolean }
 		? () => ExecutionResult<MaybeOptional<Value, Optional>, DependencyDiagnosticOf<Consumer>>
 		: Meta extends { readonly kind: 'state-set', readonly input: infer Input, readonly optional: boolean }
@@ -164,13 +173,19 @@ export type ToExecutedDep<Expression, Consumer extends DependencyConsumer> = Exp
  * The branded leaf test happens before container recursion, exact object/array/tuple shape is
  * preserved, and the result is recursively readonly.
  */
-export type ToExecutedDeps<Deps, Consumer extends DependencyConsumer> = Deps extends AnyDepExpression
+export type ToExecutedDeps<Deps, Consumer extends DependencyExecutor> = Deps extends AnyDepExpression
 	? ToExecutedDep<Deps, Consumer>
 	: Deps extends readonly unknown[]
 		? { readonly [Key in keyof Deps]: ToExecutedDeps<Deps[Key], Consumer> }
 		: Deps extends object
 			? { readonly [Key in keyof Deps]: ToExecutedDeps<Deps[Key], Consumer> }
 			: never
+
+/** What a watcher's `on` may pick: a State or Property read, or a container of nothing else. */
+export type WatchableDeps
+	= | { readonly [depExpressionBrand]: { readonly kind: 'state-get' | 'property-get' } }
+		| { readonly [key: string]: WatchableDeps }
+		| readonly WatchableDeps[]
 
 // -------------------------------------------------------------------------------------------------
 // Fluent declaration grammar

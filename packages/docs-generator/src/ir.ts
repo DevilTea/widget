@@ -98,6 +98,12 @@ export interface MethodIr {
 	doc: Doc
 }
 
+/** A watcher has no type of its own: it takes no arguments, returns nothing and cannot be called. */
+export interface WatcherIr {
+	name: string
+	doc: Doc
+}
+
 export interface EventIr {
 	name: string
 	payload: { label: string | null, typeText: string, shape: Shape, doc: string }[]
@@ -139,7 +145,7 @@ export interface ConfigIr {
 }
 
 /** The capability names of `plugin.capabilities`. */
-export const CAPABILITIES = ['config', 'slots', 'state', 'properties', 'methods', 'events'] as const
+export const CAPABILITIES = ['config', 'slots', 'state', 'properties', 'methods', 'watchers', 'events'] as const
 
 export type Capability = typeof CAPABILITIES[number]
 
@@ -155,6 +161,7 @@ export interface PluginIr {
 	state: StateIr[]
 	properties: MemberIr[]
 	methods: MethodIr[]
+	watchers: WatcherIr[]
 	events: EventIr[]
 	/** `null` when the Interfaces declare no `reasons`. */
 	reasons: ReasonIr[] | null
@@ -215,6 +222,7 @@ export interface PluginDocsData {
 	state: Record<string, DocsNode> | null
 	properties: Record<string, DocsNode> | null
 	methods: Record<string, { description: string | null, params?: (DocsNode | null)[], returns?: DocsNode | null }> | null
+	watchers: Record<string, { description: string | null }> | null
 	events: Record<string, { description: string | null, payload?: (DocsNode | null)[] }> | null
 	reasons: Record<string, { description: string | null, details?: DocsNode | null }> | null
 	types: Record<string, DocsNode>

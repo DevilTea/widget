@@ -364,7 +364,7 @@ describe('the bin', () => {
 			expect(result.status)
 				.toBe(0)
 			expect(result.stdout)
-				.toMatch(/\n69\/69 descriptions documented; --check would report 0 error\(s\) and 0 warning\(s\)\.\n$/)
+				.toMatch(/\n70\/70 descriptions documented; --check would report 0 error\(s\) and 0 warning\(s\)\.\n$/)
 			const committed = join(packageRoot, 'examples/survey')
 			const manifest = JSON.parse(readFileSync(join(out, '.generated.json'), 'utf8')) as { files: string[] }
 			for (const path of [...manifest.files, '.generated.json']) {

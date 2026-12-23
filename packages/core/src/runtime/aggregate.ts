@@ -2,8 +2,8 @@
  * Runtime-owned aggregate Diagnostic query/subscription.
  *
  * Deterministic order: `CompiledBlueprint.semanticOrder`, then each widget's own aggregate (state members
- * -> property members -> method members, member `Map` insertion (declaration) order, each primitive's own
- * local diagnostic order). Reading either aggregate level never activates Property evaluation because it
+ * -> property members -> method members -> watchers, member `Map` insertion (declaration) order, each
+ * primitive's own local diagnostic order). Reading either aggregate level never activates Property evaluation because it
  * only ever reads diagnostic signals.
  *
  * `runtime.getDiagnostics()` is defined as each `RuntimeWidget.getDiagnostics()` in Blueprint semantic
@@ -52,6 +52,7 @@ export function buildWidgetDiagnosticSnapshot(entry: PrimitiveRegistryEntry): re
 		...Array.from(entry.state.values(), primitive => primitive.internal.getDiagnostics()),
 		...Array.from(entry.properties.values(), primitive => primitive.internal.getDiagnostics()),
 		...Array.from(entry.methods.values(), primitive => primitive.getDiagnostics()),
+		...(entry.watchers === null ? [] : Array.from(entry.watchers.values(), primitive => primitive.getDiagnostics())),
 	] as readonly (readonly RuntimeWidgetDiagnostic[])[]
 
 	const previous = widgetSnapshotCache.get(entry)
