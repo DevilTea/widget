@@ -1,6 +1,6 @@
 # AGENTS.md — @deviltea/widget-inspector
 
-The single published Inspector boundary for DevilTea Widget: the read-only, versioned Inspector protocol, client, DOM agent, transports, and inspect-anchor attribute contract. Decision of record: Discussion #12 C5 ("external Inspector consumer boundary", closes `DevilTea/widget#160` and `#161`). It replaced the former private `@deviltea/widget-devtools` (Phase A1 `DevilTea/widget#6`, Phase B transport/bootstrap `#8`).
+The single published Inspector boundary for DevilTea Widget: the read-only, versioned Inspector protocol, client, DOM agent, transports, and inspect-anchor attribute contract. The normative contract is the current state of the "Preview isolation and Inspector" topic of `DevilTea/widget` Discussion #12, stated in its opening comment (https://github.com/DevilTea/widget/discussions/12#discussioncomment-18399376). The boundary itself was decided in its reply "external Inspector consumer boundary (#160) and inspect-anchor contract (#161)" (https://github.com/DevilTea/widget/discussions/12#discussioncomment-18789484). It replaced the former private `@deviltea/widget-devtools` (Phase A1 `DevilTea/widget#6`, Phase B transport/bootstrap `#8`).
 
 Support statement: **0.x experimental, protocol-major guarantee only.**
 

@@ -6,11 +6,12 @@ A thin Vue 3 integration over `@deviltea/widget-core` Runtime semantics: a keyed
 builder (`createWidgetVueRenderer`), the recursive `WidgetRenderer` root component, and the
 widget-scoped `useWidget(Plugin)` bridge (lazy `Ref`/callable projections of state, properties,
 methods, diagnostics, events (`emit`), slots, and the resolved `config`, plus the unconditional `widgetId`/`widgetType` identity fields — see
-"Package boundaries" below), and the `@deviltea/widget-vue/testing` subpath (`createWidgetTestHost`). The normative semantic contract for this package lives in `DevilTea/deviltea-labs#13`
-("Widget Vue integration — Phase 3 decision log"); `DevilTea/deviltea-labs#10` remains the core semantic authority
-and this package never reimplements or reinterprets it. These bare `#N` numbers are historical
-`DevilTea/deviltea-labs` issue numbers (see `docs/migration/source-history.md`); current authority is
-`DevilTea/widget` Discussion #12 and current `DevilTea/widget` Issues/Discussions.
+"Package boundaries" below), and the `@deviltea/widget-vue/testing` subpath (`createWidgetTestHost`). The normative semantic contract for this package is the current state of the
+"Vue adapter and Widget Lab" topic of `DevilTea/widget` Discussion #12, stated in the topic's opening comment
+(https://github.com/DevilTea/widget/discussions/12#discussioncomment-18399322); its replies are the individual accepted
+decisions. Core semantics belong to the "Core composition architecture" topic, and this package never reimplements or
+reinterprets them. The log from before the repository split (`DevilTea/deviltea-labs` issue #13, cited as `diagnostic #13`
+in source comments) is history only; see `docs/migration/source-history.md`.
 
 - `src/index.ts` — public entry; only export the public contract surface.
 - `src/context.ts` — private Vue injection types/key linking the internal host tree to `useWidget()`. Never exported.
@@ -38,7 +39,7 @@ pnpm typecheck   # package + tests tsconfig + the vue-tsc template fixtures
 pnpm build       # tsdown (includes publint)
 ```
 
-## Package boundaries (`DevilTea/deviltea-labs#13` checkpoint A)
+## Package boundaries
 
 This package owns the renderer/lifecycle/reactivity adapter surface only. It must not own:
 
@@ -52,13 +53,13 @@ or to the widgets it hosts, never to this package.
 
 ## Implementation rules
 
-- Do not resolve implementation difficulty by silently reintroducing a design `DevilTea/deviltea-labs#13` marks
-  discarded/superseded; a genuine semantic change requires a new amendment on `DevilTea/deviltea-labs#13` first, and
-  must never contradict `DevilTea/deviltea-labs#10`'s core semantics.
+- Do not resolve implementation difficulty by silently reintroducing a design that the "Vue adapter and Widget Lab" topic
+  of Discussion #12 lists under "Decided against"; a genuine semantic change needs an accepted decision in that topic first, whose
+  current state is edited with it, and must never contradict the semantics of the "Core composition architecture" topic.
 - The Runtime is the sole source of truth. Every value bridge is a `customRef` (or equivalent) with
   no authoritative mirrored cache and no optimistic local writes; Runtime subscriptions only ever
   `trigger()` Vue invalidation, they never carry a value payload the adapter caches.
-- 0.3 typing rules (Discussion #12, "Interfaces are the single source of a plugin's shape and documentation (0.3.0)"). The Interfaces type, with its JSDoc, is the one place a plugin is documented, so the public surface types in `src/types.ts` must keep that JSDoc on hover: every keyed surface (State, Property, Method, Event, and the three member-diagnostics surfaces) is a homomorphic mapped type over `keyof` the Interfaces section (key remapping with `as` keeps the `WidgetMemberKey` filter and the documentation), never a mapping over a key union such as `WidgetStateKeyOf<Interfaces>`, and `emit` is `UseWidgetEventEmitter`, not Core's `WidgetEventEmitter`. `use-widget-jsdoc.unit.test.ts` reads the documentation through the TypeScript checker; `expectTypeOf` cannot see it. Slots are a record: `WidgetSlot`'s `name` is the record's keys and the scoped slot's `type` is `WidgetSlotChildTypeOf<Interfaces, Name>` (the plain union's members or a contract's `Types` from Core's `WidgetSlotPluginTypeOf`, resolved per slot name, `string` when it is `never`, i.e. for any widget). The expectation is type-level only; this package adds no run-time check and does not read it. Diagnostics surfaces are typed with `ReasonedDiagnostic<Diagnostic, Interfaces>`: by `Interfaces['reasons']` when declared (a union discriminated by `reason`, `details` the reason's payload), Core's own shape otherwise; diagnostics without a `reason` field (dependency diagnostics) are never rewritten. The run-time value is always Core's diagnostic object, untouched.
+- Typing rules from 0.3 (Discussion #12, "Interfaces are the single source of a plugin's shape and documentation (0.3.0)", as amended by "Descriptions live in the plugin builder; JSON Schema is inferred from the types (0.4.0)", https://github.com/DevilTea/widget/discussions/12#discussioncomment-19850339). The Interfaces type is the single source of a plugin's shape only. Its documentation is the prose written in the plugin builder and kept on `plugin.docs`, which this package neither reads nor projects. JSDoc on an Interfaces member is an ordinary comment that no tool reads, but editors show it, so the public surface types in `src/types.ts` keep it on hover as a convenience: every keyed surface (State, Property, Method, Event, and the three member-diagnostics surfaces) is a homomorphic mapped type over `keyof` the Interfaces section (key remapping with `as` keeps the `WidgetMemberKey` filter and the JSDoc), never a mapping over a key union such as `WidgetStateKeyOf<Interfaces>`, and `emit` is `UseWidgetEventEmitter`, not Core's `WidgetEventEmitter`. `use-widget-jsdoc.unit.test.ts` reads the JSDoc through the TypeScript checker; `expectTypeOf` cannot see it. Slots are a record: `WidgetSlot`'s `name` is the record's keys and the scoped slot's `type` is `WidgetSlotChildTypeOf<Interfaces, Name>` (the plain union's members or a contract's `Types` from Core's `WidgetSlotPluginTypeOf`, resolved per slot name, `string` when it is `never`, i.e. for any widget). The expectation is type-level only; this package adds no run-time check and does not read it. Diagnostics surfaces are typed with `ReasonedDiagnostic<Diagnostic, Interfaces>`: by `Interfaces['reasons']` when declared (a union discriminated by `reason`, `details` the reason's payload), Core's own shape otherwise; diagnostics without a `reason` field (dependency diagnostics) are never rewritten. The run-time value is always Core's diagnostic object, untouched.
 - Keyed surfaces (`createLazyKeyedSurface(members, materialize)`) reflect exactly the Runtime's declared members through `get`, `in`, `Object.keys` and spread; listing keys materializes nothing. A surface is an ordinary frozen null-prototype object with one lazy caching accessor per declared member, never a Proxy (Proxy invariants break `Object.freeze`/`preventExtensions`), and it is keyed by the Runtime's own member object. `toRefs()` is deliberately unsupported: members are already refs and destructuring the surface is the idiom.
 - Every `useXxx()` accessor and every member surface is lazy: obtaining a capability accessor must
   never read or subscribe the Runtime, and materializing a member wrapper must not either — only the
@@ -74,8 +75,7 @@ or to the widgets it hosts, never to this package.
 - Failure projects to `null` for Properties and Methods, so a member whose own type includes `null` cannot distinguish failure from a real `null` without its diagnostics ref. This is the designed projection; do not add a second channel for it.
 - `useWidget()` must run synchronously during `setup()`; with no injection context it throws `outside-widget-renderer` with a message saying so (typically an `async setup()` calling it after an `await`).
 - `useWidget(Plugin)` additionally returns flat, unconditional `widgetId: string` /
-  `widgetType: Plugin['type']` (`DevilTea/deviltea-labs#13` checkpoint amendment "`useWidget()` may expose readonly
-  local widget identity") — plain values projected once from the already-injected current
+  `widgetType: Plugin['type']` (Discussion #12, "Vue adapter and Widget Lab" topic) — plain values projected once from the already-injected current
   `RuntimeWidget`, never refs, never gated by `plugin.capabilities`. This is identity only: it must
   never grow into exposing the `RuntimeWidget` object, Blueprint node, parent/child traversal, or a
   member-lookup-by-name escape hatch. This package must not itself stamp any DOM attribute/directive
@@ -94,8 +94,8 @@ or to the widgets it hosts, never to this package.
 - Collision-safety matters the same way it does in `@deviltea/widget-core`: arbitrary plugin-type and
   member-key strings, including `__proto__` and `constructor`, must work through `Map`/Proxy/
   null-prototype storage, never plain-object bracket assignment.
-- Capability presence (`config`/`state`/`properties`/`methods`/`events`/`slots`) is read from `plugin.capabilities` (
-  `DevilTea/deviltea-labs#10` amendment "declaration-presence semantics and public `WidgetPlugin.capabilities`") — never
+- Capability presence (`config`/`state`/`properties`/`methods`/`events`/`slots`) is read from `plugin.capabilities` (Discussion #12,
+  Core composition architecture topic, "Plugins") — never
   inferred from Blueprint/Runtime object shape (member-key counts, semantic-slot-map key counts, or any
   `[Payload] extends [never]` heuristic). A capability can be explicitly-declared-empty (`slots: never`,
   `properties: Record<never, never>`, ...) and still present; shape-based heuristics cannot distinguish
@@ -126,7 +126,8 @@ or to the widgets it hosts, never to this package.
 
 ## Unit-test standard
 
-Follow the conformance matrix recorded in `DevilTea/deviltea-labs#13` checkpoint G: type-level conformance (registry
+Follow the conformance matrix in https://github.com/DevilTea/deviltea-labs/issues/13#issuecomment-5289138856
+(a historical checklist that Discussion #12 does not repeat; where it differs from the topic's current state, the current state wins): type-level conformance (registry
 typestate, arbitrary string keys, broadened-`string`-universe rejection, exact `useWidget(Plugin)`
 capability/member/slot inference, absent-vs-explicitly-empty), lazy bridge invariants (activation
 timing, subscription counts, identity stability), state/property/method/diagnostics conformance, and
@@ -135,8 +136,8 @@ renderer/topology + root lifecycle mounted tests. Use real `@deviltea/widget-cor
 discriminating assertions (exact values, ordering, activation counts, object identity where the
 contract promises it); coverage percentage alone is not evidence of correctness.
 
-Widget identity (`widgetId`/`widgetType`, `use-widget-identity.unit.test.ts`) pins the checkpoint
-amendment's four conformance points: value equals the current Runtime widget instance id/type;
+Widget identity (`widgetId`/`widgetType`, `use-widget-identity.unit.test.ts`) pins four
+conformance points: value equals the current Runtime widget instance id/type;
 `widgetType` retains the exact `Plugin['type']` TypeScript type (`expectTypeOf`), never a widened
 `string`; identity is available regardless of declared capabilities (a zero-capability `BarePlugin`
 fixture); the exact-plugin runtime assertion (`assertWidgetMatchesPlugin`) remains authoritative —
