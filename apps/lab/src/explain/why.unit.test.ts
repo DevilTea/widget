@@ -1,5 +1,6 @@
 import type { BlueprintInspection, InspectionNodeId } from '@deviltea/widget-core/inspection'
 import type { WhySentence } from './why'
+import { createWidgetPlugin, createWidgetSystem, undocumented } from '@deviltea/widget-core'
 import { inspectBlueprint } from '@deviltea/widget-core/inspection'
 import { describe, expect, it } from 'vitest'
 import { getShowcase } from '../showcases/registry'
@@ -37,7 +38,7 @@ function lines(sentences: readonly WhySentence[]): string[] {
 			.join(',')
 		const fields = sentence.fields.map(field => field.name)
 			.join(',')
-		return `${sentence.property} ${sentence.operation} #${sentence.target.widgetId} ${members} [${fields}]`
+		return `${sentence.owner} ${sentence.operation} #${sentence.target.widgetId} ${members} [${fields}]`
 	})
 }
 
@@ -55,7 +56,7 @@ describe('buildWhySentences — Interactive Survey (open day)', () => {
 				'errors reads #guests property:value [when]',
 			])
 		const options = survey.sentencesOf('sessions')
-			.find(sentence => sentence.property === 'options' && sentence.target.widgetId === 'mode')!
+			.find(sentence => sentence.owner === 'options' && sentence.target.widgetId === 'mode')!
 		expect(options.fields)
 			.toEqual([{
 				name: 'enabledWhen',
@@ -68,7 +69,8 @@ describe('buildWhySentences — Interactive Survey (open day)', () => {
 		const [, visible] = survey.sentencesOf('guests')
 		expect(visible)
 			.toMatchObject({
-				property: 'visible',
+				ownerKind: 'property',
+				owner: 'visible',
 				operation: 'reads',
 				target: { widgetId: 'mode', widgetType: 'SingleChoice', nodeId: survey.nodeIdOf('mode') },
 				members: [{ type: 'property', name: 'value' }],
@@ -100,7 +102,7 @@ describe('buildWhySentences — Interactive Survey (open day)', () => {
 			.toContain('"help": { "en": "mode", "zh-TW": "mode" }')
 		const decoy = compile('survey', source)
 		const required = decoy.sentencesOf('phone')
-			.find(sentence => sentence.property === 'required')!
+			.find(sentence => sentence.owner === 'required')!
 		expect(required.fields.map(field => field.name))
 			.toEqual(['required'])
 
@@ -108,7 +110,7 @@ describe('buildWhySentences — Interactive Survey (open day)', () => {
 		const phone = decoy.inspection.getNode(decoy.nodeIdOf('phone'))!
 		const unmarked = { type: 'object', properties: { required: { description: 'Whether an answer is required.' }, help: { description: 'Help.' } } }
 		expect(buildWhySentences(decoy.inspection, phone.nodeId, unmarked)
-			.find(sentence => sentence.property === 'required')!
+			.find(sentence => sentence.owner === 'required')!
 			.fields)
 			.toEqual([])
 	})
@@ -144,7 +146,7 @@ describe('buildWhySentences — Trip budget splitter', () => {
 
 	it('describes a `WidgetRef` field with its generated description', () => {
 		const roster = trip.sentencesOf('hotel')
-			.find(sentence => sentence.property === 'roster' && sentence.target.widgetId === 'ana')!
+			.find(sentence => sentence.owner === 'roster' && sentence.target.widgetId === 'ana')!
 		expect(roster.fields[0])
 			.toEqual({
 				name: 'paidBy',
@@ -183,5 +185,51 @@ describe('buildWhySentences — widgets with no dependencies', () => {
 			.map(sentence => sentence.fields))
 			// `counterId` does hold the id, but nothing says so: a dependency path that does not name it and no schema.
 			.toEqual([[]])
+	})
+})
+
+describe('buildWhySentences — watchers', () => {
+	it('tells what runs a watcher from what it only reads, and names what it writes', () => {
+		const source = createWidgetPlugin('Source')
+			.description(undocumented)
+			.interfaces<{ state: { value: number, scale: number } }>()
+			.state(state => state
+				.value({ description: undocumented, validate: (input): input is number => typeof input === 'number' })
+				.scale({ description: undocumented, validate: (input): input is number => typeof input === 'number' }))
+			.done()
+		const follower = createWidgetPlugin('Follower')
+			.description(undocumented)
+			.interfaces<{ watchers: { follow: void } }>()
+			.watchers(watchers => watchers.follow({
+				description: undocumented,
+				registerDeps: ({ dep }) => ({
+					value: dep.widget('from').state.get('value'),
+					scale: dep.widget('from').state.get('scale'),
+					write: dep.widget('to').state.set('value'),
+				}),
+				on: ({ deps }) => [deps.value],
+				execute: () => {},
+			}))
+			.done()
+		const root = createWidgetPlugin('Root')
+			.description(undocumented)
+			.interfaces<{ slots: { children: 'Source' | 'Follower' } }>()
+			.slots({ children: { description: undocumented } })
+			.done()
+		const blueprint = createWidgetSystem({ plugins: [source, follower, root] as const })
+			.createBlueprint({ id: 'root', type: 'Root', slots: { children: [{ id: 'from', type: 'Source' }, { id: 'to', type: 'Source' }, { id: 'follower', type: 'Follower' }] } })
+		expect(blueprint.diagnostics)
+			.toEqual([])
+		const inspection = inspectBlueprint(blueprint)
+		const node = inspection.nodes.find(candidate => candidate.node.id === 'follower')!
+		const sentences = buildWhySentences(inspection, node.nodeId, null)
+		expect(sentences.every(sentence => sentence.ownerKind === 'watcher'))
+			.toBe(true)
+		expect(lines(sentences))
+			.toEqual([
+				'follow watches #from state:value []',
+				'follow reads #from state:scale []',
+				'follow writes #to state:value []',
+			])
 	})
 })

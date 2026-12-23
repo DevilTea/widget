@@ -6,12 +6,12 @@
  * message are Core's, verbatim (never translated or parsed); only the surrounding chrome is i18n'd. It owns
  * no Document state: `AuthorJsonView.vue` hands it the rows and performs the jump.
  *
- * Audit U16: Core reports an evaluation cycle once per Property in it, each time with the same member list. Those
+ * Audit U16: Core reports an evaluation cycle once per Property in it (and a cycle of watchers once per watcher), each time with the same list. Those
  * diagnostics are shown as one collapsed entry that names the members; expanding it lists Core's own diagnostics,
  * one row each, unchanged. The summary still counts diagnostics, so it agrees with the header chip and the
  * Blueprint panel's "All diagnostics" view.
  */
-import type { LabProblem } from '../../lab/problems'
+import type { LabProblem, LabProblemCycle } from '../../lab/problems'
 import UIcon from '@nuxt/ui/components/Icon.vue'
 import { computed, reactive, useTemplateRef, watch } from 'vue'
 import { useLabI18n } from '../../composables/use-lab-i18n'
@@ -40,6 +40,13 @@ watch(() => props.problems, () => {
 const summary = computed(() => props.problems.length === 0
 	? i18n.t('No problems')
 	: i18n.t(props.problems.length === 1 ? '{count} problem' : '{count} problems', { count: props.problems.length }))
+
+/** A watcher in two loops is reported in the first only, so a loop of watchers can have fewer diagnostics than members. */
+function loopNote(code: LabProblemCycle['code'], isOpen: boolean, count: number): string {
+	return code === 'watcher-cycle'
+		? i18n.t(isOpen ? 'Core reports this loop at its watchers; hide those {count} diagnostics' : 'Core reports this loop at its watchers; show those {count} diagnostics', { count })
+		: i18n.t(isOpen ? 'Core reports this loop once per Property; hide those {count} diagnostics' : 'Core reports this loop once per Property; show those {count} diagnostics', { count })
+}
 
 /** Moves keyboard focus to the first row (or the region itself when the list is empty). */
 function focusList(): void {
@@ -98,7 +105,7 @@ defineExpose({ focusList })
 							class="mt-0.5 shrink-0 rounded-full bg-elevated px-1.5 font-mono text-[11px] text-muted"
 						>{{ entry.problem.code ?? i18n.t('JSON syntax') }}</span>
 						<span class="min-w-0 flex-1">
-							<span class="block wrap-anywhere">{{ entry.problem.kind === 'syntax' ? `SyntaxError: ${entry.problem.message}` : entry.problem.message }}</span>
+							<span class="block wrap-anywhere whitespace-pre-line">{{ entry.problem.kind === 'syntax' ? `SyntaxError: ${entry.problem.message}` : entry.problem.message }}</span>
 							<span
 								v-if="entry.problem.locationLabel !== null"
 								class="block wrap-anywhere font-mono text-[11px] text-muted"
@@ -132,14 +139,14 @@ defineExpose({ focusList })
 						/>
 						<span
 							class="mt-0.5 shrink-0 rounded-full bg-elevated px-1.5 font-mono text-[11px] text-muted"
-						>property-evaluation-cycle</span>
+						>{{ entry.code }}</span>
 						<span class="min-w-0 flex-1">
 							<span class="block wrap-anywhere">{{ i18n.t('{count} members depend on each other in a loop', { count: entry.members.length }) }}</span>
 							<span
 								data-testid="problem-cycle-members"
 								class="block wrap-anywhere font-mono text-[11px] text-muted"
 							>{{ entry.members.join(', ') }}</span>
-							<span class="block text-[11px] text-muted">{{ i18n.t(open[entry.key] === true ? 'Core reports this loop once per Property; hide those {count} diagnostics' : 'Core reports this loop once per Property; show those {count} diagnostics', { count: entry.problems.length }) }}</span>
+							<span class="block text-[11px] text-muted">{{ loopNote(entry.code, open[entry.key] === true, entry.problems.length) }}</span>
 						</span>
 					</button>
 					<ul
@@ -161,7 +168,7 @@ defineExpose({ focusList })
 							>
 								<span class="mt-0.5 shrink-0 rounded-full bg-elevated px-1.5 font-mono text-[11px] text-muted">{{ problem.code }}</span>
 								<span class="min-w-0 flex-1">
-									<span class="block wrap-anywhere">{{ problem.message }}</span>
+									<span class="block wrap-anywhere whitespace-pre-line">{{ problem.message }}</span>
 									<span
 										v-if="problem.locationLabel !== null"
 										class="block wrap-anywhere font-mono text-[11px] text-muted"

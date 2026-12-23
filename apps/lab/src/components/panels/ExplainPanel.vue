@@ -175,7 +175,7 @@ function select(nodeId: InspectionNodeId): void {
 					data-testid="explain-why-none"
 					class="m-0 text-xs text-muted"
 				>
-					{{ i18n.t('None of this widget\'s Properties read another widget: what it shows depends only on its own config and State.') }}
+					{{ i18n.t('None of this widget\'s Properties or watchers depend on another widget: what it shows depends only on its own config and State.') }}
 				</p>
 			</section>
 

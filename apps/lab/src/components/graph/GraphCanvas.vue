@@ -25,6 +25,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } fro
 import { useGraphTags } from '../../composables/use-graph-tags'
 import { useLabI18n } from '../../composables/use-lab-i18n'
 import { edgeKeyboardOrder, edgeName, edgeTabStop, isEdgeNavigationKey, nextEdgeId } from '../../graph/edge-a11y'
+import { memberKindShort } from '../../graph/member-kind'
 import { tagSize } from '../../graph/tag-placement'
 import { bottomRightRect, EXPANDED_HEADER_PX, isMinimapCovering, isMinimapUseful, manualMinZoom, MEMBER_FONT_PX, minimapSize, planExpandViewport, toScreenRect } from '../../graph/viewport-plan'
 import { GRAPH_EDGE_TYPE } from '../../graph/vue-flow'
@@ -488,16 +489,6 @@ function onCanvasFocusin(event: FocusEvent): void {
 function onCanvasFocusout(): void {
 	focusedEdgeId.value = null
 }
-
-function memberKindShort(kind: string): string {
-	if (kind === 'state')
-		return 'S'
-	if (kind === 'property')
-		return 'P'
-	if (kind === 'method')
-		return 'M'
-	return '?'
-}
 </script>
 
 <template>
@@ -745,6 +736,11 @@ function memberKindShort(kind: string): string {
 							class="graph-kind-count graph-kind-count--method"
 							:title="i18n.t('Method members')"
 						>M {{ data.memberCounts.method }}</span>
+						<span
+							v-if="data.memberCounts?.watcher"
+							class="graph-kind-count graph-kind-count--watcher"
+							:title="i18n.t('Watcher members')"
+						>R {{ data.memberCounts.watcher }}</span>
 						<span
 							v-if="data.hasInvalidCycle"
 							class="graph-cluster-alert"
@@ -1002,6 +998,11 @@ function memberKindShort(kind: string): string {
 .graph-kind-count--method,
 .graph-member-card--method {
 	--graph-kind-color: var(--lab-color-accent);
+}
+
+.graph-kind-count--watcher,
+.graph-member-card--watcher {
+	--graph-kind-color: var(--lab-color-watcher);
 }
 
 .graph-cluster-toggle {

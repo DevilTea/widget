@@ -47,7 +47,6 @@ describe('quoteRulesTourScript shape', () => {
 			.toEqual([
 				{ widgetId: 'flyers', member: { type: 'state', key: 'quantity' } },
 				{ widgetId: 'rush', member: { type: 'state', key: 'enabled' } },
-				{ widgetId: 'delivery', member: { type: 'state', key: 'method' } },
 				{ widgetId: 'quote', member: { type: 'property', key: 'totalQuantity' } },
 			])
 	})
@@ -120,17 +119,16 @@ describe('step "same-rules"', () => {
 })
 
 describe('step "rules"', () => {
-	it('needs both rush switched on and courier chosen', () => {
+	it('needs rush switched on, which chooses the courier', () => {
 		const { runtime, reader } = setup()
 		const complete = stage('rules')
 		expect(complete(reader))
 			.toBe(false)
 		widgetOfType(runtime, 'rush', 'RushSurcharge').state.enabled.set(true)
 		expect(complete(reader))
-			.toBe(false)
-		widgetOfType(runtime, 'delivery', 'Delivery').state.method.set('courier')
-		expect(complete(reader))
 			.toBe(true)
+		expect(widgetOfType(runtime, 'delivery', 'Delivery').state.method.get())
+			.toBe('courier')
 	})
 })
 
@@ -206,7 +204,6 @@ describe('the whole script on a real Runtime', () => {
 		settle()
 		expectStep('rules', false)
 		widgetOfType(runtime, 'rush', 'RushSurcharge').state.enabled.set(true)
-		widgetOfType(runtime, 'delivery', 'Delivery').state.method.set('courier')
 		settle()
 		expectStep('rules', true)
 		engine.next(actions)

@@ -3,6 +3,7 @@ import type { InspectionNodeId } from '@deviltea/widget-core/inspection'
 import type { RelationsWidgetGroup } from '../../../graph/relations'
 import type { GraphVertexKind } from '../../../graph/types'
 import { useLabI18n } from '../../../composables/use-lab-i18n'
+import { memberKindShort } from '../../../graph/member-kind'
 import { formatDiagnosticPath } from '../../../lib/diagnostic-format'
 
 defineProps<{
@@ -17,17 +18,6 @@ const emit = defineEmits<{
 }>()
 
 const i18n = useLabI18n()
-
-function memberKindShort(kind: GraphVertexKind): string {
-	switch (kind) {
-		case 'state':
-			return 'S'
-		case 'property':
-			return 'P'
-		case 'method':
-			return 'M'
-	}
-}
 </script>
 
 <template>
@@ -167,6 +157,15 @@ function memberKindShort(kind: GraphVertexKind): string {
 						</span>
 					</span>
 
+					<span
+						v-if="row.triggers"
+						data-testid="relations-trigger"
+						class="text-lab-watcher text-[11px]"
+						:title="i18n.t('A change of this value runs the watcher')"
+					>
+						{{ i18n.t('trigger') }}
+					</span>
+
 					<!-- Invalid cycle flag -->
 					<span
 						v-if="row.invalidCycle"
@@ -219,6 +218,11 @@ function memberKindShort(kind: GraphVertexKind): string {
 .relations-kind-badge--method {
 	border: 1.5px solid var(--lab-color-accent);
 	color: var(--lab-color-accent);
+}
+
+.relations-kind-badge--watcher {
+	border: 1.5px solid var(--lab-color-watcher);
+	color: var(--lab-color-watcher);
 }
 
 .relations-operation-pill--reads {

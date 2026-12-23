@@ -55,6 +55,8 @@ test.describe('Graph readability (U11)', () => {
 		await expect(key)
 			.toContainText('A → B: A depends on B')
 		await expect(key)
+			.toContainText('RWatcher')
+		await expect(key)
 			.toContainText('Wwrites State')
 		await expect(key)
 			.toContainText('Eemits an Event')

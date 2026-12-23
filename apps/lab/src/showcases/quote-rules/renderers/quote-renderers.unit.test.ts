@@ -61,7 +61,7 @@ describe('the page', () => {
 		wrapper.unmount()
 	})
 
-	it('writes State from the controls: a quantity, a paper, rush and courier delivery, and the total follows', async () => {
+	it('writes State from the controls: a quantity, a paper, rush (which chooses the courier) and pick-up again, and the total follows', async () => {
 		const { runtime } = createQuoteRuntime()
 		const wrapper = await mountQuote(runtime)
 
@@ -81,8 +81,6 @@ describe('the page', () => {
 
 		await wrapper.find('[data-testid="quote-rush"]')
 			.setValue(true)
-		await wrapper.find('[data-testid="quote-delivery"]')
-			.setValue('courier')
 		await flushPromises()
 		expect(widgetOfType(runtime, 'rush', 'RushSurcharge').state.enabled.get())
 			.toBe(true)
@@ -91,6 +89,14 @@ describe('the page', () => {
 		// rush 25% of 13600 = 3400; courier 900 (subtotal below 200.00); taxable 13600 - 680 + 3400 + 900 = 17220; tax 3616.2 -> 3616; total 20836
 		expect(text(wrapper, '[data-testid="quote-total"]'))
 			.toBe('€208.36')
+		// Back from what rush chose: without the 900, taxable 16320; tax 3427.2 -> 3427; total 19747
+		await wrapper.find('[data-testid="quote-delivery"]')
+			.setValue('pickup')
+		await flushPromises()
+		expect(widgetOfType(runtime, 'delivery', 'Delivery').state.method.get())
+			.toBe('pickup')
+		expect(text(wrapper, '[data-testid="quote-total"]'))
+			.toBe('€197.47')
 		wrapper.unmount()
 	})
 

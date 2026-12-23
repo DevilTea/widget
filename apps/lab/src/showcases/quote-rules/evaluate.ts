@@ -21,7 +21,7 @@
  *
  * This module compiles the document and creates a Runtime on every call, which keeps it stateless. A real backend
  * should cache the Blueprint per document revision and reuse one Runtime with `resetState()` between requests. It
- * sets no isolated-error handler: nothing here subscribes, so Core has nothing to isolate, and installing a
+ * sets no isolated-error handler: nothing here subscribes and the watcher only reads a switch, so Core has nothing to isolate, and installing a
  * handler belongs to the host bundle (guide, "Host requirements"), not to a plugin library.
  */
 
@@ -239,6 +239,9 @@ export function evaluateQuote(request: unknown): QuoteEvaluation {
 	}
 	const runtime = blueprint.createRuntime()
 	try {
+		// Twice, because a watcher may answer the first pass by writing a State the request also carries (`Delivery` sets
+		// `method` when rush is switched on). The second pass changes no watched value, so the request's answer stays.
+		applyAnswers(runtime, request.answers as QuoteAnswers)
 		const rejected = applyAnswers(runtime, request.answers as QuoteAnswers)
 		return { outcome: readQuoteOutcome(runtime), rejected, environment }
 	}

@@ -212,12 +212,13 @@ const zhTWPresentationMessages: Readonly<Record<string, string>> = {
 	'Widgets and members': 'Widgets 與 members',
 	'Widget cluster — labeled': 'Widget cluster——標示為',
 	'Method — a "W" badge means it transitively writes State': 'Method——「W」標記表示它會 transitively 寫入 State',
+	'Watcher (R) — runs by itself when what it watches changes; select an edge to see whether it triggers it': 'Watcher（R）——監看的內容改變時會自行執行；選取連線可以看出它是否會觸發 watcher',
 	'Method — an "E" badge means it transitively emits an Event': 'Method——「E」標記表示它會 transitively 發出 Event',
 	'Emits an Event directly or through the Methods it invokes': '直接或透過它所呼叫的 Methods 發出 Event',
 	'Any member in an invalid evaluation cycle (overrides its own kind color)': '任何位於無效 evaluation cycle 的 member（會覆蓋自身 kind 顏色）',
 	'Edges (owner → what it depends on)': 'Edges（owner → 它所依賴的項目）',
 	'a State or Property read': '一次 State 或 Property 讀取',
-	'a State write (Method-only)': '一次 State 寫入（僅 Method）',
+	'a State write (Methods and watchers only)': '一次 State 寫入（僅 Method 與 watcher）',
 	'a Method invocation': '一次 Method 呼叫',
 	'The label is the only thing distinguishing edge kinds today — edge color is not yet meaningful.': '目前只有 label 用來區分 edge kinds——edge color 尚未具有語意。',
 	'Line style distinguishes edge kinds; aggregate labels show dependency counts, while details preserve exact operations.': '線條樣式用來區分 edge kind；彙總 edge label 只顯示依賴數量，精確 operation 則保留在詳細資訊中。',
@@ -352,6 +353,12 @@ const zhTWPresentationMessages: Readonly<Record<string, string>> = {
 	'State members': 'State 成員',
 	'Property members': 'Property 成員',
 	'Method members': 'Method 成員',
+	'Watcher members': 'Watcher 成員',
+	'A watcher runs by itself when what it watches changes': 'Watcher 會在監看的內容改變時自行執行',
+	'triggers the watcher': '會觸發 watcher',
+	'trigger': '觸發來源',
+	'A change of this value runs the watcher': '這個值改變時會執行 watcher',
+	'Also runs once when a Runtime is created': '建立 Runtime 時也會執行一次',
 	'Writes State directly or through the Methods it invokes': '直接或透過它所呼叫的 Methods 寫入 State',
 
 	'That field already exists.': '這個欄位已經存在。',
@@ -360,7 +367,9 @@ const zhTWPresentationMessages: Readonly<Record<string, string>> = {
 	'Enter a number, such as 12 or 2.5.': '請輸入數字，例如 12 或 2.5。',
 	'This value has other forms; the JSON view edits those.': '這個值還有其他形式；請到 JSON 檢視編輯。',
 
-	// Grouped evaluation-cycle problems (issue #230 PR 3c, audit U16).
+	// Grouped cycle problems (issue #230 PR 3c, audit U16).
+	'Core reports this loop at its watchers; show those {count} diagnostics': 'Core 在循環中的 watchers 上回報；展開這 {count} 則 diagnostics',
+	'Core reports this loop at its watchers; hide those {count} diagnostics': 'Core 在循環中的 watchers 上回報；收合這 {count} 則 diagnostics',
 	'{count} members depend on each other in a loop': '{count} 個 members 彼此循環依賴',
 	'Core reports this loop once per Property; show those {count} diagnostics': 'Core 對循環中的每個 Property 各回報一次；展開這 {count} 則 diagnostics',
 	'Core reports this loop once per Property; hide those {count} diagnostics': 'Core 對循環中的每個 Property 各回報一次；收合這 {count} 則 diagnostics',

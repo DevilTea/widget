@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
- * "Why it behaves this way": the Explain tab's dependency sentences (`explain/why.ts`) as a list, one item per Property of
- * the selected widget and other widget it reads or calls. With `live` set, every State or Property read shows its current
+ * "Why it behaves this way": the Explain tab's dependency sentences (`explain/why.ts`) as a list, one item per Property or
+ * watcher of the selected widget and other widget it reads, calls, watches or writes. With `live` set, every State or Property read shows its current
  * Preview value; without it (no valid Preview, or one that shows another revision) the sentences show none, so the values
  * never come from another version of the document. A config field that names the other widget follows with its generated
  * description. The other widget is a button that selects it.
@@ -33,9 +33,12 @@ const emit = defineEmits<{ select: [nodeId: InspectionNodeId] }>()
 const i18n = useLabI18n()
 
 function sentenceTemplate(sentence: WhySentence): string {
-	return sentence.operation === 'reads'
-		? i18n.t('{property} reads {widget}\'s {members}')
-		: i18n.t('{property} calls {widget}\'s {members}')
+	switch (sentence.operation) {
+		case 'reads': return i18n.t('{property} reads {widget}\'s {members}')
+		case 'invokes': return i18n.t('{property} calls {widget}\'s {members}')
+		case 'watches': return i18n.t('{property} runs when {widget}\'s {members} changes')
+		case 'writes': return i18n.t('{property} writes {widget}\'s {members}')
+	}
 }
 
 function separator(): string {
@@ -64,7 +67,8 @@ function valueMember(member: WhyMember): { type: 'state' | 'property', name: str
 			v-for="sentence in sentences"
 			:key="sentence.key"
 			data-testid="explain-why"
-			:data-property="sentence.property"
+			:data-property="sentence.owner"
+			:data-owner-kind="sentence.ownerKind"
 			:data-target="sentence.target.widgetId"
 			class="rounded-(--lab-radius) border border-default px-2 py-1.5"
 		>
@@ -80,7 +84,7 @@ function valueMember(member: WhyMember): { type: 'state' | 'property', name: str
 					<code
 						v-else-if="part.param === 'property'"
 						class="font-lab-mono font-semibold"
-						v-text="sentence.property"
+						v-text="sentence.owner"
 					/>
 					<button
 						v-else-if="part.param === 'widget'"

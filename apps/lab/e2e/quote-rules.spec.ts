@@ -154,12 +154,12 @@ test.describe('the same rules in the page and in a Web Worker', () => {
 
 		await quantity(page, 'flyers')
 			.fill('600')
-		await widget(page, 'rush')
-			.getByTestId('quote-rush')
-			.check()
 		await widget(page, 'delivery')
 			.getByTestId('quote-delivery')
 			.selectOption('courier')
+		await widget(page, 'rush')
+			.getByTestId('quote-rush')
+			.check()
 
 		// 600 x 9 + 3500 + 2900 = 11800; 5% off 590; rush 25% 2950; courier 900; taxable 15060; tax 21% 3163; total 18223
 		await expect(preview.getByTestId('quote-total'))
@@ -170,6 +170,42 @@ test.describe('the same rules in the page and in a Web Worker', () => {
 			.toHaveText('€182.23')
 		await expect(preview.getByTestId('quote-comparison'))
 			.toHaveAttribute('data-state', 'match')
+	})
+
+	test('chooses the courier when rush is switched on, and Relations shows the watcher that does it', async ({ page }) => {
+		await openQuote(page)
+		const preview = previewFrame(page)
+		const method = widget(page, 'delivery')
+			.getByTestId('quote-delivery')
+		await expect(method)
+			.toHaveValue('pickup')
+		await widget(page, 'rush')
+			.getByTestId('quote-rush')
+			.check()
+		await expect(method)
+			.toHaveValue('courier')
+		// The answer a customer gives afterwards stays, and the worker prices the same answer.
+		await method.selectOption('pickup')
+		await expect(preview.getByTestId('quote-comparison'))
+			.toHaveAttribute('data-state', 'match')
+		await expect(method)
+			.toHaveValue('pickup')
+
+		await selectWidget(page, /delivery/)
+		await openTool(page, 'dependencies')
+		const center = page.locator('.dependencies-relations-view .relations-column--center')
+		await expect(center)
+			.toContainText('R 1')
+		await expect(center.getByTestId('relations-trigger'))
+			.toHaveCount(1)
+		await center.getByRole('button', { name: /rushByCourier/ })
+			.first()
+			.click()
+		const outgoing = page.locator('.dependencies-relations-view .relations-column--outgoing')
+		await expect(outgoing)
+			.toContainText('rush')
+		await expect(outgoing.getByTestId('relations-trigger'))
+			.toHaveCount(1)
 	})
 
 	test('"Start over" puts every answer back, in the page and in the worker column', async ({ page }) => {
@@ -575,7 +611,7 @@ test.describe('tutorial', () => {
 			.toHaveAttribute('aria-selected', 'true')
 		await next.click()
 
-		// 3 rules are widgets: both answers are needed.
+		// 3 rules are widgets: switching rush on also chooses the courier.
 		const rulesObservation = rail.getByText('Each rule is its own plugin with its own State', { exact: false })
 		await expect(rulesObservation)
 			.toHaveCount(0)
@@ -584,11 +620,9 @@ test.describe('tutorial', () => {
 		await widget(page, 'rush')
 			.getByTestId('quote-rush')
 			.check()
-		await expect(rulesObservation)
-			.toHaveCount(0)
-		await widget(page, 'delivery')
-			.getByTestId('quote-delivery')
-			.selectOption('courier')
+		await expect(widget(page, 'delivery')
+			.getByTestId('quote-delivery'))
+			.toHaveValue('courier')
 		await expect(rulesObservation)
 			.toBeVisible()
 		await rail.getByRole('button', { name: 'Follow the chain in Relations' })

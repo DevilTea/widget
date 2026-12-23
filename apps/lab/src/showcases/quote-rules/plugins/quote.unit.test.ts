@@ -81,9 +81,11 @@ describe('the default quote', () => {
 
 describe('the rules', () => {
 	it('adds the rush surcharge on the subtotal, before the tax: 25% of 10900 = 2725', () => {
-		const { quote, rush } = setup()
+		const { quote, rush, delivery } = setup()
 		expect(rush.state.enabled.set(true).ok)
 			.toBe(true)
+		// Without the courier that a rush order chooses.
+		delivery.state.method.set('pickup')
 		const result = valueOr(quote)
 		expect(adjustmentOf(result, 'rush'))
 			.toBe(2725)
@@ -108,6 +110,44 @@ describe('the rules', () => {
 			.toBe(11255)
 		expect(result.totalCents)
 			.toBe(13619)
+	})
+
+	it('chooses the courier when rush is switched on, and leaves every other moment to the customer', () => {
+		const { flyers, rush, delivery } = setup()
+		expect(delivery.state.method.get())
+			.toBe('pickup')
+		rush.state.enabled.set(true)
+		expect(delivery.state.method.get())
+			.toBe('courier')
+		// The customer's choice stands through other answers, an unlisted paper and switching rush off included.
+		delivery.state.method.set('pickup')
+		flyers.state.quantity.set(5000)
+		flyers.state.paper.set('nope')
+		flyers.state.paper.set('standard')
+		flyers.state.quantity.set(500)
+		rush.state.enabled.set(false)
+		expect(delivery.state.method.get())
+			.toBe('pickup')
+		delivery.state.method.set('courier')
+		rush.state.enabled.set(true)
+		rush.state.enabled.set(false)
+		expect(delivery.state.method.get())
+			.toBe('courier')
+	})
+
+	it('takes a quote without a rush widget, and one that starts as a rush order, as the document has them', () => {
+		const without = parsedPreset()
+		without.slots.rules = without.slots.rules.filter((rule: { type: string }) => rule.type !== 'RushSurcharge')
+		const plain = widgetOfType(createRuntimeFor(without).runtime, 'delivery', 'Delivery')
+		expect(valueOf(plain.properties.rush.get()))
+			.toBe(false)
+		const starting = parsedPreset()
+		widgetOf(starting, 'rush').config.enabled = true
+		const rushed = setup(starting).delivery
+		expect(valueOf(rushed.properties.rush.get()))
+			.toBe(true)
+		expect(rushed.state.method.get())
+			.toBe('pickup')
 	})
 
 	it('waives the courier fee from a subtotal of 200.00 on and says why', () => {

@@ -235,6 +235,10 @@ The app deploys to GitHub Pages together with `docs/site` (see "Deployment" belo
       `new URL('<literal>', import.meta.url)` as a reference that must stay inside the showcase directory (a case for a Worker
       URL was added to `showcase-isolation.unit.test.ts`), and Vite bundles the worker as its own chunk (`worker.format: 'es'` is
       already set for the ELK worker). A frame that cannot start a Worker shows "The worker is not available" and keeps working.
+    - **A watcher.** `Delivery`'s `rushByCourier` watches its own Property `rush` (read from the `RushSurcharge`) and sets State `method` to
+      `courier` when rush is switched on; the customer can change it back. Its trigger is a switch on purpose: the quantity fields write at
+      every keystroke, so a watcher on the subtotal would run at the values in between and replace the customer's choice.
+      `evaluateQuote()` writes the answers twice: the first pass may run the watcher, the second puts the request's `method` back.
     - **A schema library through Standard Schema.** Every plugin's `config.validate` and every State `validate` is a Valibot schema
       (`schemas.ts`, the only file that imports it) turned into a Core predicate by `guard()` (`standard-schema.ts`, the pattern of the
       Core guide: one diagnostic per issue with the library's own message and path, `reason: 'standard-schema'`; a Promise throws; a
@@ -972,11 +976,11 @@ BlueprintInspection -> projectSemanticGraph() -> toElkGraph() -> ELK layout -> t
 
 - `viewport-plan.ts` — pure viewport geometry for the Graph canvas: the readable zoom on expand, framing the expanded widget, Fit's zoom and margin, the manual zoom floor, which layout generation frames (`clusterToFrame()`), and when the minimap is shown. See "Readable zoom on expand" and "Minimap" below.
 - `relations.ts` — pure `projectRelations()`: `SemanticGraph + InspectorFocus + rootNodeId` -> a framework-agnostic Relations view model. It imports neither Vue Flow nor ELK. Root/no usable focus yields an explicit empty state; member focus exposes exact incoming **Used by** and outgoing **Depends on** facts grouped by remote widget; widget focus treats all members as the selected set, keeps cross-widget incoming/outgoing separate, and lists same-widget dependencies in an internal section. Every row retains the original semantic edge/reference/path/operation; unresolved stubs remain unresolved and non-focusable. Relations shares `graphShowAbsent`, but deliberately projects with isolated members present so the Graph-only `graphShowIsolatedMembers` presentation preference can never erase a focused member from this inspector. Resolved member/widget clicks write through the existing Document-scoped focus API; they do not request ELK layout.
-- `src/components/dependencies/DependenciesPanel.vue` owns the internal `Relations | Graph` switcher and view-specific toolbar. The switcher follows the WAI-ARIA tabs pattern (roving tab stop plus Arrow/Home/End keyboard navigation and labelled tabpanels). The Graph DOM stays mounted with `v-show`, preserving pan/zoom across view changes. Shared focus changes never mutate Graph expansion state or request layout/refit; cluster identity selection and the explicit expand/collapse toggle are separate actions. `RelationsView.vue` renders the dense three-column inspector and the widget/internal-dependency mode without a canvas layout engine; same-widget unresolved stubs stay in the internal section rather than leaking into cross-widget outgoing dependencies. A selected Method whose `transitivelyWrites` and `transitivelyEmits` are both `false` is tagged "read-only" next to where W and E would be (issue #230: it used to be told only by the missing badges); the compact member chips keep W and E only. The Relations empty state (`RelationsEmptyState.vue`) centres its card with `my-auto` in a box that scrolls (`min-h-0 overflow-y-auto`), and the Relations tabpanel clips (`overflow-hidden`): with `justify-center` the card, taller than the half-height Tools pane of a short window (since phase 3B), spilled up over the panel toolbar and took the clicks meant for the Graph tab (`e2e/dependencies.spec.ts`, 1100 x 700 and 900 x 600).
+- `src/components/dependencies/DependenciesPanel.vue` owns the internal `Relations | Graph` switcher and view-specific toolbar. The switcher follows the WAI-ARIA tabs pattern (roving tab stop plus Arrow/Home/End keyboard navigation and labelled tabpanels). The Graph DOM stays mounted with `v-show`, preserving pan/zoom across view changes. Shared focus changes never mutate Graph expansion state or request layout/refit; cluster identity selection and the explicit expand/collapse toggle are separate actions. `RelationsView.vue` renders the dense three-column inspector and the widget/internal-dependency mode without a canvas layout engine; same-widget unresolved stubs stay in the internal section rather than leaking into cross-widget outgoing dependencies. A selected Method whose `transitivelyWrites` and `transitivelyEmits` are both `false` is tagged "read-only" next to where W and E would be (issue #230: it used to be told only by the missing badges); the compact member chips keep W and E only. A watcher is `R` (`graph/member-kind.ts`: W is taken), a dependency its `on` picked is marked "trigger", and an `immediate` one says so. The Relations empty state (`RelationsEmptyState.vue`) centres its card with `my-auto` in a box that scrolls (`min-h-0 overflow-y-auto`), and the Relations tabpanel clips (`overflow-hidden`): with `justify-center` the card, taller than the half-height Tools pane of a short window (since phase 3B), spilled up over the panel toolbar and took the clicks meant for the Graph tab (`e2e/dependencies.spec.ts`, 1100 x 700 and 900 x 600).
 - `types.ts` / `projection.ts` — the Lab's semantic graph shape and its pure, deterministic projection.
-  Widgets are visual clusters (`GraphCluster`); State/Property/Method members are the semantic vertices
+  Widgets are visual clusters (`GraphCluster`); State/Property/Method members and watchers are the semantic vertices
   (`GraphVertex`). Edge direction is owner -> declared dependency target; `state-get`/`property-get`
-  project as `reads`, `method-invoke` as `invokes`, `state-set` (Method-only) as `writes`. `resolved`
+  project as `reads`, `method-invoke` as `invokes`, `state-set` (Methods and watchers) as `writes`. An edge a watcher's `on` picked has `triggers: true`. `resolved`
   dependencies become `GraphEdge`s; `absent`/`invalid` become presentation-only `GraphStub`s, never a
   fabricated resolved edge. `absent` stubs (and any member with no other visible relation) are hidden
   unless the panel's `showAbsent`/`showIsolatedMembers` filters are on; `invalid` stubs are always
@@ -1037,13 +1041,13 @@ BlueprintInspection -> projectSemanticGraph() -> toElkGraph() -> ELK layout -> t
   drawn (`layoutVersion`), focuses that card's button in its new state (`GraphCanvas.focusClusterToggle()`, retried for about a second while
   Vue Flow still hides the unmeasured card), unless focus moved outside the Graph view meanwhile; expanding B therefore leaves focus on B's
   Collapse button (`e2e/graph.spec.ts`). The collapsed cluster card makes widget type primary, widget id
-  secondary, and summarizes member inventory as S/P/M counts; the expanded cluster becomes a subdued
-  compound inspector shell rather than a dashed debug boundary. Member nodes keep State/Property/Method
+  secondary, and summarizes member inventory as S/P/M/R counts; the expanded cluster becomes a subdued
+  compound inspector shell rather than a dashed debug boundary. Member nodes keep State/Property/Method/watcher
   distinguishable by a small letter badge plus restrained accent, so kind is not encoded by color alone.
   Edge operation is encoded primarily by stroke treatment (reads thin solid, writes stronger solid,
   invokes dashed). Since PR 3c (audit U11) every edge label (the aggregate counts too) is hidden until its edge is hovered or selected, because neighbouring
   labels ran into each other; all text is 11px or more (members 12px, node footprints `VERTEX_WIDTH` 200 x 36, `COLLAPSED_CLUSTER` 240 x 88 to fit it), and `GraphKey.vue`,
-  a row above the canvas (folded behind its Graph key button in a pane shorter than 360px, see "The Graph key folds in a short pane"), says what S, P, M, W, E, ! and the three line styles mean, so the Legend popover is only the long form.
+  a row above the canvas (folded behind its Graph key button in a pane shorter than 360px, see "The Graph key folds in a short pane"), says what S, P, M, R, W, E, ! and the three line styles mean, so the Legend popover is only the long form.
   Edges are drawn by `GraphDependencyEdge.vue` (registered under `GRAPH_EDGE_TYPE`): Bezier curves through ELK's route
   points, starting and ending on the card borders where ELK spread them, so several edges of one card stay apart and none
   runs behind a card; without route points it falls back to Vue Flow's own handle positions. The key's first item states
@@ -1204,7 +1208,7 @@ in English and zh-TW) cover it.
 Fit may reach 0.05 (for a Document larger
 than the showcases); afterwards the manual zoom floor (wheel, pinch, **Zoom out**) is `min(fit, max(0.1, fit / 4))`, so a small graph (the Survey
 fits at 0.99, so about 0.25) cannot be wheeled down to a dot, and the Trip budget with #hotel expanded (0.196) zooms out to 0.1. The collapsed card
-text is 13px (type) and 12px (id, S/P/M counts).
+text is 13px (type) and 12px (id, S/P/M/R counts).
 `src/graph/graph-readability.unit.test.ts` (real ELK on both showcases) and `e2e/graph-readability.spec.ts` pin the spacing, the
 Bezier paths, the arrowheads and "no edge behind a card"; the arrowhead size, the 0.95 Fit floor of the default Survey (card text 11px or more at 1440 x 900, near 11px at 1280 x 800), the dimming and
 the tags (on no card, no arrowhead and no other tag, nearer the focus, 11px or more, above every edge; a leader starts on its own edge, is short,
@@ -1589,7 +1593,7 @@ as `widget.member` labels) and `groupProblems()` turns two or more problems of o
 (`data-testid=problem-group`, `aria-expanded`, the code, "N members depend on each other in a loop" and the members in Core's order) and expanding it lists
 Core's own diagnostics, one `problem-row` each, code, message and location verbatim, each still a jump. Only the presentation is grouped: the list,
 the summary, `data-problem-count`, the header chip and the Blueprint panel's "All diagnostics" view keep Core's count and text (a cycle with a
-single diagnostic is an ordinary row). The editor squiggles are not grouped either, but they are drawn per location, not per diagnostic: one per
+single diagnostic is an ordinary row). A `watcher-cycle` is grouped the same way by its shared `cycle` list, with the watchers as the members (the Graph and Relations mark cycles of Properties only, `inspection.invalidCycles`). The editor squiggles are not grouped either, but they are drawn per location, not per diagnostic: one per
 range, code and message (`problemMarkers()`, see "Precise locations for broken widget references"), so their count is not Core's.
 
 ### Problems in Structure (Lab UX phase 2, report item 12)
@@ -1914,10 +1918,10 @@ Structure tree only). Top to bottom, each part its own component in `components/
 1. **Identity** (`ExplainIdentity.vue`): `#id` and the type, and the plugin's generated summary (`pluginDocsOf(docs, type).summary`, line wraps
    joined), whose Markdown code spans `DocProse.vue` draws as `<code>` instead of raw backticks. There is no generic "label" for a widget (a label
    is a plugin's own config, such as the survey's `{ en, zh-TW }` objects), so the id is shown.
-2. **Why it behaves this way** (`ExplainWhyList.vue`, a `<ul>`): `buildWhySentences()` (`explain/why.ts`) makes one sentence per (Property of
+2. **Why it behaves this way** (`ExplainWhyList.vue`, a `<ul>`): `buildWhySentences()` (`explain/why.ts`) makes one sentence per (Property or watcher of
    the widget, other widget, operation) from the Blueprint inspection: "options reads #mode's value (now: no value)", "amountBase calls
    #currency's convert". Dependencies on the widget itself, Methods (they are not why it shows something) and absent/invalid references are left
-   out. The "now" values are live: each State or Property read is an `ExplainLiveValue.vue` subscribed through `useRemoteRuntimeMember` to the
+   out. A watcher gets sentences too: "runs when" for what its `on` picked, "reads", "calls" and "writes" for the rest. The "now" values are live: each State or Property read is an `ExplainLiveValue.vue` subscribed through `useRemoteRuntimeMember` to the
    other widget's member in the Preview (the widget is found by id and type in the linked Preview snapshot, and only when that identity is unique,
    `uniqueRemoteNodeIdForIdentity` in `lab/focus.ts`, the focus store's rule: a duplicate id shows no value), so a Property shows "not evaluated yet"
    until the Preview evaluated it, `null` reads "no value" (generic wording: the design's "not answered" is survey vocabulary), and a failed one
@@ -1931,7 +1935,7 @@ Structure tree only). Top to bottom, each part its own component in `components/
    `greaterThan`/`lessThan`, `MultipleChoice` for `includes`/`excludes`). The field shown is the top-level key, or, inside a list of objects, the item's key (`options[1].enabledWhen.question` -> `enabledWhen`),
    with its description from the generated config schema (`describeField`, the Structure editor's reader). A plugin that finds its widgets through its
    slots (the trip's chain, quote-rules, onboarding) gets no field, which is the honest answer; so does the sandbox, which has no schemas. A widget
-   whose Properties read no other widget says so. The lists are `<ul role="list">` (Tailwind's `list-none` removes the list semantics in Safari), and
+   whose Properties and watchers depend on no other widget says so. The lists are `<ul role="list">` (Tailwind's `list-none` removes the list semantics in Safari), and
    the widget buttons show `#id` with the accessible name "Select widget #id" (選取 widget #id).
 3. **Current values**: `RuntimeNodeDetails` (`embedded`, `hideMethods`), the same rows as Selected widget, only while `runtimeState` is `ready`;
    otherwise the shared message.

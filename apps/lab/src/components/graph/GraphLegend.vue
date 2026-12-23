@@ -5,15 +5,15 @@
  * not have. Content is verified against those two modules directly (not written from memory of the
  * design intent):
  *
- * - Member kinds use both letter badges (S/P/M) and restrained accents: State = ok, Property = warning,
- *   Method = accent. Invalid cycles add an explicit danger indicator, so no semantic distinction relies on
+ * - Member kinds use both letter badges (S/P/M/R) and restrained accents: State = ok, Property = warning,
+ *   Method = accent, watcher = violet. Invalid cycles add an explicit danger indicator, so no semantic distinction relies on
  *   color alone.
  * - The small "W" badge on a Method node is `transitivelyWrites` (the compiler-authoritative fact,
  *   `node.methods[].transitivelyWrites` — never recomputed by this app).
  * - The small "E" badge beside it is `transitivelyEmits` (`node.methods[].transitivelyEmits`): a Method that
  *   emits an Event, itself or through the Methods it invokes, is not read-only, so a Property may not depend
  *   on it. A Method with neither badge neither writes nor emits.
- * - Widget clusters are cards: collapsed cards lead with type, then `#id` and S/P/M inventory; expanded
+ * - Widget clusters are cards: collapsed cards lead with type, then `#id` and S/P/M/R inventory; expanded
  *   cards are compound inspector shells containing member nodes.
  * - Edges (`vue-flow.ts`'s `toVueFlow()`) distinguish `reads`/`writes`/`invokes` primarily through
  *   stroke treatment (thin solid / stronger solid / dashed). Cluster-level aggregate edges show only a
@@ -67,42 +67,49 @@ function toggle(): void {
 				<ul class="m-0 p-0 list-none flex flex-col gap-[4px]">
 					<li class="flex items-center gap-[6px]">
 						<span
-							class="inline-block w-[14px] h-[10px] rounded-[2px]"
+							class="inline-block shrink-0 w-[14px] h-[10px] rounded-[2px]"
 							:style="{ border: '1px solid var(--lab-color-border)', boxShadow: '0 1px 3px color-mix(in srgb, var(--lab-color-text) 8%, transparent)' }"
 						/>
 						{{ i18n.t('Widget cluster — labeled') }} <code>type · #id</code>
 					</li>
 					<li class="flex items-center gap-[6px]">
 						<span
-							class="inline-block w-[14px] h-[10px] rounded-[2px]"
+							class="inline-block shrink-0 w-[14px] h-[10px] rounded-[2px]"
 							:style="{ border: '1.5px solid var(--lab-color-ok)' }"
 						/>
 						State
 					</li>
 					<li class="flex items-center gap-[6px]">
 						<span
-							class="inline-block w-[14px] h-[10px] rounded-[2px]"
+							class="inline-block shrink-0 w-[14px] h-[10px] rounded-[2px]"
 							:style="{ border: '1.5px solid var(--lab-color-warning)' }"
 						/>
 						Property
 					</li>
 					<li class="flex items-center gap-[6px]">
 						<span
-							class="inline-block w-[14px] h-[10px] rounded-[2px]"
+							class="inline-block shrink-0 w-[14px] h-[10px] rounded-[2px]"
 							:style="{ border: '1.5px solid var(--lab-color-accent)' }"
 						/>
 						{{ i18n.t('Method — a "W" badge means it transitively writes State') }}
 					</li>
 					<li class="flex items-center gap-[6px]">
 						<span
-							class="inline-block w-[14px] h-[10px] rounded-[2px]"
+							class="inline-block shrink-0 w-[14px] h-[10px] rounded-[2px]"
 							:style="{ border: '1.5px solid var(--lab-color-accent)' }"
 						/>
 						{{ i18n.t('Method — an "E" badge means it transitively emits an Event') }}
 					</li>
 					<li class="flex items-center gap-[6px]">
 						<span
-							class="inline-block w-[14px] h-[10px] rounded-[2px]"
+							class="inline-block shrink-0 w-[14px] h-[10px] rounded-[2px]"
+							:style="{ border: '1.5px solid var(--lab-color-watcher)' }"
+						/>
+						{{ i18n.t('Watcher (R) — runs by itself when what it watches changes; select an edge to see whether it triggers it') }}
+					</li>
+					<li class="flex items-center gap-[6px]">
+						<span
+							class="inline-block shrink-0 w-[14px] h-[10px] rounded-[2px]"
 							:style="{ border: '1.5px solid var(--lab-color-danger)' }"
 						/>
 						{{ i18n.t('Any member in an invalid evaluation cycle (overrides its own kind color)') }}
@@ -119,7 +126,7 @@ function toggle(): void {
 						<span class="graph-legend-edge graph-legend-edge--reads" /><code>reads</code> — {{ i18n.t('a State or Property read') }}
 					</li>
 					<li class="flex items-center gap-[6px]">
-						<span class="graph-legend-edge graph-legend-edge--writes" /><code>writes</code> — {{ i18n.t('a State write (Method-only)') }}
+						<span class="graph-legend-edge graph-legend-edge--writes" /><code>writes</code> — {{ i18n.t('a State write (Methods and watchers only)') }}
 					</li>
 					<li class="flex items-center gap-[6px]">
 						<span class="graph-legend-edge graph-legend-edge--invokes" /><code>invokes</code> — {{ i18n.t('a Method invocation') }}
@@ -146,14 +153,14 @@ function toggle(): void {
 				<ul class="m-0 p-0 list-none flex flex-col gap-[4px]">
 					<li class="flex items-center gap-[6px]">
 						<span
-							class="inline-block w-[14px] h-[10px] rounded-[999px]"
+							class="inline-block shrink-0 w-[14px] h-[10px] rounded-[999px]"
 							:style="{ border: '1px dashed var(--lab-color-text-muted)' }"
 						/>
 						{{ i18n.t('Absent — hidden unless "Show absent references" is on') }}
 					</li>
 					<li class="flex items-center gap-[6px]">
 						<span
-							class="inline-block w-[14px] h-[10px] rounded-[999px]"
+							class="inline-block shrink-0 w-[14px] h-[10px] rounded-[999px]"
 							:style="{ border: '1px dashed var(--lab-color-danger)' }"
 						/>
 						{{ i18n.t('Invalid — always shown') }}

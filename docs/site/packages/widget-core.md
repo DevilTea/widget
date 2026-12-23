@@ -1520,6 +1520,9 @@ neither they nor a `get()` after the operation see a Runtime that is partly sett
   triggers nothing, unless `on` reads it through such a Property.
 - The Properties in `on` are evaluated when the Runtime is created, when a State they depend on is written and at
   `runtime.resetState()`, subscribed or not.
+- Every change counts, also one the user did not mean yet. A number field that writes at every keystroke goes through
+  1 on its way to 15, so a watcher on a threshold of that number runs twice and replaces what the user had chosen.
+  Watch a value that has no steps in between (a switch, a selection), or write the field when the user leaves it.
 - An Event of a watcher is delivered when all the watchers are done, before the State and Property subscribers. An
   Event that a Method emits itself is delivered at once, as always, and so before the watchers run.
 - A State inspection listener runs while the watchers do. When it writes State, the watchers are looked at once
