@@ -32,6 +32,7 @@ const expectations: Record<string, DocumentExpectation> = {
 	'docs/site/migration/0.3.md': { before: 6, after: 0, run: 0, unmarked: 0 },
 	// Every change has a `before` sample (0.3 API, not compiled) and an `after` or `run` one.
 	'docs/site/migration/0.4.md': { before: 9, after: 2, run: 14, unmarked: 0 },
+	'docs/site/migration/0.5.md': { before: 1, after: 0, run: 1, unmarked: 0 },
 	'docs/site/packages/widget-core.md': { before: 0, after: 1, run: 28, unmarked: 28 },
 	'packages/core/README.md': { before: 0, after: 0, run: 3, unmarked: 3 },
 	// The generator's samples compile against its built subpaths; the ones that need a project on disk are `after`.
@@ -357,12 +358,12 @@ describe.skipIf(missingBuild !== null)('documentation samples', () => {
 			.join('\n'))
 			.toBe('')
 		// The samples state their output in comments; they were compared, not skipped. Raise this when comments are
-		// added; a drop means output stopped being compared. The floor is the measured count (113: 69 in the Core guide,
-		// 10 in its README, 23 in the 0.4 migration guide, 2 in the generator's page, 8 in Core's plugin-authoring skill
-		// and 1 in Vue's renderer skill). It was 90 until the 0.1 migration guide's samples became historical (written
+		// added; a drop means output stopped being compared. The floor is the measured count (115: 69 in the Core guide,
+		// 10 in its README, 23 in the 0.4 migration guide, 2 in the 0.5 one, 2 in the generator's page, 8 in Core's
+		// plugin-authoring skill and 1 in Vue's renderer skill). It was 90 until the 0.1 migration guide's samples became historical (written
 		// against 0.1, no longer compiled, marked `skip`), which removed their compared output.
 		expect(result.compared.length)
-			.toBeGreaterThanOrEqual(113)
+			.toBeGreaterThanOrEqual(115)
 		// An exemption that is no longer needed has to be removed.
 		const used = new Set(result.exempted.map(claim => `${claim.document}\n${claim.sample}\n${claim.text}`))
 		expect(exemptComments.filter(entry => !used.has(`${entry.document}\n${entry.sample}\n${entry.comment}`)))

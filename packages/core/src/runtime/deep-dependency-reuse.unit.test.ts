@@ -302,7 +302,8 @@ describe('a host that re-reads a stale chain from an already deep stack', () => 
 		expect(outcomes.has('overflow'))
 			.toBe(true)
 		// A fresh Runtime made from the same State is right.
-		const fresh = survey.blueprint.createRuntime({ overrideStateDefaults: survey.runtime.snapshotState() })
+		const fresh = survey.blueprint.createRuntime()
+		fresh.loadState(survey.runtime.snapshotState())
 		const freshHead = fresh.getWidget('q0')
 		expect(freshHead?.type === 'question' ? freshHead.properties.value.get() : null)
 			.toEqual({ ok: true, value: 4_000 })

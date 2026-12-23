@@ -74,6 +74,16 @@ function createChecked(n) {
 // Standard runtime fixture helpers
 // ------------------------------------------------------------------------------------------------
 
+/**
+ * A Runtime that starts with `values`. The harness also measures refs from before `loadState()` (0.5), which take the
+ * values as an option; the current `createRuntime()` ignores it.
+ */
+function createRuntimeWith(blueprint, values) {
+	const runtime = blueprint.createRuntime({ overrideStateDefaults: values })
+	runtime.loadState?.(values)
+	return runtime
+}
+
 function standard(n, profile = PROFILES.standard, extra = {}) {
 	const f = createFixture(treeOf(profile, extra), n)
 	const blueprint = f.compileValid()
@@ -102,7 +112,7 @@ export const scenarios = [
 		jitless: true,
 		alloc: true,
 		summary: 'blueprint.createRuntime() for an N-widget Blueprint.',
-		inside: 'one blueprint.createRuntime(options) call',
+		inside: 'one blueprint.createRuntime() call',
 		outside: 'compiling the Blueprint (once per size); disposing each Runtime afterwards',
 		variants: [
 			['bare', PROFILES.bare, false],
@@ -112,19 +122,15 @@ export const scenarios = [
 		].map(([name, profile, withOverrides]) => ({
 			name,
 			sizes: SIZES,
-			note: withOverrides ? 'overrideStateDefaults sets s0 and s1 of every unit' : undefined,
+			note: withOverrides ? 'plus loadState() of s0 and s1 of every unit (the overrideStateDefaults option on refs before 0.5)' : undefined,
 			setup(n) {
 				const { f, blueprint } = standard(n, profile)
-				let options
-				if (withOverrides) {
-					const overrideStateDefaults = {}
-					for (const id of f.unitIds())
-						overrideStateDefaults[id] = { s0: 7, s1: 9 }
-					options = { overrideStateDefaults }
-				}
+				const values = {}
+				for (const id of f.unitIds())
+					values[id] = { s0: 7, s1: 9 }
 				return {
 					maxBatch: freshBatch(n),
-					run: () => blueprint.createRuntime(options),
+					run: withOverrides ? () => createRuntimeWith(blueprint, values) : () => blueprint.createRuntime(),
 					after: (_, runtime) => runtime.dispose(),
 				}
 			},
@@ -709,11 +715,11 @@ export const scenarios = [
 					trace.push(JSON.stringify(rw), JSON.stringify(emit), JSON.stringify(invokeSelf), p0, p1, p2, p3)
 				return p0 + p1 + p2 + p3
 			}
-			function makeOverrides(ids, i) {
-				const overrideStateDefaults = {}
+			function makeValues(ids, i) {
+				const values = {}
 				for (let k = 0; k < 5; k++)
-					overrideStateDefaults[ids[k]] = { s0: i + k, s1: i }
-				return { overrideStateDefaults }
+					values[ids[k]] = { s0: i + k, s1: i }
+				return values
 			}
 			function applyByWrite(runtime, ids, i) {
 				for (let k = 0; k < 5; k++) {
@@ -725,7 +731,7 @@ export const scenarios = [
 			// The per-input logic of each variant, shared by the timed region and the set-up check.
 			const logic = {
 				createOverrides(blueprint, ids, i, trace) {
-					const runtime = blueprint.createRuntime(makeOverrides(ids, i))
+					const runtime = createRuntimeWith(blueprint, makeValues(ids, i))
 					const total = actions(runtime, ids, i, trace)
 					runtime.dispose()
 					return total
@@ -744,7 +750,7 @@ export const scenarios = [
 				},
 				compile(f, ids, i, trace) {
 					const blueprint = f.system.createBlueprint(f.source)
-					const runtime = blueprint.createRuntime(makeOverrides(ids, i))
+					const runtime = createRuntimeWith(blueprint, makeValues(ids, i))
 					const total = actions(runtime, ids, i, trace)
 					runtime.dispose()
 					return total
@@ -777,7 +783,7 @@ export const scenarios = [
 			return [
 				{
 					name: 'create-per-input.overrides',
-					note: 'createRuntime({ overrideStateDefaults }) + actions + dispose, per input',
+					note: 'createRuntime() + loadState() (the overrideStateDefaults option on refs before 0.5) + actions + dispose, per input',
 					sizes: [100, 1000, 4000],
 					setup(n, { mode }) {
 						const M = inputsPerRun(mode)
@@ -839,7 +845,7 @@ export const scenarios = [
 				},
 				{
 					name: 'compile-per-input',
-					note: 'NO reuse: system.createBlueprint + createRuntime(overrides) + actions + dispose, per input (M = 2)',
+					note: 'NO reuse: system.createBlueprint + createRuntime() + loadState() + actions + dispose, per input (M = 2)',
 					sizes: [100, 1000, 4000],
 					setup(n) {
 						const { f, blueprint } = standard(n)

@@ -3,7 +3,7 @@
  *
  * Backed by two independent `alien-signals` signals (value, diagnostics) per diagnostic #10 consolidated
  * handoff §13. `attemptSet` is the single authoritative candidate-acceptance path shared by direct
- * `set()`, state initialization (defaults/overrides) and dependency `state-set` crossings.
+ * `set()`, state initialization (`default`), `loadState()` and dependency `state-set` crossings.
  */
 
 import type { RelativeValueDiagnosticInput, RuntimeStateDiagnostic } from '../diagnostic'

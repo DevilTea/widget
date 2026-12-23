@@ -4,7 +4,8 @@ title: '@deviltea/widget-core'
 
 # @deviltea/widget-core
 
-> **Upgrading?** From 0.3, follow the [migration guide to 0.4](../migration/0.4). From 0.0.x, start with the
+> **Upgrading?** From 0.4, follow the [migration guide to 0.5](../migration/0.5). From 0.3, start with the
+> [migration guide to 0.4](../migration/0.4). From 0.0.x, start with the
 > [migration guide to 0.1](../migration/0.1).
 
 `@deviltea/widget-core` is a renderer-agnostic widget composition core. It
@@ -228,7 +229,7 @@ WidgetSystemRuntime
 createWidgetPlugin(type) -> builder chain -> WidgetPlugin
 createWidgetSystem({ plugins, validateStructure? }) -> WidgetSystem
 system.createBlueprint(source: unknown) -> WidgetSystemBlueprint
-blueprint.createRuntime(options?) -> WidgetSystemRuntime   // only when status === 'valid'
+blueprint.createRuntime() -> WidgetSystemRuntime   // only when status === 'valid'
 ```
 
 Ownership rules that shape everything below:
@@ -713,8 +714,8 @@ console.log(inspectPlugin(plugin).properties?.get('label')) // { type: 'property
 `authorWritable` is passive authoring-policy metadata for editors and other
 tooling: it states that the plugin author intends authors to be able to supply
 this State member's initial value. Core does **not** enforce it.
-`overrideStateDefaults` accepts a candidate for any declared State member
-whether or not it is `authorWritable` (every candidate is still run through the
+`runtime.loadState()` accepts a value for any declared State member
+whether or not it is `authorWritable` (every value is still run through the
 member's `validate`), so a host that wants the policy enforced must check it
 itself, for example against `inspectPlugin(plugin).state`.
 
@@ -1168,7 +1169,7 @@ createWidgetPlugin('counter')
   `lines: readonly { sku: string, quantity: number }[]` member takes
   `items: { fields: { sku: { description: … }, quantity: { description: … } } }`.
 - `validate` is the authoritative predicate for every candidate: initial
-  defaults, `overrideStateDefaults`, and every `RuntimeState.set()` call.
+  defaults, `runtime.loadState()`, and every `RuntimeState.set()` call.
 - `default` is optional; when absent, state starts as `null` until a
   successful write. Its declared return type is not runtime authority — the
   produced value is still run through `validate`.
@@ -1838,7 +1839,7 @@ Only `status === 'valid'`:
 - narrows `.diagnostics` to an empty array (a valid Blueprint always has an empty
   diagnostic snapshot, because validity means no diagnostic of any kind)
 - types `source` as the System's authored source type (`WidgetSource<Plugins>`)
-- exposes `createRuntime(options?)`
+- exposes `createRuntime()`
 
 `sourceJsonCompatible` is the authored JSON-domain proof. In its positive
 branch, `blueprint.source` and source fragments on all recovered navigation
@@ -2087,40 +2088,59 @@ the whole `widgets` value) or, from `separateWidgetSource`, `area: 'source'`.
 
 ### Creating a runtime
 
-```ts
-const runtime = blueprint.createRuntime({
-	overrideStateDefaults: {
-		'counter-1': { count: 10 },
-	},
-})
-```
-
-`overrideStateDefaults` is an initialization-only candidate map, not a patch
-API — it never mutates a running Runtime. Precedence per state member is
-`override > plugin default > null`, and every candidate (override or
-default) is still run through that member's `validate`. An invalid override
-never falls back to the plugin default; it leaves the state `null` with an
-ordinary `invalid-state-value` diagnostic. `createRuntime` never fails: malformed
-override input still produces a Runtime, and each problem is recorded as a
-Runtime-level diagnostic (location `{ type: 'runtime' }`):
-
-| `code` | Reported when | `path` |
-|---|---|---|
-| `invalid-state-overrides` | `overrideStateDefaults` itself is not a usable record | none |
-| `unknown-state-override-widget` | a key is not the id of a resolved widget | `[widgetId]` |
-| `unsupported-state-override-target` | the widget exists but has no state capability | `[widgetId]` |
-| `invalid-state-override-fragment` | a widget's entry is not a record of State members | `[widgetId]` |
-| `unknown-state-override-member` | a key in a widget's entry is not one of its State members | `[widgetId, key]` |
-
-Every other usable fragment still initializes independently.
-`overrideStateDefaults` does not consult `authorWritable`: any declared State
-member can be overridden (see
-[Member declaration facts](#member-declaration-facts-and-value-contracts)).
+`blueprint.createRuntime()` takes no arguments. Every State member starts with its plugin's
+`default`, run through that member's `validate`, or with `null` when it has none. A
+`default` that `validate` rejects also leaves `null`, with an ordinary
+`invalid-state-value` diagnostic. To start from other values, load them (see
+[Loading state](#loading-state-loadstate)).
 
 `runtime.getWidget(id)` returns a `RuntimeWidget | null` distributed over the
 registered plugin tuple. When more than one plugin is registered, narrow on
 `widget.type` before accessing plugin-specific `state` / `properties` /
 `methods` / `events` — there is no `getWidget(id, type)` helper.
+
+#### Loading state: `loadState()`
+
+```ts
+const skipped = runtime.loadState({
+	'counter-1': { count: 10 },
+})
+```
+
+`runtime.loadState(values)` sets several States as one operation. `values` is keyed by
+widget id and then member key, the shape [`snapshotState()`](#snapshotting-state-snapshotstate)
+returns. It follows the rules of `RuntimeState.set()` and adds none of its own:
+
+- Every listed value goes through the member's `validate`. An accepted value is
+  committed; a rejected one leaves the value the State had and gives that State its
+  `invalid-state-value` diagnostic. An explicit `null` or `undefined` is a value like
+  any other: `validate` decides.
+- A State that is not listed is not written.
+- Dependents recompute and subscribers are notified once, after all of the writes. The
+  order of the keys does not matter.
+- An exception thrown by `validate` reaches the caller. The values before it are set,
+  the ones after it are not.
+- `resetState()` still goes back to the values of `createRuntime()`. To go back to your
+  own starting values, call `resetState()` and then `loadState(values)` again.
+
+Stored values often come from an older source, so what this Runtime does not have is
+skipped and returned, never thrown. The rest is still set. The diagnostics have the
+location `{ type: 'runtime' }` and are not part of `runtime.getDiagnostics()`:
+
+| `code` | Reported when | `path` |
+|---|---|---|
+| `invalid-state-values` | the argument is not a record | none |
+| `unknown-state-widget` | a key is not the id of a resolved widget | `[widgetId]` |
+| `unsupported-state-target` | the widget exists but has no state capability | `[widgetId]` |
+| `invalid-state-fragment` | a widget's entry is not a record of State members | `[widgetId]` |
+| `unknown-state-member` | a key in a widget's entry is not one of its State members | `[widgetId, key]` |
+
+An empty result means that every listed State was attempted, not that every value was
+accepted: read `runtime.getDiagnostics()` for the rejected ones.
+
+`loadState()` does not consult `authorWritable`: any declared State member can be set
+(see [Member declaration facts](#member-declaration-facts-and-value-contracts)).
+After `dispose()` it throws `WidgetSystemRuntimeDisposedError`.
 
 #### Reusing a Runtime: `resetState()`
 
@@ -2134,7 +2154,7 @@ validation, batch checks) can keep one Runtime and reset it between inputs
 instead of calling `createRuntime()` each time. `resetState()` restores every
 State member of every widget to its initialization outcome: the same value and
 the same diagnostic snapshot the member had when this Runtime was created,
-including `overrideStateDefaults` and a default that failed validation. It
+whatever was written or loaded since, and a default that failed validation included. It
 does not run `validate` again, so a validator never needs to accept a
 placeholder value only to support resets. `widget.resetState()` does the same
 for that one widget (it exists on every widget with a state capability).
@@ -2154,16 +2174,21 @@ write (see [Writing from a listener](#writing-from-a-listener)). After
 
 ```ts
 const saved = runtime.snapshotState() // Record<WidgetId, Record<string, unknown>>
-const copy = blueprint.createRuntime({ overrideStateDefaults: saved })
+const copy = blueprint.createRuntime()
+copy.loadState(saved)
 ```
 
 `runtime.snapshotState()` returns a fresh plain object holding the current value
 of every State member, keyed by widget id and then member key. Members whose
 value is `null` are omitted, and so are widgets left with no entry. The shape is
-exactly what `overrideStateDefaults` accepts, so the result can seed another
+exactly what `loadState()` accepts, so the result can be loaded into another
 Runtime directly (see [Persisted documents](#persisted-documents)). The object is
 owned by the caller, but the values inside it are the Runtime's own references,
 not clones. It throws `WidgetSystemRuntimeDisposedError` after `dispose()`.
+
+`snapshotState({ includeNull: true })` also lists the members that are `null`. Use it
+when a State has a `default` and the user can clear it: without its `null` in the
+snapshot, loading would leave the `default` in place.
 
 ### Runtime State
 
@@ -2486,16 +2511,15 @@ defines a code.
 
 | `code` | Owner | Reported when | Extra fields |
 |---|---|---|---|
-| `invalid-state-value` | State member | a candidate (default, override, or `set()`) failed `validate` | `candidate`, `path?`, `reason?`, `details?` |
+| `invalid-state-value` | State member | a candidate (`default`, `loadState()`, or `set()`) failed `validate` | `candidate`, `path?`, `reason?`, `details?` |
 | `invalid-property-result` | Property | `compute` reported a diagnostic through `addDiagnostic` | `result`, `path?`, `reason?`, `details?` |
 | `invalid-method-arguments` | Method | `validateArgs` returned `false` or reported a diagnostic | `args`, `path?`, `reason?`, `details?` |
 | `invalid-method-result` | Method | `execute` reported a diagnostic, or a dependency failed during the call | `result`, `path?`, `reason?`, `details?` |
 | `dependency-target-failed` | Property or Method | a dependency the callback used failed | `dependency`, `related`, `cause` |
 | `dependency-value-rejected` | Property or Method | a `.validate()` refinement rejected a dependency's value | `dependency`, `related`, `received` |
 
-Runtime-level diagnostics (location `{ type: 'runtime' }`) come only from
-`createRuntime`'s `overrideStateDefaults` (the five codes listed in
-[Creating a runtime](#creating-a-runtime)).
+What `loadState()` skipped is returned by that call and is not part of any aggregate (the five codes are listed in
+[Loading state](#loading-state-loadstate)).
 
 Every `RuntimeWidget` also exposes its own aggregate, present regardless of
 declared capabilities:
@@ -2506,16 +2530,15 @@ widget.subscribeDiagnostics(listener)
 ```
 
 `RuntimeWidgetDiagnostic` is the union of only that widget's own primitive-owned
-diagnostics (`RuntimeStateDiagnostic | RuntimePropertyDiagnostic | RuntimeMethodDiagnostic`) —
-never a Runtime-level diagnostic, even when a diagnostic mentions the same
-`widgetId`. The snapshot order is deterministic: state members -> property
+diagnostics (`RuntimeStateDiagnostic | RuntimePropertyDiagnostic | RuntimeMethodDiagnostic`).
+The snapshot order is deterministic: state members -> property
 members -> method members, plugin declaration order within each capability,
 and each primitive's own local diagnostic order preserved. A widget with no
 capabilities, or with every primitive currently succeeding, aggregates to
 `[]`.
 
 ```ts
-runtime.getDiagnostics() // Runtime-level diagnostics, then each widget's snapshot in Blueprint semantic order
+runtime.getDiagnostics() // each widget's snapshot, in Blueprint semantic order
 runtime.subscribeDiagnostics(listener)
 ```
 
@@ -3647,12 +3670,14 @@ guessing; an invalid Blueprint stays fully navigable for exactly that purpose.
 
 **Carrying State across versions.** Runtime State is never part of the source.
 To keep it when the source is replaced, take `runtime.snapshotState()` from the
-old Runtime and pass it as `overrideStateDefaults` to the next one. The snapshot
+old Runtime and pass it to `loadState()` of the next one. The snapshot
 is keyed by widget id and member key, so it follows widgets whose ids survive the
 edit. Entries for widgets or members that no longer exist are not an error:
-they are reported as Runtime-level `unknown-state-override-widget` /
-`unknown-state-override-member` diagnostics and the rest still applies, so
-filter them out of the snapshot first if you do not want those diagnostics.
+`loadState()` skips them, sets the rest, and returns one `unknown-state-widget` /
+`unknown-state-member` diagnostic for each, which you can ignore or log. A value
+the new Blueprint's `validate` rejects leaves that State at its `default`. If a
+State with a `default` can be cleared to `null`, take the snapshot with
+`{ includeNull: true }`, or the next Runtime starts it at its `default` again.
 
 <!-- sample: state-carry-over run -->
 ```ts
@@ -3700,10 +3725,11 @@ const nextBlueprint = createRuntime({
 	type: 'panel',
 	slots: { content: [{ id: 'counter-1', type: 'counter' }, { id: 'counter-2', type: 'counter' }] },
 })
-const next = nextBlueprint.createRuntime({ overrideStateDefaults: saved })
+const next = nextBlueprint.createRuntime()
+const skipped = next.loadState(saved)
 const carried = next.getWidget('counter-1')
 console.log(carried?.type === 'counter' ? carried.state.count.get() : 'missing') // 7
-console.log(next.getDiagnostics().length) // 0
+console.log(skipped.length, next.getDiagnostics().length) // 0 0
 ```
 
 ### Editing a document that is currently invalid
@@ -3727,8 +3753,8 @@ commit as information to display, not as a reason to tear anything down:
    `blueprint.getSourcePath(node)` gives the path of the offending node in the
    source, so the editor can point at it.
 3. When a later commit is valid again, create the next Runtime from it, carry
-   State over by passing the old Runtime's `snapshotState()` as
-   `overrideStateDefaults` (see
+   State over by passing the old Runtime's `snapshotState()` to its
+   `loadState()` (see
    [Carrying State across versions](#persisted-documents)), and dispose the
    previous Runtime.
 
@@ -3776,8 +3802,11 @@ function createEditingSession(source: unknown) {
 		}
 		problems = []
 		// Valid again: carry State over to the next Runtime, then dispose the previous one.
-		const next = blueprint.createRuntime({ overrideStateDefaults: runtime?.snapshotState() })
-		runtime?.dispose()
+		const next = blueprint.createRuntime()
+		if (runtime !== null) {
+			next.loadState(runtime.snapshotState())
+			runtime.dispose()
+		}
 		runtime = next
 	}
 

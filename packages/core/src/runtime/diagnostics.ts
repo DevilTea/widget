@@ -4,7 +4,6 @@ import type {
 	BlueprintDependencyReference,
 	RelativeValueDiagnosticInput,
 	RuntimeDependencyTargetFailedDiagnostic,
-	RuntimeLevelDiagnostic,
 	RuntimeMethodArgsDiagnostic,
 	RuntimeMethodDependencyDiagnostic,
 	RuntimeMethodResultDiagnostic,
@@ -189,24 +188,4 @@ export function buildMethodDependencyDiagnostic(params: DependencyDiagnosticPara
 	if (params.received !== undefined)
 		return { ...base, code: 'dependency-value-rejected', received: params.received.value } as RuntimeMethodDependencyDiagnostic
 	return { ...base, code: 'dependency-target-failed', cause: params.cause! } as RuntimeDependencyTargetFailedDiagnostic & { location: { type: 'method', widgetId: WidgetId, name: WidgetMemberKey } }
-}
-
-export function buildTopLevelStateOverrideDiagnostic(message: string): RuntimeLevelDiagnostic {
-	return { code: 'invalid-state-overrides', location: { type: 'runtime' }, message }
-}
-
-export function buildWidgetStateOverrideDiagnostic(widgetId: WidgetId, message: string): RuntimeLevelDiagnostic {
-	return { code: 'unknown-state-override-widget', location: { type: 'runtime' }, path: [widgetId], message }
-}
-
-export function buildUnsupportedStateOverrideDiagnostic(widgetId: WidgetId, message: string): RuntimeLevelDiagnostic {
-	return { code: 'unsupported-state-override-target', location: { type: 'runtime' }, path: [widgetId], message }
-}
-
-export function buildInvalidStateOverrideFragmentDiagnostic(widgetId: WidgetId, message: string): RuntimeLevelDiagnostic {
-	return { code: 'invalid-state-override-fragment', location: { type: 'runtime' }, path: [widgetId], message }
-}
-
-export function buildKeyStateOverrideDiagnostic(widgetId: WidgetId, key: WidgetMemberKey, message: string): RuntimeLevelDiagnostic {
-	return { code: 'unknown-state-override-member', location: { type: 'runtime' }, path: [widgetId, key], message }
 }

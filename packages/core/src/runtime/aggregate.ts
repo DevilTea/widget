@@ -1,15 +1,15 @@
 /**
  * Runtime-owned aggregate Diagnostic query/subscription.
  *
- * Deterministic order: runtime-level diagnostics first, then `CompiledBlueprint.semanticOrder`, then each
- * widget's own aggregate (state members -> property members -> method members, member `Map` insertion
- * (declaration) order, each primitive's own local diagnostic order). Reading either aggregate level never
- * activates Property evaluation because it only ever reads diagnostic signals.
+ * Deterministic order: `CompiledBlueprint.semanticOrder`, then each widget's own aggregate (state members
+ * -> property members -> method members, member `Map` insertion (declaration) order, each primitive's own
+ * local diagnostic order). Reading either aggregate level never activates Property evaluation because it
+ * only ever reads diagnostic signals.
  *
- * `runtime.getDiagnostics()` is defined as the Runtime-level diagnostics plus each `RuntimeWidget.getDiagnostics()`
- * in Blueprint semantic widget order (diagnostic #10 amendment "RuntimeWidget aggregate diagnostic surface");
- * {@link createRuntimeAggregate} composes {@link buildWidgetDiagnosticSnapshot} per widget rather than
- * re-scanning primitives itself, so the two levels cannot silently drift apart.
+ * `runtime.getDiagnostics()` is defined as each `RuntimeWidget.getDiagnostics()` in Blueprint semantic
+ * widget order (diagnostic #10 amendment "RuntimeWidget aggregate diagnostic surface"); {@link
+ * createRuntimeAggregate} composes {@link buildWidgetDiagnosticSnapshot} per widget rather than re-scanning
+ * primitives itself, so the two levels cannot silently drift apart.
  *
  * The Runtime level is incremental: every primitive commit marks its widget and bumps one per-Runtime
  * revision signal, so a read re-aggregates only the marked widgets and serves the cached snapshot when
@@ -26,7 +26,7 @@
  * surface" and "Framework-owned snapshot immutability".
  */
 
-import type { RuntimeDiagnostic, RuntimeLevelDiagnostic, RuntimeWidgetDiagnostic } from '../diagnostic'
+import type { RuntimeDiagnostic, RuntimeWidgetDiagnostic } from '../diagnostic'
 import type { CompiledBlueprint, InternalNodeId } from '../internal/contract'
 import type { RuntimeContext } from './context'
 import type { PrimitiveRegistryEntry } from './deps'
@@ -43,10 +43,9 @@ interface CachedWidgetSnapshot {
 const widgetSnapshotCache = new WeakMap<PrimitiveRegistryEntry, CachedWidgetSnapshot>()
 
 /**
- * One `RuntimeWidget`'s own aggregate snapshot: only diagnostics owned by that widget's primitives, never
- * Runtime-level diagnostics even when their source mentions the same `widgetId`. Reuses the canonical empty
- * snapshot identity when the widget currently owns no diagnostic (no capability, or every primitive
- * currently succeeds).
+ * One `RuntimeWidget`'s own aggregate snapshot: only diagnostics owned by that widget's primitives. Reuses
+ * the canonical empty snapshot identity when the widget currently owns no diagnostic (no capability, or
+ * every primitive currently succeeds).
  */
 export function buildWidgetDiagnosticSnapshot(entry: PrimitiveRegistryEntry): readonly RuntimeWidgetDiagnostic[] {
 	const primitiveSnapshots = [
@@ -128,7 +127,6 @@ export function createRuntimeAggregate(
 	context: RuntimeContext,
 	compiled: CompiledBlueprint,
 	registry: ReadonlyMap<InternalNodeId, PrimitiveRegistryEntry>,
-	runtimeLevelDiagnostics: readonly RuntimeLevelDiagnostic[],
 ): RuntimeAggregate {
 	const { semanticOrder } = compiled
 	// Internal node ids are dense array indexes, so a typed array (-1: not in semantic order) is the
@@ -196,8 +194,8 @@ export function createRuntimeAggregate(
 
 	function compose(): readonly RuntimeDiagnostic[] {
 		if (nonEmptyPositions.length === 0)
-			return runtimeLevelDiagnostics.length === 0 ? EMPTY_DIAGNOSTICS : runtimeLevelDiagnostics
-		const result: RuntimeDiagnostic[] = [...runtimeLevelDiagnostics]
+			return EMPTY_DIAGNOSTICS
+		const result: RuntimeDiagnostic[] = []
 		for (const position of nonEmptyPositions) {
 			for (const diagnostic of widgetSnapshots[position]!)
 				result.push(diagnostic)

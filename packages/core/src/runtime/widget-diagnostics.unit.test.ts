@@ -5,10 +5,8 @@
  *
  * Scope: a `RuntimeWidget` aggregates only the current diagnostics owned by its own primitives — state
  * members -> property members -> method members, plugin declaration order within each capability, each
- * primitive's own local diagnostic order preserved — and never Runtime-level diagnostics, even when a
- * Runtime-level diagnostic's source happens to carry the same `widgetId`. `runtime.getDiagnostics()`
- * composes `runtime.getDiagnostics()` (Runtime-level only) plus each `RuntimeWidget.getDiagnostics()` in Blueprint
- * semantic widget order.
+ * primitive's own local diagnostic order preserved. `runtime.getDiagnostics()` composes each
+ * `RuntimeWidget.getDiagnostics()` in Blueprint semantic widget order.
  *
  * Only the public entry (`../index`) is imported; no internal module or `blueprintInternals` access.
  */
@@ -440,10 +438,10 @@ describe('runtimeWidget.subscribeDiagnostics() external listener exception isola
 })
 
 // -------------------------------------------------------------------------------------------------
-// Runtime-wide composition: runtime-level diagnostics + widget aggregates in Blueprint semantic order.
+// Runtime-wide composition: widget aggregates in Blueprint semantic order.
 // -------------------------------------------------------------------------------------------------
 
-describe('runtime.getDiagnostics() composes runtime-level diagnostics + each RuntimeWidget.getDiagnostics()', () => {
+describe('runtime.getDiagnostics() composes each RuntimeWidget.getDiagnostics()', () => {
 	interface LeafInterfaces {
 		properties: {
 			flaky: number
@@ -511,30 +509,24 @@ describe('runtime.getDiagnostics() composes runtime-level diagnostics + each Run
 		if (blueprint.status !== 'valid')
 			throw new Error(`test fixture: expected a valid blueprint, got diagnostics: ${JSON.stringify(blueprint.diagnostics)}`)
 
-		// An unknown state key on the known "root" widget produces a Runtime-level diagnostic whose location
-		// stays at the Runtime boundary — the same id as a real widget with its own
-		// primitive-owned diagnostics below — regression-testing that it is never absorbed into that widget's
-		// own aggregate merely because the widgetId matches.
-		const runtime = blueprint.createRuntime({ overrideStateDefaults: { root: { doesNotExist: 1 } } })
-
-		return { runtime }
+		return { runtime: blueprint.createRuntime() }
 	}
 
-	it('a Runtime-level state-override diagnostic never appears in the same-widgetId widget\'s own aggregate', () => {
+	it('what loadState() skipped is only returned: it is in no aggregate', () => {
 		const { runtime } = createMultiWidgetHarness()
 		const rootWidget = runtime.getWidget('root')
 		if (rootWidget === null)
 			throw new Error('test fixture: expected the "root" widget to resolve')
 
+		expect(runtime.loadState({ root: { doesNotExist: 1 } }))
+			.toMatchObject([{ code: 'unknown-state-member', location: { type: 'runtime' }, path: ['root', 'doesNotExist'] }])
 		expect(rootWidget.getDiagnostics())
 			.toEqual([])
 		expect(runtime.getDiagnostics())
-			.toHaveLength(1)
-		expect(runtime.getDiagnostics()[0]!)
-			.toMatchObject({ code: 'unknown-state-override-member', location: { type: 'runtime' }, path: ['root', 'doesNotExist'] })
+			.toEqual([])
 	})
 
-	it('collected order is Runtime-level diagnostics first, then each widget in Blueprint semantic (pre-order) widget order', () => {
+	it('collected order is each widget in Blueprint semantic (pre-order) widget order', () => {
 		const { runtime } = createMultiWidgetHarness()
 		const widgetA = runtime.getWidget('a')
 		const widgetB = runtime.getWidget('b')
@@ -546,25 +538,19 @@ describe('runtime.getDiagnostics() composes runtime-level diagnostics + each Run
 		widgetB.properties.flaky.get()
 
 		const collected = runtime.getDiagnostics()
-		const runtimeLevel = runtime.getDiagnostics()
-			.filter(diagnostic => diagnostic.location.type === 'runtime')
 		const aDiagnostics = widgetA.getDiagnostics()
 		const bDiagnostics = widgetB.getDiagnostics()
 
-		expect(runtimeLevel)
-			.toHaveLength(1)
 		expect(aDiagnostics)
 			.toHaveLength(1)
 		expect(bDiagnostics)
 			.toHaveLength(1)
 
 		expect(collected)
-			.toEqual([...runtimeLevel, ...aDiagnostics, ...bDiagnostics])
+			.toEqual([...aDiagnostics, ...bDiagnostics])
 		expect(collected[0])
-			.toBe(runtimeLevel[0])
-		expect(collected[1])
 			.toBe(aDiagnostics[0])
-		expect(collected[2])
+		expect(collected[1])
 			.toBe(bDiagnostics[0])
 	})
 })

@@ -38,7 +38,7 @@ describe('state conformance', () => {
 	})
 
 	it('a rejected write preserves the previous authoritative Runtime value and rolls the ref back to it (v-model rollback)', async () => {
-		const runtime = createFixtureRuntime({ id: 's3', type: 'Counter' }, { overrideStateDefaults: { s3: { count: 7 } } })
+		const runtime = createFixtureRuntime({ id: 's3', type: 'Counter' }, { s3: { count: 7 } })
 		const { bridge } = mountWidgetBridge(runtime, 's3', CounterPlugin)
 		const { count } = bridge.useState()
 
@@ -57,7 +57,7 @@ describe('state conformance', () => {
 	})
 
 	it('accepts `null` as a Vue-boundary setter candidate, delegating rejection to the Runtime validator', async () => {
-		const runtime = createFixtureRuntime({ id: 's4', type: 'Counter' }, { overrideStateDefaults: { s4: { count: 3 } } })
+		const runtime = createFixtureRuntime({ id: 's4', type: 'Counter' }, { s4: { count: 3 } })
 		const { bridge } = mountWidgetBridge(runtime, 's4', CounterPlugin)
 		const { count } = bridge.useState()
 

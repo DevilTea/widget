@@ -129,10 +129,10 @@ describe('resetState', () => {
 			.toEqual([])
 	})
 
-	it('restores the overridden initial value, not the plugin default', () => {
-		const options = { overrideStateDefaults: { root: { withDefault: 5, plain: 'seed' } } }
-		const fresh = blueprint.createRuntime(options)
-		const reused = blueprint.createRuntime(options)
+	it('goes back to the creation outcome, not to the values loadState() set', () => {
+		const fresh = blueprint.createRuntime()
+		const reused = blueprint.createRuntime()
+		reused.loadState({ root: { withDefault: 5, plain: 'seed' } })
 		mutate(reused)
 
 		reused.resetState()
@@ -140,7 +140,7 @@ describe('resetState', () => {
 		expect(snapshot(reused))
 			.toEqual(snapshot(fresh))
 		expect(snapshot(reused).values.slice(0, 2))
-			.toEqual(['seed', 5])
+			.toEqual([null, 1])
 	})
 
 	it('does not run validate', () => {
@@ -252,9 +252,9 @@ describe('runtimeWidget.resetState', () => {
 	}
 
 	it('restores only that widget\'s State members to their initialization outcome', () => {
-		const options = { overrideStateDefaults: { first: { withDefault: 5 } } }
-		const fresh = groupBlueprint.createRuntime(options)
-		const reused = groupBlueprint.createRuntime(options)
+		const fresh = groupBlueprint.createRuntime()
+		const reused = groupBlueprint.createRuntime()
+		reused.loadState({ first: { withDefault: 5 } })
 		mutateWidget(reused, 'first')
 		mutateWidget(reused, 'second')
 		const secondBefore = snapshotOf(reused, 'second')
@@ -265,7 +265,7 @@ describe('runtimeWidget.resetState', () => {
 		expect(snapshotOf(reused, 'first'))
 			.toEqual(snapshotOf(fresh, 'first'))
 		expect(snapshotOf(reused, 'first').values)
-			.toEqual([null, 5, null])
+			.toEqual([null, 1, null])
 		expect(snapshotOf(reused, 'second'))
 			.toEqual(secondBefore)
 		expect(snapshotOf(reused, 'second').values)

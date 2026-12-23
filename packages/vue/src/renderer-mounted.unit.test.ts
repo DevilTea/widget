@@ -38,12 +38,10 @@ const WidgetRenderer = createWidgetVueRenderer(fixtureSystem, renderers =>
 describe('renderer / topology — mounted conformance', () => {
 	it('renders the recursive WidgetSlot topology, exact renderer per plugin type, in semantic child order', () => {
 		const runtime = createFixtureRuntime(topologyDefinition, {
-			overrideStateDefaults: {
-				'leaf-a': { label: 'A' },
-				'leaf-b': { label: 'B' },
-				'nested-leaf': { label: 'NESTED' },
-				'nested-slot-one-leaf': { label: 'SLOT-ONE' },
-			},
+			'leaf-a': { label: 'A' },
+			'leaf-b': { label: 'B' },
+			'nested-leaf': { label: 'NESTED' },
+			'nested-slot-one-leaf': { label: 'SLOT-ONE' },
 		})
 
 		const wrapper = mount(WidgetRenderer, { props: { runtime } })
@@ -103,10 +101,8 @@ describe('renderer / topology — mounted conformance', () => {
 			},
 		}
 		const runtime = createFixtureRuntime(definition, {
-			overrideStateDefaults: {
-				'counter-outer': { count: 1 },
-				'counter-inner': { count: 100 },
-			},
+			'counter-outer': { count: 1 },
+			'counter-inner': { count: 100 },
 		})
 
 		const wrapper = mount(WidgetRenderer, { props: { runtime } })
@@ -162,9 +158,7 @@ describe('renderer / topology — mounted conformance', () => {
 
 	it('updates mounted DOM when a pure-State widget state changes in the Runtime', async () => {
 		const runtime = createFixtureRuntime({ id: 'leaf-root', type: 'Leaf' }, {
-			overrideStateDefaults: {
-				'leaf-root': { label: 'initial-label' },
-			},
+			'leaf-root': { label: 'initial-label' },
 		})
 
 		const wrapper = mount(WidgetRenderer, { props: { runtime } })

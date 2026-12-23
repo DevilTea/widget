@@ -61,15 +61,11 @@ describe('state authoring metadata', () => {
 		}
 	})
 
-	it('does not change the lower-level overrideStateDefaults runtime contract', () => {
+	it('does not restrict what loadState() may set', () => {
 		const blueprint = createValidBlueprint()
-		const runtime = blueprint.createRuntime({
-			overrideStateDefaults: {
-				root: {
-					internal: 42,
-				},
-			},
-		})
+		const runtime = blueprint.createRuntime()
+		expect(runtime.loadState({ root: { internal: 42 } }))
+			.toEqual([])
 		const widget = runtime.getWidget('root')
 		if (widget === null)
 			throw new Error('test fixture: expected runtime root')

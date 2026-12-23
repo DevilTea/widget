@@ -8,7 +8,7 @@ export default defineConfig({
 	themeConfig: {
 		nav: [
 			{ text: 'Packages', link: '/packages/' },
-			{ text: 'Migration', link: '/migration/0.4' },
+			{ text: 'Migration', link: '/migration/0.5' },
 			{ text: 'Widget Lab', link: '/lab/', target: '_self' },
 		],
 		sidebar: {
@@ -31,6 +31,7 @@ export default defineConfig({
 						{ text: 'From 0.1 to 0.2', link: '/migration/0.2' },
 						{ text: 'From 0.2 to 0.3', link: '/migration/0.3' },
 						{ text: 'From 0.3 to 0.4', link: '/migration/0.4' },
+						{ text: 'From 0.4 to 0.5', link: '/migration/0.5' },
 					],
 				},
 			],

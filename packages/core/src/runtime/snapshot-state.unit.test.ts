@@ -1,6 +1,6 @@
 /**
  * Conformance coverage for `WidgetSystemRuntime.snapshotState()`: the current value of every State
- * member in exactly the shape `overrideStateDefaults` accepts, so a host can carry State over to a new
+ * member in exactly the shape `loadState()` accepts, so a host can carry State over to a new
  * Runtime (for example after a structural edit produced a new Blueprint) without Core migrating it.
  */
 
@@ -78,6 +78,27 @@ function mutate(runtime: ReturnType<typeof blueprint.createRuntime>) {
 	formWidget(runtime, '__proto__').state.count.set(9)
 }
 
+/** Two widgets whose one State has a default and accepts `null`; the second one is cleared. */
+function clearedForm() {
+	const clearable = createWidgetPlugin('clearable')
+		.description(undocumented)
+		.interfaces<{ slots: { children: WidgetChild }, state: { label: string | null } }>()
+		.slots({ children: { description: undocumented } })
+		.state(state => state.label({
+			description: undocumented,
+			validate: (input): input is string | null => input === null || typeof input === 'string',
+			default: () => 'initial',
+		}))
+		.done()
+	const clearableBlueprint = createWidgetSystem({ plugins: [clearable, note] })
+		.createBlueprint({ id: 'root', type: 'clearable', slots: { children: [{ id: 'empty', type: 'clearable' }, { id: 'note', type: 'note' }] } })
+	if (clearableBlueprint.status !== 'valid')
+		throw new Error('fixture setup error: expected a valid Blueprint')
+	const runtime = clearableBlueprint.createRuntime()
+	runtime.loadState({ root: { label: 'kept' }, empty: { label: null } })
+	return { runtime, blueprint: { createRuntime: () => clearableBlueprint.createRuntime() as any } }
+}
+
 describe('snapshotState', () => {
 	it('returns every non-null State value keyed by widget id and member key', () => {
 		const runtime = blueprint.createRuntime()
@@ -106,8 +127,7 @@ describe('snapshotState', () => {
 	})
 
 	it('omits widgets with no non-null State value and widgets without the state capability', () => {
-		// Rejected overrides leave those members `null` (an invalid override does not fall back).
-		const runtime = blueprint.createRuntime({ overrideStateDefaults: { empty: { label: null, count: null, payload: null } } })
+		const { runtime } = clearedForm()
 
 		const snapshot = runtime.snapshotState()
 
@@ -115,6 +135,26 @@ describe('snapshotState', () => {
 			.toBe(false)
 		expect(Object.hasOwn(snapshot, 'note'))
 			.toBe(false)
+	})
+
+	it('includeNull also lists null values, so that a cleared State with a default is restored as cleared', () => {
+		const { runtime, blueprint: clearable } = clearedForm()
+
+		expect(runtime.snapshotState({ includeNull: true }))
+			.toEqual({ root: { label: 'kept' }, empty: { label: null } })
+		expect(runtime.snapshotState({ includeNull: false }))
+			.toEqual(runtime.snapshotState())
+
+		const restored = (snapshot: Record<string, Record<string, unknown>>) => {
+			const next = clearable.createRuntime()
+			expect(next.loadState(snapshot))
+				.toEqual([])
+			return next.getWidget('empty')!.state.label.get()
+		}
+		expect(restored(runtime.snapshotState({ includeNull: true })))
+			.toBe(null)
+		expect(restored(runtime.snapshotState()))
+			.toBe('initial')
 	})
 
 	it('returns a fresh object owned by the caller', () => {
@@ -135,12 +175,14 @@ describe('snapshotState', () => {
 			.toBe(true)
 	})
 
-	it('round-trips through overrideStateDefaults with no Runtime-level diagnostics', () => {
+	it('round-trips through loadState() with no diagnostics', () => {
 		const old = blueprint.createRuntime()
 		mutate(old)
 
-		const next = blueprint.createRuntime({ overrideStateDefaults: old.snapshotState() })
+		const next = blueprint.createRuntime()
 
+		expect(next.loadState(old.snapshotState()))
+			.toEqual([])
 		expect(next.getDiagnostics())
 			.toEqual([])
 		for (const id of ['root', '__proto__', 'empty']) {

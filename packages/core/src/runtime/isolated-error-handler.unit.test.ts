@@ -144,7 +144,8 @@ function createChain(length = 10) {
 	}
 	const emitter = (i: number) => getWidgetEventEmitter(runtime, link(i))!
 	const fresh = () => {
-		const reference = blueprint.createRuntime({ overrideStateDefaults: runtime.snapshotState() })
+		const reference = blueprint.createRuntime()
+		reference.loadState(runtime.snapshotState())
 		return (i: number) => {
 			const widget = reference.getWidget(`l${i}`)
 			if (widget?.type !== 'link')

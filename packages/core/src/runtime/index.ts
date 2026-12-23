@@ -1,33 +1,36 @@
 /**
  * Runtime factory.
  *
- * Builds an executable `WidgetSystemRuntime` from a valid Blueprint's compiled internals: initializes
- * state (override > default > null precedence, both validated through the same authoritative
- * `attemptSet`), materializes dependency callables, creates Property/Method primitives, assembles
- * RuntimeWidget objects and wires the deterministic aggregate.
+ * Builds an executable `WidgetSystemRuntime` from a valid Blueprint's compiled internals: initializes state
+ * (its `default`, validated through the authoritative `attemptSet`, else `null`), materializes dependency
+ * callables, creates Property/Method primitives, assembles RuntimeWidget objects and wires the
+ * deterministic aggregate.
  *
  * Normative contract: DevilTea/widget Discussion #12, Core composition architecture topic. Historical source (migrated): diagnostic #10 consolidated handoff §11 (Runtime creation/initialization pipeline).
  */
 
+import type { LoadStateDiagnostic } from '../diagnostic'
 import type {
 	CompiledBlueprint,
-	CreateWidgetSystemRuntimeOptions,
 	InternalNodeId,
+	SnapshotStateOptions,
 	ValidWidgetSystemBlueprint,
 	WidgetSystemRuntime,
 } from '../internal/contract'
 import type { AnyWidgetPluginTuple } from '../plugin'
 import type { WidgetId, WidgetMemberKey } from '../types'
 import type { PrimitiveRegistryEntry } from './deps'
+import { startBatch } from 'alien-signals'
 import { readCompiledBlueprint } from '../internal/contract'
 import { readWidgetPluginDefinition } from '../plugin'
+import { endBatchDeferringFlush, runRuntimeWrite } from './adapter'
 import { createRuntimeAggregate } from './aggregate'
 import { buildBlueprintView } from './blueprint-view'
 import { callbackScope, createCallbackOwner, createRuntimeContext } from './context'
 import { createEventPrimitive } from './event'
 import { runtimeInternals } from './internals'
+import { resolveStateValues } from './load-state'
 import { createMethodPrimitive } from './method'
-import { resolveStateOverrides } from './override'
 import { createPropertyPrimitive } from './property'
 import { createStateLedger, createStatePrimitive, restoreInitialState } from './state'
 import { assertSyncValue } from './sync'
@@ -47,7 +50,6 @@ function defineOwnValue(record: Record<string, unknown>, key: string, value: unk
 
 export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 	blueprint: ValidWidgetSystemBlueprint<Plugins>,
-	options?: CreateWidgetSystemRuntimeOptions,
 ): WidgetSystemRuntime<Plugins> {
 	const compiled: CompiledBlueprint<Plugins> = readCompiledBlueprint(blueprint)
 	const context = createRuntimeContext()
@@ -62,10 +64,8 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 		events: Map<string, ReturnType<typeof createEventPrimitive>>
 	}>()
 
-	// The override topology diagnostics (step 4) depend on no primitive, so they are resolved up front:
-	// the live diagnostic aggregate (step 8) has to exist before the primitives that report into it.
-	const overrideResolution = resolveStateOverrides(compiled, options?.overrideStateDefaults)
-	const aggregate = createRuntimeAggregate(context, compiled, registry, overrideResolution.runtimeLevelDiagnostics)
+	// The live diagnostic aggregate has to exist before the primitives that report into it.
+	const aggregate = createRuntimeAggregate(context, compiled, registry)
 	// One commit hook and one config fragment getter per widget, shared by all of its primitives.
 	const commitHooks: Array<() => void> = []
 	const configFragments: Array<() => Record<string, unknown>> = []
@@ -124,8 +124,7 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 		stateEnd[nodeId] = stateLedger.states.length
 	}
 
-	// 3. Apply override/default precedence through authoritative validation (4. the override topology
-	// runtime-level diagnostics were collected above).
+	// 3. Initialize every State to its `default`, through authoritative validation, else leave it `null`.
 	for (let nodeId = 0; nodeId < compiled.nodes.length; nodeId++) {
 		const node = compiled.nodes[nodeId]
 		if (node === undefined || !node.resolved)
@@ -136,7 +135,6 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 			continue
 
 		const buildConfigFragment = configFragments[nodeId]!
-		const overrides = overrideResolution.candidatesByNodeId.get(nodeId)
 
 		for (const member of node.state.values()) {
 			const { key } = member
@@ -144,14 +142,8 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 			if (primitive === undefined)
 				continue
 
-			let hasCandidate = false
-			let candidate: unknown
-
-			if (overrides?.has(key)) {
-				candidate = overrides.get(key)
-				hasCandidate = true
-			}
-			else if (member.definition.default) {
+			if (member.definition.default) {
+				let candidate: unknown
 				// `default` owns no dependency or `emit` callables: a Runtime created while a Method runs must
 				// not let it use that Method's (see `callbackScope`).
 				// (`runOutsideCallbacks` inlined: no closure per defaulted State.)
@@ -164,16 +156,13 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 					callbackScope.owner = previousOwner
 				}
 				assertSyncValue(candidate, 'State', key, 'default')
-				hasCandidate = true
-			}
-
-			if (hasCandidate)
 				primitive.internal.attemptSet(candidate)
+			}
 			primitive.internal.captureInitial()
 		}
 	}
 
-	// 5. Create the property computed/diagnostics + 6. method wrappers. Each member materializes its
+	// 4. Create the property computed/diagnostics + 5. method wrappers. Each member materializes its
 	// dependency callables from the compiled tree on its first evaluation or invocation.
 	for (let nodeId = 0; nodeId < compiled.nodes.length; nodeId++) {
 		const node = compiled.nodes[nodeId]
@@ -233,7 +222,7 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 		}
 	}
 
-	// 8. Build the RuntimeWidgets (the live Runtime-level diagnostic aggregate was created up front).
+	// 6. Build the RuntimeWidgets (the live Runtime-level diagnostic aggregate was created up front).
 	const runtimeWidgetsByNodeId = new Map<InternalNodeId, unknown>()
 	const nodeIdByRuntimeWidget = new Map<object, InternalNodeId>()
 	for (let nodeId = 0; nodeId < compiled.nodes.length; nodeId++) {
@@ -263,8 +252,26 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 		restoreInitialState(context, stateLedger, 0, stateLedger.states.length)
 	}
 
-	function snapshotState(): Record<WidgetId, Record<WidgetMemberKey, unknown>> {
+	function loadState(values: Readonly<Record<WidgetId, Readonly<Record<WidgetMemberKey, unknown>>>>): readonly LoadStateDiagnostic[] {
 		context.assertActive()
+		// Everything the caller passed is read before the first write.
+		const { candidates, diagnostics } = resolveStateValues(compiled, values)
+		runRuntimeWrite(() => {
+			startBatch()
+			try {
+				for (const { nodeId, key, value } of candidates)
+					registry.get(nodeId)!.state.get(key)!.internal.attemptSet(value)
+			}
+			finally {
+				endBatchDeferringFlush()
+			}
+		})
+		return diagnostics
+	}
+
+	function snapshotState(options?: SnapshotStateOptions): Record<WidgetId, Record<WidgetMemberKey, unknown>> {
+		context.assertActive()
+		const includeNull = options?.includeNull === true
 		// Plain objects owned by the caller. Keys are arbitrary strings (`__proto__` included), so they are
 		// always own data properties (see `defineOwnValue`).
 		const snapshot: Record<WidgetId, Record<WidgetMemberKey, unknown>> = {}
@@ -277,7 +284,7 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 			let values: Record<WidgetMemberKey, unknown> | null = null
 			for (const key of entry.state.keys()) {
 				const value = entry.state.get(key)!.internal.get()
-				if (value !== null)
+				if (includeNull || value !== null)
 					defineOwnValue(values ??= {}, key, value)
 			}
 			if (values !== null)
@@ -286,7 +293,7 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 		return snapshot
 	}
 
-	// 9. Finalize Runtime.
+	// 7. Finalize Runtime.
 	const runtime = {
 		blueprint,
 		get isDisposed() {
@@ -294,6 +301,7 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 		},
 		getWidget,
 		resetState,
+		loadState,
 		snapshotState,
 		getDiagnostics: aggregate.getDiagnostics,
 		subscribeDiagnostics: aggregate.subscribeDiagnostics,

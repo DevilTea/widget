@@ -44,7 +44,7 @@ describe('@deviltea/widget-vue/testing', () => {
 	})
 
 	it('renders the component in the given widget\'s context against the real Runtime, mountable with plain Vue', () => {
-		const runtime = createFixtureRuntime({ id: 'c', type: 'Counter' }, { overrideStateDefaults: { c: { count: 4 } } })
+		const runtime = createFixtureRuntime({ id: 'c', type: 'Counter' }, { c: { count: 4 } })
 
 		const element = render(createWidgetTestHost(runtime, 'c', CounterRenderer))
 
@@ -56,7 +56,7 @@ describe('@deviltea/widget-vue/testing', () => {
 	})
 
 	it('targets any widget id, including a nested one', () => {
-		const runtime = createFixtureRuntime(topologyDefinition, { overrideStateDefaults: { 'nested-leaf': { label: 'NESTED' } } })
+		const runtime = createFixtureRuntime(topologyDefinition, { 'nested-leaf': { label: 'NESTED' } })
 
 		const element = render(createWidgetTestHost(runtime, 'nested-leaf', LeafRenderer))
 
@@ -66,7 +66,9 @@ describe('@deviltea/widget-vue/testing', () => {
 
 	it('renders slot children through the optional partial renderer map, and as nothing for unmapped types', () => {
 		const runtime = createFixtureRuntime(topologyDefinition, {
-			overrideStateDefaults: { 'leaf-a': { label: 'A' }, 'leaf-b': { label: 'B' }, 'nested-leaf': { label: 'NESTED' } },
+			'leaf-a': { label: 'A' },
+			'leaf-b': { label: 'B' },
+			'nested-leaf': { label: 'NESTED' },
 		})
 		const Section = defineComponent({
 			setup() {
@@ -93,7 +95,7 @@ describe('@deviltea/widget-vue/testing', () => {
 	})
 
 	it('renders the tested widget with the given component even when its own type is also mapped for children', () => {
-		const runtime = createFixtureRuntime(topologyDefinition, { overrideStateDefaults: { 'nested-leaf': { label: 'NESTED' } } })
+		const runtime = createFixtureRuntime(topologyDefinition, { 'nested-leaf': { label: 'NESTED' } })
 		const Mapped = defineComponent(() => () => h('i', 'mapped'))
 		const Section = defineComponent({
 			setup() {

@@ -16,7 +16,7 @@ Workloads, on the standard 8-ary tree fixture (100 and 1 000 widgets by default)
 | --- | --- |
 | `compile` | `system.createBlueprint(source)` |
 | `createRuntime` | `blueprint.createRuntime()` (the Runtimes of a batch are disposed after the clock stops) |
-| `embedded.create-per-input` | per input: `createRuntime({ overrideStateDefaults })`, 3 Methods, 4 Property reads, `dispose()` |
+| `embedded.create-per-input` | per input: `createRuntime()` and `loadState()` (the `overrideStateDefaults` option on refs before 0.5), 3 Methods, 4 Property reads, `dispose()` |
 | `embedded.reuse-resetState` | per input: `resetState()`, the same values by State writes, 3 Methods, 4 Property reads |
 | `resetState` | `runtime.resetState()` after 10 State writes (the writes are outside the clock) |
 | `snapshotState` | `runtime.snapshotState()` |
