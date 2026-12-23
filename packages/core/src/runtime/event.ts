@@ -4,7 +4,8 @@
  * Event delivery deliberately does not use alien-signals: it is synchronous and depth-first, with the
  * listener list snapshotted at emit start and inspection listeners first. Like every other external
  * listener, a throwing public event listener is isolated — reported outside the emit, never aborting the
- * remaining listeners or the emitting Method (amends Discussion #12 C0R154, which propagated it).
+ * remaining listeners or the emitting Method (Discussion #12,
+ * https://github.com/DevilTea/widget/discussions/12#discussioncomment-19570145, point 1; before, it propagated).
  *
  * Because of that isolation a listener that re-invokes the emitting Method would not fail fast: each
  * nesting level would retry its remaining listeners after the deeper one failed. A non-semantic

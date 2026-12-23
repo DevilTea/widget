@@ -1,10 +1,10 @@
 /**
  * Conformance coverage for `WidgetSystemRuntime.resetState()`.
  *
- * Normative source: Discussion #12 C0 amendment "Runtime reuse: `resetState()`, callback-context
- * lifetime and `createBlueprintFromJson`". After a reset, every State member carries the same value and
- * diagnostic snapshot as in a Runtime freshly created from the same Blueprint and options, `validate` is
- * not re-run, and the writes form one batch.
+ * Normative source: Discussion #12, "Runtime reuse: `resetState()`, callback-context lifetime, and
+ * `createBlueprintFromJson`" (https://github.com/DevilTea/widget/discussions/12#discussioncomment-19092985).
+ * After a reset, every State member carries the same value and diagnostic snapshot as in a Runtime freshly
+ * created from the same Blueprint and options, `validate` is not re-run, and the writes form one batch.
  */
 
 import type { WidgetInterfaces } from '../index'

@@ -2093,18 +2093,11 @@ It is explicitly telemetry: no persistence, replay, restore, redo, collaboration
 history semantics may be added (an "Undo last change" commit is just another observed commit, origin `undo`). Runtime/Preview behavior, revision-scoped focus, Author recovery,
 Blueprint/Runtime separation, Dependencies, and Implementation entry points remain unchanged.
 
-## Active follow-up backlog
+## Follow-up work
 
-Post-convergence usability/hardening work is tracked on GitHub; read the issue before working in its
-area, and keep implementation truth in those threads rather than expanding this file:
-
-- `DevilTea/deviltea-labs#25` — guided onboarding/tutorial + curated widget/component implementation source explorer;
-- `DevilTea/deviltea-labs#26` — Survey semantic presentation correctness (result freshness, failed-Property display,
-  dependency-issue propagation);
-- `DevilTea/deviltea-labs#27` — Graph/workbench correctness and recovery;
-- `DevilTea/deviltea-labs#28` — real-browser contract tests + baseline accessibility semantics;
-- `DevilTea/deviltea-labs#29` — this document's current-state refresh;
-- `DevilTea/deviltea-labs#30` — self-contained deployment / Monaco self-hosting / lazy-loading policy.
+Open Lab work is tracked in `DevilTea/widget` Issues; read the issue before working in its area, and keep its
+progress there rather than in this file. The `DevilTea/deviltea-labs#25`–`#30` references in this file are finished work from
+before the repository split and only say where a rule came from.
 
 ## Testing
 
@@ -2118,11 +2111,10 @@ browser/workbench/DOM/focus/integration behavior -> narrow real-browser contract
 Unit tests are colocated `*.unit.test.ts` against real `@deviltea/widget-core` fixtures (no mocked
 core): `src/lab/`, `src/graph/`, `src/runtime-inspector/`, `src/implementation/`, `src/sandbox/`,
 `src/composables/`, and `src/showcases/**` (plugin semantics, preset validity, and selected renderer contracts via
-`@vue/test-utils` + `happy-dom`). The real-browser contract harness is being introduced by `DevilTea/deviltea-labs#28`;
-until it lands, workbench/editor/browser-integration behavior has no automated coverage here — do not
-compensate by writing broad DOM-simulation tests for it, and once the harness exists, put
-browser-semantics assertions (focus, keyboard navigation, dialog behavior) there instead of in
-happy-dom unit tests.
+`@vue/test-utils` + `happy-dom`). Workbench, editor and browser-integration behavior is covered by the
+Playwright suites: `e2e/` (`pnpm test:browser`) and, for the built Pages artifact, `e2e-pages/` (`pnpm test:pages`). Put
+browser-semantics assertions (focus, keyboard navigation, dialog behavior) there, not in happy-dom unit tests, and do
+not write broad DOM-simulation tests for them.
 
 Browser specs reach the header's menus only through the helpers in `e2e/fixtures.ts` (`selectShowcase`, `loadPreset`,
 `setTheme`, `setLocale`, `openDeveloperTool`, `chooseTutorialMenuItem`, `answerDraftGuard`, `openStatusDetails`,
