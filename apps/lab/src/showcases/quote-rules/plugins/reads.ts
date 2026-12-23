@@ -5,7 +5,7 @@
  * and the Graph show the whole pricing chain:
  *
  *   Item.line -> Quote.subtotalCents, Quote.totalQuantity
- *   Quote.subtotalCents, Quote.totalQuantity -> VolumeDiscount / RushSurcharge / Delivery `.adjustment`
+ *   Quote.subtotalCents, Quote.totalQuantity -> VolumeDiscount / RushSurcharge / Delivery `.adjustment` (Delivery through its own `free`)
  *   those adjustments -> Quote.taxableCents -> SalesTax.adjustment
  *   everything -> Quote.quote
  *

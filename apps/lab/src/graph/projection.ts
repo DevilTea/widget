@@ -48,7 +48,8 @@ function operationKindOf(operationType: 'state-get' | 'state-set' | 'property-ge
 
 interface DependencyOwner {
 	readonly ownerVertexId: string
-	readonly dependencies: readonly BlueprintInspectionDependency[]
+	/** Only a watcher's dependencies say whether they trigger it. */
+	readonly dependencies: readonly (BlueprintInspectionDependency & { readonly triggers?: boolean })[]
 }
 
 function collectOwners(node: ResolvedBlueprintInspectionNode): readonly DependencyOwner[] {
@@ -65,11 +66,17 @@ function collectOwners(node: ResolvedBlueprintInspectionNode): readonly Dependen
 			dependencies: method.dependencies,
 		})
 	}
+	for (const watcher of node.watchers) {
+		owners.push({
+			ownerVertexId: vertexId(node.nodeId, 'watcher', watcher.name),
+			dependencies: watcher.dependencies,
+		})
+	}
 	return owners
 }
 
 /**
- * Projects every recovered-and-resolved node's State/Property/Method members into semantic vertices,
+ * Projects every recovered-and-resolved node's State/Property/Method members and watchers into semantic vertices,
  * grouped by their owning widget cluster. Unresolved nodes own no members and contribute nothing (diagnostic
  * #13 Phase 5: "the graph must not invent a resolved target edge" extends to never fabricating member
  * vertices for a node the compiler could not resolve).
@@ -120,12 +127,22 @@ function projectClustersAndVertices(inspection: BlueprintInspection): { clusters
 				transitivelyEmits: method.transitivelyEmits,
 			})
 		}
+		for (const watcher of node.watchers) {
+			vertices.push({
+				id: vertexId(node.nodeId, 'watcher', watcher.name),
+				clusterId: id,
+				nodeId: node.nodeId,
+				kind: 'watcher',
+				name: watcher.name,
+				immediate: watcher.immediate,
+			})
+		}
 	}
 
 	return { clusters, vertices }
 }
 
-/** Projects every Property/Method member's `dependencies[]` into resolved edges or absent/invalid stubs. */
+/** Projects every Property/Method member's and watcher's `dependencies[]` into resolved edges or absent/invalid stubs. */
 function projectEdgesAndStubs(inspection: BlueprintInspection): { edges: GraphEdge[], stubs: GraphStub[] } {
 	const edges: GraphEdge[] = []
 	const stubs: GraphStub[] = []
@@ -148,6 +165,7 @@ function projectEdgesAndStubs(inspection: BlueprintInspection): { edges: GraphEd
 						path: dependency.path,
 						reference: dependency.reference,
 						invalidCycle: false,
+						...(dependency.triggers === true ? { triggers: true } : {}),
 					})
 					return
 				}

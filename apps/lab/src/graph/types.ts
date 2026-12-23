@@ -2,7 +2,7 @@
  * Widget Lab Dependency Graph — semantic graph projection types.
  *
  * Normative source: diagnostic #13 (Widget Lab Phase 5) comment "Dependency Graph semantic representation
- * — accepted". Widgets are visual clusters/namespaces; State/Property/Method members are the semantic
+ * — accepted". Widgets are visual clusters/namespaces; State/Property/Method members and watchers are the semantic
  * vertices. Edge direction is owner -> declared dependency target. This module owns only the Lab-local
  * projection shape; it is a pure readonly view over `@deviltea/widget-core/inspection` facts and never
  * recomputes anything core already decided (`transitivelyWrites`, `transitivelyEmits`, `invalidCycles`, dependency status).
@@ -11,7 +11,7 @@
 import type { BlueprintDependencyReference } from '@deviltea/widget-core'
 import type { InspectionNodeId } from '@deviltea/widget-core/inspection'
 
-export type GraphVertexKind = 'state' | 'property' | 'method'
+export type GraphVertexKind = 'state' | 'property' | 'method' | 'watcher'
 
 /** Projected edge operation label (diagnostic #13 Phase 5 "Dependency Graph semantic representation"). */
 export type GraphEdgeOperation = 'reads' | 'invokes' | 'writes'
@@ -27,7 +27,7 @@ export interface GraphCluster {
 	readonly label: string
 }
 
-/** One State/Property/Method member — the semantic graph vertex. */
+/** One State/Property/Method member or watcher — the semantic graph vertex. */
 export interface GraphVertex {
 	readonly id: string
 	readonly clusterId: string
@@ -38,6 +38,8 @@ export interface GraphVertex {
 	readonly transitivelyWrites?: boolean
 	/** Compiler-authoritative fact (emits an Event, itself or through the Methods it invokes), present only for `kind === 'method'`. Never recomputed by the Lab. */
 	readonly transitivelyEmits?: boolean
+	/** Whether the watcher also runs when a Runtime is created, present only for `kind === 'watcher'`. */
+	readonly immediate?: boolean
 }
 
 /** A `resolved` dependency: owner -> declared semantic member target. */
@@ -51,6 +53,8 @@ export interface GraphEdge {
 	readonly reference: BlueprintDependencyReference
 	/** True when both endpoints participate in the same `invalidCycles` SCC (core-authoritative overlay). */
 	readonly invalidCycle: boolean
+	/** `true` when the owner is a watcher and its `on` picked this dependency: a change of the target runs the watcher. */
+	readonly triggers?: boolean
 }
 
 /**

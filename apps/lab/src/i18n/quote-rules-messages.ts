@@ -32,7 +32,7 @@ export const zhTWQuoteRulesMessages: Readonly<Record<string, string>> = {
 	'See answers and quote in Selected widget': '在 Selected widget 查看 answers 與 quote',
 	'Rules are widgets': '規則就是 widget',
 	'Try it: switch on Rush production and choose Courier as the delivery method.': '試試看：開啟「急件加價」，並把運送方式選成「快遞配送」。',
-	'Each rule is its own plugin with its own State: Rush production owns enabled, Delivery owns method. The tax is applied last: Quote.taxableCents reads the discount, the rush surcharge and the delivery fee, and SalesTax.adjustment reads taxableCents. Core checks that chain for loops, and Relations shows it.': '每條規則都是自己的 plugin，擁有自己的 State：急件加價擁有 enabled，運送擁有 method。稅金最後才算：Quote.taxableCents 讀取折扣、急件加價和運費，SalesTax.adjustment 再讀取 taxableCents。Core 會檢查這條鏈有沒有迴圈，Relations 會把它畫出來。',
+	'Each rule is its own plugin with its own State: Rush production owns enabled, Delivery owns method. The tax is applied last: Quote.taxableCents reads the discount, the rush surcharge and the delivery fee, and SalesTax.adjustment reads taxableCents. Core checks that chain for loops, and Relations shows it. Delivery also has a watcher: when the subtotal reaches the free-courier amount it chooses Courier, and you can still change that.': '每條規則都是自己的 plugin，擁有自己的 State：急件加價擁有 enabled，運送擁有 method。稅金最後才算：Quote.taxableCents 讀取折扣、急件加價和運費，SalesTax.adjustment 再讀取 taxableCents。Core 會檢查這條鏈有沒有迴圈，Relations 會把它畫出來。',
 	'Follow the chain in Relations': '到 Relations 追蹤這條鏈',
 	'One schema, three jobs': '一份 schema，三種用途',
 	'Open Edit, then Structure, and look at the volume widget\'s config.': '打開「編輯」，再切到「結構」，看看 volume widget 的 config。',

@@ -18,6 +18,7 @@ export type InspectorFocusMember
 	= | { readonly type: 'state', readonly name: string }
 		| { readonly type: 'property', readonly name: string }
 		| { readonly type: 'method', readonly name: string }
+		| { readonly type: 'watcher', readonly name: string }
 
 export interface InspectorFocus {
 	readonly nodeId: InspectionNodeId

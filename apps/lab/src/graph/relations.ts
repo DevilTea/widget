@@ -21,6 +21,7 @@ export interface RelationsMemberIdentity {
 	readonly name: string
 	readonly transitivelyWrites?: boolean
 	readonly transitivelyEmits?: boolean
+	readonly immediate?: boolean
 	readonly invalidCycle?: boolean
 }
 
@@ -34,6 +35,7 @@ export interface RelationsWidgetIdentity {
 		readonly state: number
 		readonly property: number
 		readonly method: number
+		readonly watcher: number
 		readonly total: number
 	}
 	readonly members: readonly RelationsMemberIdentity[]
@@ -51,6 +53,8 @@ export interface RelationsDependencyRow {
 	readonly path: readonly (string | number)[]
 	readonly reference: BlueprintDependencyReference
 	readonly invalidCycle?: boolean
+	/** The dependency is one a watcher's `on` picked: a change of it runs the watcher. */
+	readonly triggers?: boolean
 	readonly resolved: boolean
 
 	/** Remote member if resolved */
@@ -99,6 +103,8 @@ export interface RelationsInternalDependency {
 	readonly path: readonly (string | number)[]
 	readonly reference: BlueprintDependencyReference
 	readonly invalidCycle?: boolean
+	/** The dependency is one a watcher's `on` picked: a change of it runs the watcher. */
+	readonly triggers?: boolean
 	readonly resolved: boolean
 	readonly stubStatus?: GraphStubStatus
 	readonly stubTarget?: {
@@ -165,6 +171,7 @@ function buildMemberIdentity(
 		name: vertex.name,
 		transitivelyWrites: vertex.transitivelyWrites,
 		transitivelyEmits: vertex.transitivelyEmits,
+		immediate: vertex.immediate,
 		invalidCycle: invalidCycleVertexIds.has(vertex.id),
 	}
 }
@@ -349,6 +356,7 @@ export function projectRelations(
 				path: edge.path,
 				reference: edge.reference,
 				invalidCycle: edge.invalidCycle,
+				triggers: edge.triggers,
 				resolved: true,
 				remoteMember: {
 					nodeId: sourceVertex.nodeId,
@@ -387,6 +395,7 @@ export function projectRelations(
 				path: edge.path,
 				reference: edge.reference,
 				invalidCycle: edge.invalidCycle,
+				triggers: edge.triggers,
 				resolved: true,
 				remoteMember: {
 					nodeId: targetVertex.nodeId,
@@ -461,6 +470,7 @@ export function projectRelations(
 	let stateCount = 0
 	let propCount = 0
 	let methodCount = 0
+	let watcherCount = 0
 	const members: RelationsMemberIdentity[] = []
 
 	for (const vertex of clusterVertices) {
@@ -470,6 +480,8 @@ export function projectRelations(
 			propCount++
 		else if (vertex.kind === 'method')
 			methodCount++
+		else if (vertex.kind === 'watcher')
+			watcherCount++
 
 		members.push(buildMemberIdentity(vertex, focusedCluster, graph.invalidCycleVertexIds))
 	}
@@ -484,6 +496,7 @@ export function projectRelations(
 			state: stateCount,
 			property: propCount,
 			method: methodCount,
+			watcher: watcherCount,
 			total: clusterVertices.length,
 		},
 		members: Object.freeze(members),
@@ -518,6 +531,7 @@ export function projectRelations(
 					path: edge.path,
 					reference: edge.reference,
 					invalidCycle: edge.invalidCycle,
+					triggers: edge.triggers,
 					resolved: true,
 				})
 			}
@@ -544,6 +558,7 @@ export function projectRelations(
 				path: edge.path,
 				reference: edge.reference,
 				invalidCycle: edge.invalidCycle,
+				triggers: edge.triggers,
 				resolved: true,
 				remoteMember: {
 					nodeId: sourceVertex.nodeId,
@@ -585,6 +600,7 @@ export function projectRelations(
 				path: edge.path,
 				reference: edge.reference,
 				invalidCycle: edge.invalidCycle,
+				triggers: edge.triggers,
 				resolved: true,
 				remoteMember: {
 					nodeId: targetVertex.nodeId,

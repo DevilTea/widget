@@ -3,6 +3,7 @@ import type { InspectionNodeId } from '@deviltea/widget-core/inspection'
 import type { RelationsViewModel } from '../../../graph/relations'
 import type { GraphVertexKind } from '../../../graph/types'
 import { useLabI18n } from '../../../composables/use-lab-i18n'
+import { memberKindShort } from '../../../graph/member-kind'
 import RelationsEmptyState from './RelationsEmptyState.vue'
 import RelationsGroupCard from './RelationsGroupCard.vue'
 
@@ -16,17 +17,6 @@ const emit = defineEmits<{
 }>()
 
 const i18n = useLabI18n()
-
-function memberKindShort(kind: GraphVertexKind): string {
-	switch (kind) {
-		case 'state':
-			return 'S'
-		case 'property':
-			return 'P'
-		case 'method':
-			return 'M'
-	}
-}
 </script>
 
 <template>
@@ -165,6 +155,14 @@ function memberKindShort(kind: GraphVertexKind): string {
 									{{ i18n.t('read-only') }}
 								</span>
 								<span
+									v-if="model.selectedMember.immediate"
+									data-testid="relations-immediate"
+									class="text-[11px] font-bold p-[1px_5px] rounded-[2px] border border-lab-border text-lab-text-muted"
+									:title="i18n.t('Also runs once when a Runtime is created')"
+								>
+									immediate
+								</span>
+								<span
 									v-if="model.selectedMember.invalidCycle"
 									class="text-[11px] font-bold p-[1px_5px] rounded-[2px] [background:color-mix(in_srgb,var(--lab-color-danger)_20%,transparent)] text-lab-danger [border:1px_solid_color-mix(in_srgb,var(--lab-color-danger)_40%,transparent)]"
 									:title="i18n.t('invalid evaluation cycle')"
@@ -214,6 +212,12 @@ function memberKindShort(kind: GraphVertexKind): string {
 									class="text-lab-accent"
 								>
 									M {{ model.selectedWidget.memberCounts.method }}
+								</span>
+								<span
+									v-if="model.selectedWidget.memberCounts.watcher"
+									class="text-lab-watcher"
+								>
+									R {{ model.selectedWidget.memberCounts.watcher }}
 								</span>
 								<span class="text-lab-text-muted ml-auto">
 									{{ model.selectedWidget.memberCounts.total }} {{ i18n.t('members') }}
@@ -335,6 +339,15 @@ function memberKindShort(kind: GraphVertexKind): string {
 										<span class="font-lab-mono">{{ item.stubTarget.memberName }}</span>
 										<span class="text-[11px] text-lab-danger font-semibold">{{ i18n.t('unresolved') }}</span>
 									</span>
+
+									<span
+										v-if="item.triggers"
+										data-testid="relations-trigger"
+										class="text-lab-watcher text-[11px]"
+										:title="i18n.t('A change of this value runs the watcher')"
+									>
+										{{ i18n.t('trigger') }}
+									</span>
 								</div>
 							</div>
 						</div>
@@ -445,5 +458,10 @@ function memberKindShort(kind: GraphVertexKind): string {
 .relations-kind-badge--method {
 	border: 1.5px solid var(--lab-color-accent);
 	color: var(--lab-color-accent);
+}
+
+.relations-kind-badge--watcher {
+	border: 1.5px solid var(--lab-color-watcher);
+	color: var(--lab-color-watcher);
 }
 </style>

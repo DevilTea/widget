@@ -23,6 +23,7 @@ export interface MemberCounts {
 	readonly state: number
 	readonly property: number
 	readonly method: number
+	readonly watcher: number
 	readonly total: number
 }
 
@@ -31,6 +32,7 @@ export interface GraphNodeData {
 	readonly label: string
 	readonly transitivelyWrites?: boolean
 	readonly transitivelyEmits?: boolean
+	readonly immediate?: boolean
 	readonly invalidCycle?: boolean
 	readonly stubStatus?: GraphStubStatus
 	readonly isExpanded?: boolean
@@ -83,6 +85,8 @@ export interface GraphEdgeData {
 	/** Both ends in words (`#sessions`, `#mode.value`, `invalid`): the accessible name of the edge is built from them (`graph/edge-a11y.ts`). */
 	readonly sourceName?: string
 	readonly targetName?: string
+	/** A change of the target runs the watcher that declares this dependency (`GraphEdge.triggers`). */
+	readonly triggers?: boolean
 	readonly operation: GraphEdgeOperation
 	/** Dependency-container path (diagnostic #13 Phase 5: belongs in edge details, never on the canvas). */
 	readonly path: readonly (string | number)[]
@@ -266,6 +270,7 @@ export function toVueFlow(
 		let stateCount = 0
 		let propertyCount = 0
 		let methodCount = 0
+		let watcherCount = 0
 		for (const v of clusterMembers) {
 			if (v.kind === 'state')
 				stateCount++
@@ -273,6 +278,8 @@ export function toVueFlow(
 				propertyCount++
 			else if (v.kind === 'method')
 				methodCount++
+			else if (v.kind === 'watcher')
+				watcherCount++
 		}
 
 		nodes.push({
@@ -291,6 +298,7 @@ export function toVueFlow(
 					state: stateCount,
 					property: propertyCount,
 					method: methodCount,
+					watcher: watcherCount,
 					total: clusterMembers.length,
 				},
 				hasInvalidCycle,
@@ -325,6 +333,7 @@ export function toVueFlow(
 				label: vertex.name,
 				transitivelyWrites: vertex.transitivelyWrites,
 				transitivelyEmits: vertex.transitivelyEmits,
+				immediate: vertex.immediate,
 				invalidCycle: graph.invalidCycleVertexIds.has(vertex.id),
 				isFocused,
 				isDimmed,
@@ -378,7 +387,7 @@ export function toVueFlow(
 			label: edge.operation,
 			ariaLabel: edge.operation,
 			class: `graph-edge graph-edge--${edge.operation}${edge.invalidCycle ? ' graph-edge--invalid-cycle' : ''}${isDimmed ? ' graph-edge--dimmed' : ''}${relationClass(relation)}`,
-			data: { operation: edge.operation, path: edge.path, reference: edge.reference, invalidCycle: edge.invalidCycle, isDimmed, route: layout.edges?.get(edge.id), arrow: arrowKindOf(edge.operation, edge.invalidCycle, relation), relation, otherEnd: related?.otherEnd, sourceName: nameOf(edge.sourceVertexId), targetName: nameOf(edge.targetVertexId) },
+			data: { operation: edge.operation, path: edge.path, reference: edge.reference, invalidCycle: edge.invalidCycle, triggers: edge.triggers, isDimmed, route: layout.edges?.get(edge.id), arrow: arrowKindOf(edge.operation, edge.invalidCycle, relation), relation, otherEnd: related?.otherEnd, sourceName: nameOf(edge.sourceVertexId), targetName: nameOf(edge.targetVertexId) },
 			selectable: true,
 			updatable: false,
 			focusable: true,

@@ -218,6 +218,7 @@
 	--color-lab-danger: var(--lab-color-danger);
 	--color-lab-warning: var(--lab-color-warning);
 	--color-lab-ok: var(--lab-color-ok);
+	--color-lab-watcher: var(--lab-color-watcher);
 	--radius-lab: var(--lab-radius);
 	--font-lab-mono: var(--lab-font-mono);
 	--font-lab-sans: var(--lab-font-sans);

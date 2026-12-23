@@ -98,6 +98,7 @@ in the Preview and in a Web Worker that stands in for a backend. What it shows, 
 | A schema library through Standard Schema | Valibot schemas validate every config and the State a customer writes; `guard()` (`standard-schema.ts`) turns each issue into a Core diagnostic with the library's own message | Preset "Invalid config": Problems lists six located diagnostics with Valibot's messages, verbatim; a quantity of 0 in the Preview is refused and the old value stays |
 | Config JSON Schema | each plugin's `config.schema` is the same Valibot schema object's JSON Schema (`~standard.jsonSchema`) | Edit > Structure: a list of tiers with Add and Remove, number boxes, a switch and a choice list; the Catalog (Edit > Browse widget types): the schema |
 | The isolated-exception receiver | `VolumeDiscount` has a deliberate defect: below its first tier its `compute` throws. Core isolates the exception, and the Preview installs `setIsolatedErrorHandler` and lists it | Preset "Buggy rule": set the A5 flyers quantity to 50 (with the poster that is 52 pieces, below the first tier, 100; any flyers quantity up to 97 does it). The page keeps the last amounts and says so; "Isolated exceptions" names the rule. The Lab cannot show it: Runtime and Selected widget keep the Property's last completed value |
+| A watcher | `Delivery`'s watcher `preselect` reads its own Property `free` and sets State `method`: to `courier` when the courier becomes free, back to `pickup` when it stops. In between the customer's own choice stands | Preview: set the poster's quantity to 9 (the subtotal passes €200.00) and Delivery changes to courier; Dependencies > Relations on `delivery`: `preselect` (R) reads `free`, marked "trigger", and writes `method` |
 | Property chains and `resetState` | `Item.line` -> `Quote.subtotalCents` -> the rules' `adjustment` -> `Quote.taxableCents` -> `SalesTax.adjustment` -> `Quote.quote`; "Start over" is `runtime.resetState()` | Dependencies > Relations / Graph; the Preview |
 
 The presets are `quote-default`, `quote-invalid` and `quote-buggy-rule`. The tutorial rail has a tour for the showcase (en and zh-TW).
@@ -249,7 +250,7 @@ Relations; the Graph is one click away.
 ## Dependency Graph
 
 `src/graph/` projects `@deviltea/widget-core/inspection` compile-time facts into a Lab-owned semantic
-graph (widgets as visual clusters, State/Property/Method members as vertices, dependency
+graph (widgets as visual clusters, State/Property/Method members and watchers as vertices, dependency
 resolved/absent/invalid status as edges/reference stubs), then lays it out through ELK Layered and
 renders it read-only through Vue Flow:
 

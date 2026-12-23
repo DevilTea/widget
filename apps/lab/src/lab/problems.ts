@@ -59,9 +59,9 @@ export interface LabProblem {
 	/** Syntax problems only: the text that failed to parse, so the offset in the message maps onto it. */
 	readonly syntaxSourceText: string | null
 	/**
-	 * Only for a `property-evaluation-cycle` diagnostic: which cycle it belongs to. Core shares one `related` list
-	 * between every diagnostic of a cycle, so the list's identity names the cycle; `members` is that list as
-	 * `id.member` labels, in Core's member order. Presentation only: the row's own code and message stay Core's.
+	 * Only for a `property-evaluation-cycle` or `watcher-cycle` diagnostic: which cycle it belongs to. Core shares one list
+	 * (`related`, for watchers the steps in `cycle`) between the diagnostics of a cycle, so the list's identity names the
+	 * cycle; `members` is that list as `id.member` labels, in Core's order. Presentation only: the row's own code and message stay Core's.
 	 */
 	readonly cycle: LabProblemCycle | null
 }
@@ -74,14 +74,16 @@ export interface LabProblemLocation {
 export interface LabProblemCycle {
 	/** Stable within one list: the position of the cycle's first diagnostic. */
 	readonly id: string
-	/** Every member of the cycle (properties and methods), `widgetId.memberName`, in Core's order. */
+	/** The code every diagnostic of the cycle has. */
+	readonly code: 'property-evaluation-cycle' | 'watcher-cycle'
+	/** Every member of the cycle (properties and methods, or the watchers), `widgetId.memberName`, in Core's order. */
 	readonly members: readonly string[]
 }
 
-/** One entry of the Problems list: a single problem, or several diagnostics of the same evaluation cycle shown as one. */
+/** One entry of the Problems list: a single problem, or several diagnostics of the same cycle shown as one. */
 export type LabProblemEntry
 	= | { readonly kind: 'problem', readonly key: string, readonly problem: LabProblem }
-		| { readonly kind: 'cycle', readonly key: string, readonly members: readonly string[], readonly problems: readonly LabProblem[] }
+		| { readonly kind: 'cycle', readonly key: string, readonly code: LabProblemCycle['code'], readonly members: readonly string[], readonly problems: readonly LabProblem[] }
 
 function jsonSegments(path: readonly PropertyKey[] | undefined): JsonPathSegment[] {
 	return path === undefined ? [] : path.filter((segment): segment is JsonPathSegment => typeof segment !== 'symbol')
@@ -230,16 +232,19 @@ export function collectProblems(
 			cycle: null,
 		})
 	}
-	// Core shares one `related` list between the diagnostics of a cycle; its identity is the cycle's identity.
+	// Core shares one list between the diagnostics of a cycle; its identity is the cycle's identity.
 	const cycles = new Map<object, LabProblemCycle>()
 	blueprint.diagnostics.forEach((diagnostic, index) => {
 		const location = diagnostic.location
 		let cycle: LabProblemCycle | null = null
-		if (diagnostic.code === 'property-evaluation-cycle') {
-			cycle = cycles.get(diagnostic.related) ?? null
+		if (diagnostic.code === 'property-evaluation-cycle' || diagnostic.code === 'watcher-cycle') {
+			const [shared, members] = diagnostic.code === 'watcher-cycle'
+				? [diagnostic.cycle, diagnostic.cycle.map(step => step.reader)]
+				: [diagnostic.related, diagnostic.related]
+			cycle = cycles.get(shared) ?? null
 			if (cycle === null) {
-				cycle = { id: `cycle-${index}`, members: diagnostic.related.map(related => cycleMemberLabel(related, inspection)) }
-				cycles.set(diagnostic.related, cycle)
+				cycle = { id: `cycle-${index}`, code: diagnostic.code, members: members.map(member => cycleMemberLabel(member, inspection)) }
+				cycles.set(shared, cycle)
 			}
 		}
 		const nodeId = location.type === 'source' ? null : inspection.getNodeId(location.node)
@@ -344,7 +349,7 @@ function claimsConfigPath(path: readonly JsonPathSegment[], childKeys: readonly 
 }
 
 /**
- * The rows the Problems list shows: every problem as it is, except that the diagnostics of one evaluation cycle
+ * The rows the Problems list shows: every problem as it is, except that the diagnostics of one cycle
  * (two or more) become a single `cycle` entry that lists its members. The diagnostics themselves are untouched and
  * the list still counts them one by one; only the presentation is grouped. Order follows the first member of each
  * group.
@@ -367,7 +372,7 @@ export function groupProblems(problems: readonly LabProblem[]): readonly LabProb
 		if (members === undefined) {
 			members = []
 			groups.set(cycle.id, members)
-			entries.push({ kind: 'cycle', key: cycle.id, members: cycle.members, problems: members })
+			entries.push({ kind: 'cycle', key: cycle.id, code: cycle.code, members: cycle.members, problems: members })
 		}
 		members.push(problem)
 	}

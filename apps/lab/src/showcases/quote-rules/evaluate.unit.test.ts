@@ -29,6 +29,8 @@ const scenarios: readonly { readonly name: string, readonly answers: Answers }[]
 	{ name: 'the document\'s own answers', answers: {} },
 	{ name: 'rush, courier and gloss flyers in another quantity', answers: { flyers: { quantity: 90, paper: 'gloss' }, rush: { enabled: true }, delivery: { method: 'courier' } } },
 	{ name: 'free courier delivery on a big subtotal', answers: { poster: { quantity: 14 }, delivery: { method: 'courier' } } },
+	{ name: 'free courier delivery the watcher chose', answers: { poster: { quantity: 14 } } },
+	{ name: 'pick-up although the courier is free: the watcher does not win over the answer', answers: { poster: { quantity: 14 }, delivery: { method: 'pickup' } } },
 	{ name: 'a quantity just under a tier', answers: { flyers: { quantity: 47 } } },
 ]
 
@@ -54,6 +56,12 @@ describe('the same JSON as a live Runtime', () => {
 			.toMatchObject({ flyers: { quantity: 1234 }, cards: { paper: 'linen' } })
 		expect(fresh.outcome)
 			.toEqual(readQuoteOutcome(runtime))
+	})
+
+	it('keeps an answer the watcher would replace, whatever order the request lists the answers in', () => {
+		const evaluation = evaluateQuote({ quote: parsedPreset(), answers: { delivery: { method: 'pickup' }, poster: { quantity: 14 } } })
+		expect(evaluation.outcome.ok && evaluation.outcome.quote.adjustments.find(adjustment => adjustment.id === 'delivery'))
+			.toMatchObject({ applied: false, cents: 0, reason: null })
 	})
 
 	it('answers the same, however often it is asked: it keeps nothing between calls', () => {

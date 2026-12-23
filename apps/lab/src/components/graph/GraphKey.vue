@@ -1,10 +1,10 @@
 <script setup lang="ts">
 /**
- * The key of the Graph (audit U11): what the badges on a member (S, P, M, W, E, !) and the three line styles mean, in one row
+ * The key of the Graph (audit U11): what the badges on a member (S, P, M, R, W, E, !) and the three line styles mean, in one row
  * above the canvas, so none of it needs the Legend popover. Shown whenever there is room; in a pane shorter than 360px it starts
  * folded behind the Graph key button (`DependenciesPanel.vue`). It states only what
  * `GraphCanvas.vue` renders: the same letters, the same kind colours (State = ok, Property = warning, Method =
- * accent) and the same strokes. The Legend still has the long form.
+ * accent, watcher = violet) and the same strokes. The Legend still has the long form.
  *
  * The first item is the direction of every edge: an arrowhead on the target, so `A → B` means "A depends on B", which is
  * the Relations view's own wording ("Depends on" lists B for A, "Used by" lists A for B).
@@ -49,6 +49,12 @@ const i18n = useLabI18n()
 		</li>
 		<li class="flex items-center gap-1">
 			<span class="graph-key-badge graph-key-badge--method">M</span>Method
+		</li>
+		<li
+			class="flex items-center gap-1"
+			:title="i18n.t('A watcher runs by itself when what it watches changes')"
+		>
+			<span class="graph-key-badge graph-key-badge--watcher">R</span>Watcher
 		</li>
 		<li class="flex items-center gap-1">
 			<span class="graph-key-badge graph-key-badge--flag">W</span>{{ i18n.t('writes State') }}
@@ -99,6 +105,10 @@ const i18n = useLabI18n()
 
 .graph-key-badge--method {
 	--key-color: var(--lab-color-accent);
+}
+
+.graph-key-badge--watcher {
+	--key-color: var(--lab-color-watcher);
 }
 
 .graph-key-badge--danger {

@@ -239,6 +239,9 @@ export function evaluateQuote(request: unknown): QuoteEvaluation {
 	}
 	const runtime = blueprint.createRuntime()
 	try {
+		// Twice, because a watcher may answer the first pass by writing a State the request also carries (`Delivery` moves
+		// `method` when the courier becomes free). The second pass changes no watched value, so the request's answer stays.
+		applyAnswers(runtime, request.answers as QuoteAnswers)
 		const rejected = applyAnswers(runtime, request.answers as QuoteAnswers)
 		return { outcome: readQuoteOutcome(runtime), rejected, environment }
 	}

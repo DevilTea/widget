@@ -1,10 +1,11 @@
 /**
  * The "Why it behaves this way" sentences of the Explain tab (Lab UX phase 2, M13), built generically from facts the Lab
- * already has: Core's Blueprint inspection (each Property's declared dependencies) and the plugin's generated config JSON
+ * already has: Core's Blueprint inspection (the declared dependencies of each Property and watcher) and the plugin's generated config JSON
  * Schema (field descriptions). There is no per-showcase code here.
  *
- * One sentence per (Property of the selected widget, other widget, operation): "options reads #mode's value", "amountBase
- * calls #currency's convert". Dependencies on the widget itself are left out (they are the widget's own logic, and Relations
+ * One sentence per (Property or watcher of the selected widget, other widget, operation): "options reads #mode's value",
+ * "amountBase calls #currency's convert", and for a watcher also "sync runs when #mode's value changes" (what its `on` picked)
+ * and "sync writes #mode's value". Dependencies on the widget itself are left out (they are the widget's own logic, and Relations
  * lists them), and so are absent or invalid references, which name no member that has a value.
  *
  * Core does not say which config field produced a dependency (a dependency's `path` is the plugin's own container key, such
@@ -25,7 +26,8 @@ import type { ConfigPath, JsonSchema } from '../lab/config-schema'
 import { docText } from '../author/widget-docs'
 import { fieldModelAt, stringValuePaths, widgetRefTypesAt } from '../lab/reference-locations'
 
-export type WhyOperation = 'reads' | 'invokes'
+/** `watches` is a read that triggers a watcher; `writes` is a watcher's too, because a Property never writes. */
+export type WhyOperation = 'reads' | 'invokes' | 'watches' | 'writes'
 
 export interface WhyMember {
 	readonly type: 'state' | 'property' | 'method'
@@ -49,13 +51,14 @@ export interface WhyConfigField {
 }
 
 export interface WhySentence {
-	/** Stable within one Blueprint: `<property>|<target node>|<operation>`. */
+	/** Stable within one Blueprint: `<owner kind>:<owner>|<target node>|<operation>`. */
 	readonly key: string
-	/** The Property of the selected widget. */
-	readonly property: string
+	readonly ownerKind: 'property' | 'watcher'
+	/** The Property or watcher of the selected widget. */
+	readonly owner: string
 	readonly operation: WhyOperation
 	readonly target: WhyTarget
-	/** The members of the other widget, in the order the Property declares them. */
+	/** The members of the other widget, in the order the owner declares them. */
 	readonly members: readonly WhyMember[]
 	readonly fields: readonly WhyConfigField[]
 }
@@ -64,16 +67,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function operationOf(dependency: BlueprintInspectionDependency): WhyOperation | null {
+function operationOf(dependency: BlueprintInspectionDependency & { readonly triggers?: boolean }): WhyOperation {
 	switch (dependency.reference.operation.type) {
 		case 'state-get':
 		case 'property-get':
-			return 'reads'
+			return dependency.triggers === true ? 'watches' : 'reads'
 		case 'method-invoke':
 			return 'invokes'
-		default:
-			// `state-set` belongs to Methods; a Property never writes.
-			return null
+		case 'state-set':
+			return 'writes'
 	}
 }
 
@@ -109,8 +111,8 @@ function configFieldsNaming(
 	const matches: ConfigPath[] = []
 	const scopes = new Set(dependencyPaths.map(path => configScopeOf(rawConfig, path)))
 	if (scopes.has(null)) {
-		// Search the whole config, except the fields another Property's dependency on this widget names by its path: those
-		// belong to that Property (`sessions.errors` reads `guests` through `rules`, so `rules` is not why `options` does).
+		// Search the whole config, except the fields another member's dependency on this widget names by its path: those
+		// belong to that member (`sessions.errors` reads `guests` through `rules`, so `rules` is not why `options` does).
 		for (const [key, child] of Object.entries(rawConfig)) {
 			if (!claimedKeys.has(key) || scopes.has(key))
 				matches.push(...stringValuePaths(child, widgetId, [key]))
@@ -155,7 +157,7 @@ function configFieldsNaming(
 
 /**
  * The sentences for the widget `nodeId` of `inspection`: `[]` for an unresolved or unknown node and for a widget whose
- * Properties read no other widget. `configSchema` is the plugin's config JSON Schema (`ShowcaseEntry.configSchemas[type]`),
+ * Properties and watchers depend on no other widget. `configSchema` is the plugin's config JSON Schema (`ShowcaseEntry.configSchemas[type]`),
  * `null` when it has none.
  */
 export function buildWhySentences(
@@ -170,28 +172,28 @@ export function buildWhySentences(
 	const rawConfig = (resolved.node as unknown as { readonly rawConfig?: unknown }).rawConfig
 
 	interface Draft {
-		property: string
+		ownerKind: WhySentence['ownerKind']
+		owner: string
 		operation: WhyOperation
 		target: WhyTarget
 		members: WhyMember[]
 		paths: (readonly (string | number)[])[]
 	}
 	const drafts = new Map<string, Draft>()
-	for (const property of resolved.properties) {
-		for (const dependency of property.dependencies) {
+	for (const member of [...resolved.properties, ...resolved.watchers]) {
+		for (const dependency of member.dependencies) {
 			if (dependency.status !== 'resolved' || dependency.target.nodeId === nodeId)
 				continue
 			const operation = operationOf(dependency)
-			if (operation === null)
-				continue
 			const targetNode = inspection.getNode(dependency.target.nodeId)
 			if (targetNode === null || !targetNode.resolved)
 				continue
-			const key = `${property.name}|${dependency.target.nodeId}|${operation}`
+			const key = `${member.type}:${member.name}|${dependency.target.nodeId}|${operation}`
 			let draft = drafts.get(key)
 			if (draft === undefined) {
 				draft = {
-					property: property.name,
+					ownerKind: member.type,
+					owner: member.name,
 					operation,
 					target: { nodeId: targetNode.nodeId, widgetId: targetNode.node.id, widgetType: targetNode.node.type },
 					members: [],
@@ -199,9 +201,9 @@ export function buildWhySentences(
 				}
 				drafts.set(key, draft)
 			}
-			const member = dependency.target.member
-			if (!draft.members.some(existing => existing.type === member.type && existing.name === member.name))
-				draft.members.push({ type: member.type, name: member.name })
+			const target = dependency.target.member
+			if (!draft.members.some(existing => existing.type === target.type && existing.name === target.name))
+				draft.members.push({ type: target.type, name: target.name })
 			draft.paths.push(dependency.path)
 		}
 	}
@@ -223,7 +225,8 @@ export function buildWhySentences(
 
 	return [...drafts.entries()].map(([key, draft]) => ({
 		key,
-		property: draft.property,
+		ownerKind: draft.ownerKind,
+		owner: draft.owner,
 		operation: draft.operation,
 		target: draft.target,
 		members: draft.members,

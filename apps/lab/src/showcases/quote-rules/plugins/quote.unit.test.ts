@@ -110,6 +110,32 @@ describe('the rules', () => {
 			.toBe(13619)
 	})
 
+	it('moves the delivery method when the courier becomes free and when it stops, and keeps the customer\'s choice in between', () => {
+		const { delivery, poster } = setup()
+		// 4500 + 3500 + 8 x 1450 (11600) = 19600 < 20000 <= 21050 = 4500 + 3500 + 9 x 1450
+		poster.state.quantity.set(8)
+		expect(delivery.state.method.get())
+			.toBe('pickup')
+		poster.state.quantity.set(9)
+		expect(valueOf(delivery.properties.free.get()))
+			.toBe(true)
+		expect(delivery.state.method.get())
+			.toBe('courier')
+		delivery.state.method.set('pickup')
+		poster.state.quantity.set(20)
+		expect(delivery.state.method.get())
+			.toBe('pickup')
+		delivery.state.method.set('courier')
+		poster.state.quantity.set(2)
+		expect(delivery.state.method.get())
+			.toBe('pickup')
+		// Below the amount the watcher has nothing to do: a courier the customer pays for stays.
+		delivery.state.method.set('courier')
+		poster.state.quantity.set(3)
+		expect(delivery.state.method.get())
+			.toBe('courier')
+	})
+
 	it('waives the courier fee from a subtotal of 200.00 on and says why', () => {
 		const { quote, delivery, poster } = setup()
 		delivery.state.method.set('courier')

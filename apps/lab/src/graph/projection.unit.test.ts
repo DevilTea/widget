@@ -11,6 +11,7 @@ import { createWidgetPlugin, createWidgetSystem, undocumented } from '@deviltea/
 import { inspectBlueprint } from '@deviltea/widget-core/inspection'
 import { describe, expect, it } from 'vitest'
 import { projectSemanticGraph } from './projection'
+import { projectRelations } from './relations'
 
 // -------------------------------------------------------------------------------------------------
 // Fixture system — a container, a dependency target, and a consumer exercising every operation kind
@@ -376,6 +377,49 @@ describe('projectSemanticGraph', () => {
 			.toEqual({ writes: true, emits: true })
 		expect(flags('quiet'))
 			.toEqual({ writes: false, emits: false })
+	})
+
+	it('projects a watcher as a member whose edges say which dependency triggers it', () => {
+		const watching = createWidgetPlugin('graph-watching')
+			.description(undocumented)
+			.interfaces<{ state: { from: number, other: number, to: number }, watchers: { copy: void } }>()
+			.state(state => state
+				.from({ description: undocumented, validate: (input): input is number => typeof input === 'number' })
+				.other({ description: undocumented, validate: (input): input is number => typeof input === 'number' })
+				.to({ description: undocumented, validate: (input): input is number => typeof input === 'number' }))
+			.watchers(watchers => watchers.copy({
+				description: undocumented,
+				registerDeps: ({ dep }) => ({ from: dep.self.state.get('from'), other: dep.self.state.get('other'), set: dep.self.state.set('to') }),
+				on: ({ deps }) => [deps.from],
+				immediate: true,
+				execute: () => {},
+			}))
+			.done()
+		const inspection = inspectBlueprint(createWidgetSystem({ plugins: [watching] as const })
+			.createBlueprint({ id: 'root', type: 'graph-watching' }))
+		const graph = projectSemanticGraph(inspection)
+		const watcher = graph.vertices.find(vertex => vertex.kind === 'watcher')!
+		expect(watcher)
+			.toMatchObject({ name: 'copy', immediate: true })
+		expect(graph.edges.map(edge => ({ from: edge.sourceVertexId, operation: edge.operation, member: edge.targetVertexId.split(':')
+			.at(-1), triggers: edge.triggers })))
+			.toEqual([
+				{ from: watcher.id, operation: 'reads', member: 'from', triggers: true },
+				{ from: watcher.id, operation: 'reads', member: 'other', triggers: undefined },
+				{ from: watcher.id, operation: 'writes', member: 'to', triggers: undefined },
+			])
+
+		// Relations carries both facts on.
+		const model = projectRelations(graph, { nodeId: watcher.nodeId, member: { type: 'watcher', name: 'copy' } })
+		expect(model.mode === 'member' && model.selectedMember.immediate)
+			.toBe(true)
+		expect(model.mode === 'member' && model.dependsOn.flatMap(group => group.rows.map(row => [row.operation, row.triggers])))
+			.toEqual([['reads', true], ['reads', undefined], ['writes', undefined]])
+		const widget = projectRelations(graph, { nodeId: watcher.nodeId })
+		expect(widget.mode === 'widget' && widget.selectedWidget.memberCounts)
+			.toEqual({ state: 3, property: 0, method: 0, watcher: 1, total: 4 })
+		expect(widget.mode === 'widget' && widget.internal.map(item => item.triggers))
+			.toEqual([true, undefined, undefined])
 	})
 
 	it('overlays invalidCycles onto participating vertices and their connecting edges', () => {

@@ -1,5 +1,5 @@
 import type { SourceParseError } from './types'
-import { createWidgetDocument } from '@deviltea/widget-core'
+import { createWidgetDocument, createWidgetPlugin, createWidgetSystem, undocumented } from '@deviltea/widget-core'
 import { inspectBlueprint } from '@deviltea/widget-core/inspection'
 import { describe, expect, it } from 'vitest'
 import { getShowcase } from '../showcases/registry'
@@ -396,6 +396,35 @@ describe('groupProblems', () => {
 			.toBeGreaterThanOrEqual(entry.problems.length)
 		expect(entry.members.every(member => /^[\w-]+\.\w+$/.test(member)))
 			.toBe(true)
+	})
+
+	it('groups the diagnostics of one cycle of watchers and keeps two cycles apart', () => {
+		const loop = createWidgetPlugin('Loop')
+			.description(undocumented)
+			.interfaces<{ state: { a: number, b: number }, watchers: { forth: void, back: void } }>()
+			.state(state => state
+				.a({ description: undocumented, validate: (input): input is number => typeof input === 'number' })
+				.b({ description: undocumented, validate: (input): input is number => typeof input === 'number' }))
+			.watchers(watchers => watchers
+				.forth({ description: undocumented, registerDeps: ({ dep }) => ({ read: dep.self.state.get('a'), write: dep.self.state.set('b') }), on: ({ deps }) => [deps.read], execute: () => {} })
+				.back({ description: undocumented, registerDeps: ({ dep }) => ({ read: dep.self.state.get('b'), write: dep.self.state.set('a') }), on: ({ deps }) => [deps.read], execute: () => {} }))
+			.done()
+		const root = createWidgetPlugin('Root')
+			.description(undocumented)
+			.interfaces<{ slots: { children: 'Loop' } }>()
+			.slots({ children: { description: undocumented } })
+			.done()
+		const blueprint = createWidgetSystem({ plugins: [loop, root] as const })
+			.createBlueprint({ id: 'root', type: 'Root', slots: { children: [{ id: 'one', type: 'Loop' }, { id: 'two', type: 'Loop' }] } })
+		const problems = collectProblems(blueprint, inspectBlueprint(blueprint), null)
+		expect(problems.map(problem => problem.code))
+			.toEqual(['watcher-cycle', 'watcher-cycle', 'watcher-cycle', 'watcher-cycle'])
+		expect(groupProblems(problems)
+			.map(entry => entry.kind === 'cycle' ? [entry.code, [...entry.members].sort(), entry.problems.length] : entry.kind))
+			.toEqual([
+				['watcher-cycle', ['one.back', 'one.forth'], 2],
+				['watcher-cycle', ['two.back', 'two.forth'], 2],
+			])
 	})
 
 	it('leaves other diagnostics, and a cycle reported once, as single rows in Core order', () => {

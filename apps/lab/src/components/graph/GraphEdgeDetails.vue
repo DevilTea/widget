@@ -20,6 +20,7 @@ interface DisplaySubEdge {
 	readonly path: readonly (string | number)[]
 	readonly stubStatus?: GraphStubStatus
 	readonly invalidCycle?: boolean
+	readonly triggers?: boolean
 }
 
 const props = defineProps<{
@@ -39,6 +40,7 @@ const semanticEdges = computed<readonly DisplaySubEdge[]>(() => {
 		path: props.edge.path,
 		stubStatus: props.edge.stubStatus,
 		invalidCycle: props.edge.invalidCycle,
+		triggers: props.edge.triggers,
 	}]
 })
 </script>
@@ -68,6 +70,11 @@ const semanticEdges = computed<readonly DisplaySubEdge[]>(() => {
 					v-if="subEdge.stubStatus"
 					class="text-[11px] text-lab-danger"
 				>{{ subEdge.stubStatus }}</span>
+				<span
+					v-if="subEdge.triggers"
+					data-testid="graph-edge-triggers"
+					class="text-[11px] text-lab-watcher"
+				>{{ i18n.t('triggers the watcher') }}</span>
 				<span
 					v-if="subEdge.invalidCycle"
 					class="text-[11px] text-lab-danger"

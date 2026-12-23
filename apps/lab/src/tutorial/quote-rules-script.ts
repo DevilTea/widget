@@ -87,7 +87,7 @@ export const quoteRulesTourScript: TutorialScript = {
 			stages: [{
 				prompt: 'Try it: switch on Rush production and choose Courier as the delivery method.',
 				isComplete: reader => reader.readState('rush', 'enabled') === true && reader.readState('delivery', 'method') === 'courier',
-				reveal: 'Each rule is its own plugin with its own State: Rush production owns enabled, Delivery owns method. The tax is applied last: Quote.taxableCents reads the discount, the rush surcharge and the delivery fee, and SalesTax.adjustment reads taxableCents. Core checks that chain for loops, and Relations shows it.',
+				reveal: 'Each rule is its own plugin with its own State: Rush production owns enabled, Delivery owns method. The tax is applied last: Quote.taxableCents reads the discount, the rush surcharge and the delivery fee, and SalesTax.adjustment reads taxableCents. Core checks that chain for loops, and Relations shows it. Delivery also has a watcher: when the subtotal reaches the free-courier amount it chooses Courier, and you can still change that.',
 			}],
 			links: [{
 				id: 'see-chain',

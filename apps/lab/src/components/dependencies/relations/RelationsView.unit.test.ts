@@ -39,7 +39,7 @@ function memberModel(selectedMember: RelationsMemberIdentity): RelationsViewMode
 function widgetModel(members: RelationsMemberIdentity[]): RelationsViewModel {
 	return {
 		mode: 'widget',
-		selectedWidget: { nodeId: 1 as InspectionNodeId, clusterId: 'cluster:1', widgetId: 'w', widgetType: 'W', label: 'w : W', memberCounts: { state: 0, property: 0, method: members.length, total: members.length }, members },
+		selectedWidget: { nodeId: 1 as InspectionNodeId, clusterId: 'cluster:1', widgetId: 'w', widgetType: 'W', label: 'w : W', memberCounts: { state: 0, property: 0, method: members.length, watcher: 0, total: members.length }, members },
 		usedBy: [],
 		dependsOn: [],
 		internal: [],
