@@ -28,14 +28,12 @@ function harness(size: number) {
 	for (let index = 0; index < size; index++) {
 		registry.set(index, {
 			state: new Map([['v', {
-				internal: {
-					get: () => {
-						if (throwAt === index) {
-							throwAt = -1
-							throw new Error(`cut at ${index}`)
-						}
-						return version[index]
-					},
+				get: () => {
+					if (throwAt === index) {
+						throwAt = -1
+						throw new Error(`cut at ${index}`)
+					}
+					return version[index]
 				},
 			}]]),
 		})

@@ -38,13 +38,13 @@ import { WidgetInspectionError } from './errors'
 
 function buildStateInspection(context: RuntimeContext, primitive: StatePrimitive): RuntimeStateInspection<unknown> {
 	return Object.freeze({
-		getSnapshot: (): RuntimeStateInspectionSnapshot<unknown> => primitive.internal.inspection.getSnapshot(),
+		getSnapshot: (): RuntimeStateInspectionSnapshot<unknown> => primitive.getInspectionSnapshot(),
 		subscribe: (listener: (snapshot: RuntimeStateInspectionSnapshot<unknown>) => void) => {
 			// The one inspection operation that *is* gated on disposal (diagnostic #10 amendment): a brand new
 			// subscription after `dispose()` throws `WidgetSystemRuntimeDisposedError`, while every passive
 			// read stays available post-mortem.
 			context.assertActive()
-			const rawUnsubscribe = primitive.internal.inspection.subscribe(listener)
+			const rawUnsubscribe = primitive.subscribeInspection(listener)
 			return context.registerSubscription(rawUnsubscribe)
 		},
 	})

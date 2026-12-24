@@ -163,9 +163,9 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 					callbackScope.owner = previousOwner
 				}
 				assertSyncValue(candidate, 'State', key, 'default')
-				primitive.internal.attemptSet(candidate)
+				primitive.attemptSet(candidate)
 			}
-			primitive.internal.captureInitial()
+			primitive.captureInitial()
 		}
 	}
 
@@ -303,7 +303,7 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 			for (const { nodeId, key, value } of candidates) {
 				// As in every `set()`: the `validate` of an earlier value may have disposed the Runtime.
 				context.assertActive()
-				registry.get(nodeId)!.state.get(key)!.internal.attemptSet(value)
+				registry.get(nodeId)!.state.get(key)!.attemptSet(value)
 			}
 		}
 		if (context.watchers === null) {
@@ -337,7 +337,7 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 
 			let values: Record<WidgetMemberKey, unknown> | null = null
 			for (const key of entry.state.keys()) {
-				const value = entry.state.get(key)!.internal.get()
+				const value = entry.state.get(key)!.get()
 				if (includeNull || value !== null)
 					defineOwnValue(values ??= {}, key, value)
 			}

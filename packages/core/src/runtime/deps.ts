@@ -236,7 +236,7 @@ function materializeResolvedLeaf(leaf: CompiledDependency & { status: 'resolved'
 				if (target === undefined)
 					throw new Error(`widget-core: internal error — resolved state-get target "${operation.key}" is missing.`)
 
-				const raw = target.internal.get()
+				const raw = target.get()
 				if (leaf.refinements.length === 0)
 					return { ok: true, value: raw }
 				const refined = applyRefinements(raw, leaf.refinements)
@@ -261,7 +261,7 @@ function materializeResolvedLeaf(leaf: CompiledDependency & { status: 'resolved'
 				if (target === undefined)
 					throw new Error(`widget-core: internal error — resolved state-set target "${operation.key}" is missing.`)
 
-				const result = target.internal.attemptSet(candidate)
+				const result = target.attemptSet(candidate)
 				if (result.ok)
 					return { ok: true, value: candidate }
 

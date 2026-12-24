@@ -114,7 +114,7 @@ export class WatcherScheduler {
 	 * not write, even when an earlier operation left watchers marked. The Property may be one of another Runtime,
 	 * which works with this one in its `compute`: what is written there settles as anywhere else.
 	 */
-	run<Result, Argument>(fn: (argument: Argument) => Result, argument: Argument): Result {
+	run<Result, Argument, Argument2 = undefined>(fn: (argument: Argument, argument2: Argument2) => Result, argument: Argument, argument2?: Argument2): Result {
 		return runRuntimeOperation(() => {
 			startBatch()
 			if (this.operations === 0)
@@ -122,7 +122,7 @@ export class WatcherScheduler {
 			++this.operations
 			let completed = false
 			try {
-				const result = fn(argument)
+				const result = fn(argument, argument2 as Argument2)
 				completed = true
 				return result
 			}
@@ -306,7 +306,7 @@ export class WatcherScheduler {
 		const { operation } = leaf.reference
 		const entry = this.registry.get(leaf.targetNodeId)!
 		if (operation.type === 'state-get')
-			return entry.state.get(operation.key)!.internal.get()
+			return entry.state.get(operation.key)!.get()
 		if (operation.type !== 'property-get')
 			throw new Error(`widget-core: internal error — a ${operation.type} dependency reached the triggers of a watcher.`)
 		try {

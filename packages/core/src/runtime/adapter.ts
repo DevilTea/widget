@@ -438,9 +438,10 @@ export function runRuntimeOperation<Result, Argument = undefined>(fn: (argument:
  *
  * A separate entry rather than a parameter of {@link runRuntimeOperation}, so that a read, outermost or nested,
  * executes nothing for this; and a copy of its body rather than a call to it, so that an outermost write executes
- * exactly what it did before. Keep the two bodies identical apart from the nested entry.
+ * exactly what it did before. Keep the two bodies identical apart from the nested entry and the second argument,
+ * which lets a State write pass its State and its candidate to a function that already exists.
  */
-export function runRuntimeWrite<Result, Argument = undefined>(fn: (argument: Argument) => Result, argument?: Argument): Result {
+export function runRuntimeWrite<Result, Argument = undefined, Argument2 = undefined>(fn: (argument: Argument, argument2: Argument2) => Result, argument?: Argument, argument2?: Argument2): Result {
 	// The nested case first: then the outermost case executes the same bytecodes as `runRuntimeOperation`'s, with
 	// no jump over the other branch.
 	if (operationDepth !== 0) {
@@ -452,7 +453,7 @@ export function runRuntimeWrite<Result, Argument = undefined>(fn: (argument: Arg
 	}
 	++operationDepth
 	try {
-		return fn(argument as Argument)
+		return fn(argument as Argument, argument2 as Argument2)
 	}
 	finally {
 		if (operationDepth === 1) {
