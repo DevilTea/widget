@@ -41,14 +41,22 @@ export interface GraphEdge {
 	readonly reference: BlueprintDependencyReference
 }
 
+/** Effect flags of a Method, by member id: it writes State, it emits an Event. */
+export const WRITES = 1
+export const EMITS = 2
+
 export interface DependencyResolutionResult {
 	/** Distinct edges in first-reference order. */
 	readonly edges: readonly GraphEdge[]
 	/** Number of Property and Method members of resolved nodes, i.e. the exclusive upper bound of a member id. */
 	readonly memberCount: number
-	readonly directWriteSeeds: ReadonlySet<string>
-	/** Methods that declare at least one Event in `emits`, as `${nodeId}:${name}` keys. */
-	readonly directEmitSeeds: ReadonlySet<string>
+	/**
+	 * The direct effects of each member, by member id: `WRITES` for a Method with a resolved `state.set` leaf,
+	 * `EMITS` for one that declares an Event in `emits`; `0` for every other member.
+	 */
+	readonly directEffects: Uint8Array
+	/** The member id of Method `name` of resolved node `nodeId`. */
+	readonly methodId: (nodeId: InternalNodeId, name: string) => number
 }
 
 /**
@@ -99,10 +107,14 @@ function createMemberIds(nodes: readonly WorkingNode[], semanticOrder: readonly 
 	return { baseByNodeId, offsetsByNodeId, count }
 }
 
-function configFragment(node: WorkingNode): Record<string, unknown> {
-	return node.plugin !== null && readWidgetPluginDefinition(node.plugin).config !== null
-		? { config: node.config }
-		: {}
+/**
+ * The context of one `registerDeps` call, with `config` last when the plugin has the capability. Two literals
+ * rather than a spread of a config fragment: this runs once per member, and the keys stay in the same order.
+ */
+function registerDepsContext(node: WorkingNode, hasConfig: boolean, widget: unknown, blueprint: unknown, dep: unknown, slot: (slotName: unknown) => readonly unknown[]): Record<string, unknown> {
+	return hasConfig
+		? { widget, blueprint, dep, slot, config: node.config }
+		: { widget, blueprint, dep, slot }
 }
 
 function walkDeps(value: unknown, resolveLeaf: (leaf: AnyDepExpression) => CompiledDependency, source = 'registerDeps()'): CompiledDependencyTree {
@@ -157,6 +169,21 @@ function invalidDependency(reference: BlueprintDependencyReference, refinements:
 		: { status: 'invalid', reference, refinements, targetNodeId, [compiledDependencyBrand]: true }
 }
 
+/** A target that designates no node: `absent` when it is optional, otherwise `invalid` with a diagnostic. */
+function missingTarget(
+	ownerPublicNode: ResolvedBlueprintWidgetNode,
+	member: BlueprintDependencyMember,
+	reference: BlueprintDependencyReference,
+	refinements: DepExpressionInternals['refinements'],
+	finalDiagnostics: BlueprintDiagnostic[],
+): CompiledDependency {
+	const { target } = reference
+	if ((target.type === 'parent' || target.type === 'widget') && target.optional)
+		return absentDependency(reference, refinements)
+	finalDiagnostics.push(dependencyDiagnostic(ownerPublicNode, member, 'missing-dependency-target', describeMissingTarget(target), reference))
+	return invalidDependency(reference, refinements)
+}
+
 function resolveLeaf(
 	nodes: readonly WorkingNode[],
 	nodeIdsByWidgetId: ReadonlyMap<WidgetId, readonly InternalNodeId[]>,
@@ -169,7 +196,7 @@ function resolveLeaf(
 	memberIds: MemberIds,
 	edges: GraphEdge[],
 	edgeKeys: Set<number>,
-	directWriteSeeds: Set<string>,
+	directEffects: Uint8Array,
 ): CompiledDependency {
 	const { reference, refinements } = readDepExpression(leaf)
 	const { target, operation } = reference
@@ -187,37 +214,34 @@ function resolveLeaf(
 		)
 	}
 
-	let candidateIds: readonly InternalNodeId[]
+	// No array for the targets that name one node: this runs once per dependency leaf.
+	let targetNodeId: InternalNodeId
 	switch (target.type) {
 		case 'self':
-			candidateIds = [ownerNodeId]
+			targetNodeId = ownerNodeId
 			break
 		case 'root':
-			candidateIds = [rootNodeId]
+			targetNodeId = rootNodeId
 			break
 		case 'parent':
-			candidateIds = owner.parentNodeId === null ? [] : [owner.parentNodeId]
+			if (owner.parentNodeId === null)
+				return missingTarget(ownerPublicNode, member, reference, refinements, finalDiagnostics)
+			targetNodeId = owner.parentNodeId
 			break
-		case 'widget':
-			candidateIds = nodeIdsByWidgetId.get(target.widgetId) ?? []
+		case 'widget': {
+			const candidateIds = nodeIdsByWidgetId.get(target.widgetId)
+			if (candidateIds === undefined || candidateIds.length === 0)
+				return missingTarget(ownerPublicNode, member, reference, refinements, finalDiagnostics)
+			if (candidateIds.length > 1) {
+				const related = candidateIds.map(id => sharedWidgetLocation(nodes[id]!.publicNode))
+				finalDiagnostics.push(dependencyDiagnostic(ownerPublicNode, member, 'ambiguous-dependency-target', 'Dependency target is ambiguous: multiple widgets share that id.', reference, related))
+				return invalidDependency(reference, refinements)
+			}
+			targetNodeId = candidateIds[0]!
 			break
+		}
 	}
 
-	if (candidateIds.length === 0) {
-		if ((target.type === 'parent' || target.type === 'widget') && target.optional)
-			return absentDependency(reference, refinements)
-
-		finalDiagnostics.push(dependencyDiagnostic(ownerPublicNode, member, 'missing-dependency-target', describeMissingTarget(target), reference))
-		return invalidDependency(reference, refinements)
-	}
-
-	if (candidateIds.length > 1) {
-		const related = candidateIds.map(id => sharedWidgetLocation(nodes[id]!.publicNode))
-		finalDiagnostics.push(dependencyDiagnostic(ownerPublicNode, member, 'ambiguous-dependency-target', 'Dependency target is ambiguous: multiple widgets share that id.', reference, related))
-		return invalidDependency(reference, refinements)
-	}
-
-	const targetNodeId = candidateIds[0]!
 	const targetWorking = nodes[targetNodeId]!
 
 	if (!targetWorking.resolved) {
@@ -238,7 +262,7 @@ function resolveLeaf(
 			return invalidDependency(reference, refinements, targetNodeId)
 		}
 		if (operation.type === 'state-set' && member.type === 'method')
-			directWriteSeeds.add(`${ownerNodeId}:${member.name}`)
+			directEffects[ownerMemberId]! |= WRITES
 	}
 	else if (operation.type === 'property-get') {
 		if (targetDefinition.properties === null) {
@@ -313,11 +337,10 @@ export function resolveDependencies(
 	const memberIds = createMemberIds(nodes, semanticOrder)
 	const edges: GraphEdge[] = []
 	const edgeKeys = new Set<number>()
-	const directWriteSeeds = new Set<string>()
-	const directEmitSeeds = new Set<string>()
+	const directEffects = new Uint8Array(memberIds.count)
 
 	const resolve = (ownerNodeId: InternalNodeId, ownerMemberId: number, member: BlueprintDependencyMember, leaf: AnyDepExpression): CompiledDependency =>
-		resolveLeaf(nodes, nodeIdsByWidgetId, rootNodeId, ownerNodeId, ownerMemberId, member, leaf, finalDiagnostics, memberIds, edges, edgeKeys, directWriteSeeds)
+		resolveLeaf(nodes, nodeIdsByWidgetId, rootNodeId, ownerNodeId, ownerMemberId, member, leaf, finalDiagnostics, memberIds, edges, edgeKeys, directEffects)
 
 	// Properties (step 7), then methods (step 8), each in semantic traversal + declaration order.
 	for (const nodeId of semanticOrder) {
@@ -328,7 +351,7 @@ export function resolveDependencies(
 		if (definition.properties === null)
 			continue
 
-		const configFrag = configFragment(node)
+		const hasConfig = definition.config !== null
 		for (const [name, propertyDefinition] of definition.properties) {
 			// A present callback returning `undefined`/`null` (only reachable via a JS/`any` contract
 			// escape) is malformed callback output, not the same as the callback being omitted; only an
@@ -337,13 +360,7 @@ export function resolveDependencies(
 			// always routed through it unmodified.
 			let rawDeps: unknown = {}
 			if (propertyDefinition.registerDeps !== undefined) {
-				rawDeps = propertyDefinition.registerDeps({
-					widget: compileFacade.facadeForNodeId(nodeId),
-					blueprint: compileFacade.view,
-					dep: createDependencyBuilder<never, 'property'>(),
-					slot: (slotName: unknown) => slotChildTargets(nodes, node, `Property "${name}"'s registerDeps`, slotName),
-					...configFrag,
-				})
+				rawDeps = propertyDefinition.registerDeps(registerDepsContext(node, hasConfig, compileFacade.facadeForNodeId(nodeId), compileFacade.view, createDependencyBuilder<never, 'property'>(), (slotName: unknown) => slotChildTargets(nodes, node, `Property "${name}"'s registerDeps`, slotName)) as never)
 				assertSyncValue(rawDeps, `Property "${name}"'s registerDeps`)
 			}
 
@@ -362,18 +379,12 @@ export function resolveDependencies(
 		if (definition.methods === null)
 			continue
 
-		const configFrag = configFragment(node)
+		const hasConfig = definition.config !== null
 		for (const [name, methodDefinition] of definition.methods) {
 			// Same "omitted vs malformed" distinction as the properties loop above.
 			let rawDeps: unknown = {}
 			if (methodDefinition.registerDeps !== undefined) {
-				rawDeps = methodDefinition.registerDeps({
-					widget: compileFacade.facadeForNodeId(nodeId),
-					blueprint: compileFacade.view,
-					dep: createDependencyBuilder<never, 'method'>(),
-					slot: (slotName: unknown) => slotChildTargets(nodes, node, `Method "${name}"'s registerDeps`, slotName),
-					...configFrag,
-				})
+				rawDeps = methodDefinition.registerDeps(registerDepsContext(node, hasConfig, compileFacade.facadeForNodeId(nodeId), compileFacade.view, createDependencyBuilder<never, 'method'>(), (slotName: unknown) => slotChildTargets(nodes, node, `Method "${name}"'s registerDeps`, slotName)) as never)
 				assertSyncValue(rawDeps, `Method "${name}"'s registerDeps`)
 			}
 
@@ -382,7 +393,7 @@ export function resolveDependencies(
 			const deps = walkDeps(rawDeps, leaf => resolve(nodeId, ownerMemberId, member, leaf))
 			node.methods.set(name, { name, definition: methodDefinition, deps, transitivelyWrites: false, transitivelyEmits: false })
 			if (methodDefinition.emits !== undefined && methodDefinition.emits.length > 0)
-				directEmitSeeds.add(`${nodeId}:${name}`)
+				directEffects[ownerMemberId]! |= EMITS
 		}
 	}
 
@@ -396,15 +407,9 @@ export function resolveDependencies(
 		if (definition.watchers === null)
 			continue
 
-		const configFrag = configFragment(node)
+		const hasConfig = definition.config !== null
 		for (const [name, watcherDefinition] of definition.watchers) {
-			const rawDeps: unknown = watcherDefinition.registerDeps({
-				widget: compileFacade.facadeForNodeId(nodeId),
-				blueprint: compileFacade.view,
-				dep: createDependencyBuilder<never, 'method'>(),
-				slot: (slotName: unknown) => slotChildTargets(nodes, node, `Watcher "${name}"'s registerDeps`, slotName),
-				...configFrag,
-			})
+			const rawDeps: unknown = watcherDefinition.registerDeps(registerDepsContext(node, hasConfig, compileFacade.facadeForNodeId(nodeId), compileFacade.view, createDependencyBuilder<never, 'method'>(), (slotName: unknown) => slotChildTargets(nodes, node, `Watcher "${name}"'s registerDeps`, slotName)) as never)
 			assertSyncValue(rawDeps, `Watcher "${name}"'s registerDeps`)
 
 			const member: BlueprintDependencyMember = { type: 'watcher', name }
@@ -423,7 +428,12 @@ export function resolveDependencies(
 		}
 	}
 
-	return { edges, memberCount: memberIds.count, directWriteSeeds, directEmitSeeds }
+	return {
+		edges,
+		memberCount: memberIds.count,
+		directEffects,
+		methodId: (nodeId, name) => memberIds.baseByNodeId[nodeId]! + memberIds.offsetsByNodeId[nodeId]!.methods.get(name)!,
+	}
 }
 
 /**

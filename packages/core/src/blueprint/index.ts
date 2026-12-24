@@ -135,9 +135,9 @@ function compileBlueprintOutsideCallbacks<Plugins extends AnyWidgetPluginTuple>(
 
 	runStructureValidation(system as unknown as WidgetSystem<AnyWidgetPluginTuple>, nodes, semanticOrder, compileFacade, finalDiagnostics)
 
-	const { edges, memberCount, directWriteSeeds, directEmitSeeds } = resolveDependencies(nodes, semanticOrder, rootNodeId, nodeIdsByWidgetId, compileFacade, finalDiagnostics)
+	const { edges, memberCount, directEffects, methodId } = resolveDependencies(nodes, semanticOrder, rootNodeId, nodeIdsByWidgetId, compileFacade, finalDiagnostics)
 
-	const analysis = runGraphAnalysis(nodes, semanticOrder, edges, memberCount, directWriteSeeds, directEmitSeeds, finalDiagnostics)
+	const analysis = runGraphAnalysis(nodes, semanticOrder, edges, memberCount, directEffects, methodId, finalDiagnostics)
 
 	finalizeDiagnosticsByNode(nodeIdByPublicNode, finalDiagnostics, diagnosticsByNode)
 

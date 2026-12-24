@@ -383,10 +383,11 @@ function createTargetOperations(target: BlueprintDependencyTarget): unknown {
 }
 
 function createOptionalizableTarget(target: (optional: boolean) => BlueprintDependencyTarget): unknown {
-	return {
-		...createTargetOperations(target(false)) as object,
-		optional: () => createTargetOperations(target(true)),
-	}
+	// The operations object itself gains `optional`, after its own keys: the same object a spread into a new literal
+	// would give, without the copy (one is built per `registerDeps` call).
+	const operations = createTargetOperations(target(false)) as Record<string, unknown>
+	operations.optional = () => createTargetOperations(target(true))
+	return operations
 }
 
 /**
