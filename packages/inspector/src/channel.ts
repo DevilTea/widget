@@ -1,4 +1,8 @@
+import type { MessagePortEncodingOptions } from './json-text'
 import type { InspectorTransport } from './transport'
+import { decodeMessage, encodeJsonText, readEncoding } from './json-text'
+
+export type { MessagePortEncoding, MessagePortEncodingOptions } from './json-text'
 
 const MESSAGE_PORT_CHANNEL_TYPE = '@deviltea/widget-inspector/message-port-channel'
 const MESSAGE_PORT_CHANNEL_HUB_TYPE = '@deviltea/widget-inspector/message-port-channel-hub'
@@ -84,13 +88,16 @@ function isHubCloseEnvelope(value: unknown): value is HubCloseEnvelope {
 }
 
 /**
- * Multiplexes independent JSON-safe logical transports over one MessagePort.
+ * Multiplexes independent JSON-safe logical transports over one MessagePort. `options.encoding` is the
+ * encoding of the messages the hub posts, as for `createMessagePortInspectorTransport`; a received JSON
+ * text is decoded either way.
  *
  * Channel `close()` is deliberately scoped: InspectorClient/InspectorAgent may dispose their own
  * logical channel without tearing down the frame-host control channel. Closing the hub (or the native
  * peer port) disconnects every logical channel.
  */
-export function createMessagePortChannelHub(port: MessagePort): MessagePortChannelHub {
+export function createMessagePortChannelHub(port: MessagePort, options?: MessagePortEncodingOptions): MessagePortChannelHub {
+	const encoding = readEncoding(options)
 	const states = new Map<string, ChannelState>()
 	let closed = false
 
@@ -166,6 +173,10 @@ export function createMessagePortChannelHub(port: MessagePort): MessagePortChann
 			}
 			return
 		}
+		// Decoded first, so that a text that does not parse leaves no state behind.
+		const decoded = decodeMessage(envelope.payload)
+		if (!decoded.ok)
+			return
 		if (state === undefined || (state.closed && state.closedByPeer)) {
 			// A name nobody here has opened yet, or one the peer closed and has now reopened.
 			if (state === undefined && unopenedCount() >= MAX_UNOPENED_CHANNELS)
@@ -177,7 +188,7 @@ export function createMessagePortChannelHub(port: MessagePort): MessagePortChann
 			// The local side closed this generation: messages still in flight from the peer are stale.
 			return
 		}
-		deliver(state, envelope.payload)
+		deliver(state, decoded.value)
 	}
 
 	/** Delivers buffered messages, in order, to whoever is subscribed when it runs. */
@@ -255,7 +266,7 @@ export function createMessagePortChannelHub(port: MessagePort): MessagePortChann
 						type: MESSAGE_PORT_CHANNEL_TYPE,
 						channel: name,
 						kind: 'message',
-						payload: cloneJson(message),
+						payload: encoding === 'json-text' ? encodeJsonText(message, 'MessagePort channel messages') : cloneJson(message),
 					}
 					port.postMessage(envelope)
 				},

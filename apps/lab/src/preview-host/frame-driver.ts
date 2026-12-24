@@ -169,7 +169,8 @@ export function createPreviewFrameDriver(
 					return
 				}
 				const native = new MessageChannel()
-				const hub = createMessagePortChannelHub(native.port1)
+				// JSON text: the host page and this frame are one build, so both sides read it (faster for snapshots).
+				const hub = createMessagePortChannelHub(native.port1, { encoding: 'json-text' })
 				const hostTransport = hub.openChannel(PREVIEW_HOST_CHANNEL)
 				const inspectorTransport = hub.openChannel(PREVIEW_INSPECTOR_CHANNEL)
 				const hostClient = createPreviewHostClient(hostTransport)

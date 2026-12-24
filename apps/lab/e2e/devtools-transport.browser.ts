@@ -79,7 +79,11 @@ function inspectorChannelPayload(message: unknown): unknown | null {
 		|| !('payload' in message)) {
 		return null
 	}
-	return message.payload
+	// The Lab's hubs post with the json-text encoding: the payload is the envelope that carries the message's JSON text.
+	const payload = message.payload
+	if (isRecord(payload) && payload.type === '@deviltea/widget-inspector/json-text' && typeof payload.text === 'string')
+		return JSON.parse(payload.text) as unknown
+	return payload
 }
 
 function parseRuntimeListRequestAttempt(message: unknown): CapturedInspectorRequest | null {

@@ -79,6 +79,7 @@
 	"devDependencies": {
 		"@deviltea/tsconfig": "catalog:",
 		"@deviltea/widget-core": "workspace:*",
+		"fast-check": "catalog:",
 		"happy-dom": "catalog:",
 		"tsdown": "catalog:",
 		"vite": "catalog:",
