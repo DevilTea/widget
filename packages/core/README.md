@@ -3,9 +3,7 @@
 Cross-cutting Diagnostic/Result/Failure/Error conventions are maintained in
 [Widget API conventions](https://github.com/DevilTea/widget/blob/main/docs/architecture/widget-api-conventions.md).
 
-> **Upgrading?** From 0.4, follow the [migration guide to 0.5](https://deviltea.github.io/widget/migration/0.5).
-> From 0.3, start with the [migration guide to 0.4](https://deviltea.github.io/widget/migration/0.4). From
-> 0.0.x, start with the [migration guide to 0.1](https://deviltea.github.io/widget/migration/0.1).
+> **Upgrading?** The [migration guides](https://deviltea.github.io/widget/migration/) go one minor line at a time.
 
 > ESM-only package.
 

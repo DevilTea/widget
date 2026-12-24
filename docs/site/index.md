@@ -35,6 +35,6 @@ features:
     link: /lab/
     target: _self
   - title: Migration guides
-    details: One guide per minor line, each change with how to detect it, a search that finds it, and what to do.
+    details: One guide per minor line, with what changed, how it shows itself, and what to do.
     link: /migration/
 ---

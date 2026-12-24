@@ -33,8 +33,8 @@ writes its prose there.
 pnpm add @deviltea/widget-core
 ```
 
-Requires Node.js `>=22.14.0`, or any ES2022 runtime with a global `queueMicrotask` (see
-[Host requirements](#host-requirements)). While the package is `0.x`, a breaking change bumps the minor version, so
+Requires Node.js `>=22.14.0`, or any ES2022 runtime with a global `queueMicrotask` (a host with an isolated-error
+handler can do without it, see [Host requirements](#host-requirements)). While the package is `0.x`, a breaking change bumps the minor version, so
 use a `^0.N.0` range. Core recognizes its own plugins, Blueprints and Runtimes by brands private to one loaded copy of
 the module, so an application must load exactly one copy: a library that ships plugins or a renderer adapter declares
 `@deviltea/widget-core` as a peer dependency and never bundles it.
