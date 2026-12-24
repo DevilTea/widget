@@ -6,7 +6,8 @@
  * A link is inline (with or without a title or angle brackets), a reference definition or an HTML `href`.
  *
  * Anchors follow VitePress's default slugs (mdit-vue's `slugify`), an explicit `{#id}`, and its `-1`, `-2` suffixes
- * for repeated headings.
+ * for repeated headings, of ATX and setext headings, also inside block quotes. One test holds them to the ids of the
+ * headings in the site that `pnpm build` wrote (`docs/site/.vitepress/dist`), so run `pnpm build` first.
  *
  * ESLint's `markdown/no-missing-link-fragments` checks the links inside one document by GitHub's slugs, which differ
  * from VitePress's where a heading holds punctuation (`config.schema` is `configschema` there, `config-schema` here):
@@ -67,27 +68,65 @@ function proseLines(text: string): [number, string][] {
 	return lines
 }
 
-/** The heading ids of a page. */
+/** The text of a heading as VitePress slugs it: without code spans, link targets, HTML tags and emphasis markers. */
+function headingSlug(text: string): string {
+	return slugify(text
+		.replace(/`([^`]*)`/g, '$1')
+		.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+		.replace(/<[^>]+>/g, '')
+		.replace(/\*{1,2}/g, ''))
+}
+
+/**
+ * The heading ids of a page: ATX headings (indented up to three spaces, with or without closing `#`s) and setext
+ * headings (a paragraph underlined with `=` or `-`), also inside block quotes; the frontmatter is not part of the
+ * page. Known limit: a paragraph is any run of non-blank lines, so a line under a list item or an HTML block that is
+ * only `-`s or `=`s is read as a setext underline and adds an id VitePress does not write.
+ */
 function anchorsOf(text: string): Set<string> {
 	const anchors = new Set<string>()
 	const seen = new Map<string, number>()
-	for (const [, line] of proseLines(text)) {
-		const heading = /^#{1,6} (.*)$/.exec(line)
-		if (heading === null)
-			continue
-		const custom = /\{#([^}]+)\}\s*$/.exec(heading[1]!)
-		let slug = custom !== null
-			? custom[1]!
-			: slugify(heading[1]!
-					.replace(/`([^`]*)`/g, '$1')
-					.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-					.replace(/<[^>]+>/g, '')
-					.replace(/\*{1,2}/g, ''))
+	const add = (heading: string): void => {
+		const custom = /\{#([^}]+)\}\s*$/.exec(heading)
+		let slug = custom !== null ? custom[1]! : headingSlug(heading)
+		// An empty heading gets no id.
+		if (slug === '')
+			return
 		const count = seen.get(slug)
 		seen.set(slug, (count ?? -1) + 1)
 		if (count !== undefined)
 			slug = `${slug}-${count + 1}`
 		anchors.add(slug)
+	}
+	const frontmatter = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/.exec(text)
+	const body = frontmatter === null ? text : '\n'.repeat(frontmatter[0].split('\n').length - 1) + text.slice(frontmatter[0].length)
+	let paragraph: string[] = []
+	let previous = -1
+	for (const [number, raw] of proseLines(body)) {
+		const line = raw.replace(/^(?: {0,3}>[ \t]?)+/, '')
+		// A fence between two lines ends the paragraph: proseLines leaves its lines out.
+		if (number !== previous + 1)
+			paragraph = []
+		previous = number
+		const atx = /^ {0,3}#{1,6}(?=[ \t]|$)/.exec(line)
+		if (atx !== null) {
+			// Without the closing `#`s.
+			add(line.slice(atx[0].length)
+				.replace(/(?:^|[ \t])#+[ \t]*$/, '')
+				.trim())
+			paragraph = []
+			continue
+		}
+		if (paragraph.length > 0 && /^ {0,3}(?:=+|-+)[ \t]*$/.test(line)) {
+			// VitePress drops the line break: `Two line` over `setext` is `two-linesetext`.
+			add(paragraph.join(''))
+			paragraph = []
+			continue
+		}
+		if (line.trim() === '')
+			paragraph = []
+		else
+			paragraph.push(line.trim())
 	}
 	return anchors
 }
@@ -96,6 +135,15 @@ const pages = new Map(markdownUnder(site)
 	.map(path => [relative(site, path)
 		.split('\\')
 		.join('/'), anchorsOf(readFileSync(path, 'utf8'))]))
+
+/** The text of an HTML attribute value. */
+function decodeHtml(value: string): string {
+	return value.replace(/&(?:#(\d+)|#x([\da-f]+)|(amp|lt|gt|quot|apos));/gi, (_, decimal: string | undefined, hex: string | undefined, name: string | undefined) => decimal !== undefined
+		? String.fromCodePoint(Number(decimal))
+		: hex !== undefined
+			? String.fromCodePoint(Number.parseInt(hex, 16))
+			: ({ amp: '&', lt: '<', gt: '>', quot: '"', apos: '\'' })[name!.toLowerCase()]!)
+}
 
 /** The page a site path names (`packages/widget-core`, `migration/`), as a key of `pages`, or `null` outside the site's Markdown. */
 function pageOf(path: string): string | null {
@@ -251,10 +299,24 @@ describe('links into the documentation site', () => {
 			.toEqual(['migration/0.5', 'inspector'])
 	})
 
+	it('find the heading ids of the built site', () => {
+		// Reads the site that `pnpm build` wrote: the headings' ids of every page are the anchors found in its Markdown.
+		const built = join(site, '.vitepress/dist')
+		for (const [page, anchors] of pages) {
+			const html = readFileSync(join(built, page.replace(/\.md$/, '.html')), 'utf8')
+			const ids = new Set([...html.matchAll(/<h[1-6]\s(?:[^>]*\s)?id="([^"]+)"/g)].map(match => decodeHtml(match[1]!)))
+			expect({ page, anchors: [...anchors].sort() })
+				.toEqual({ page, anchors: [...ids].sort() })
+		}
+	})
+
 	it('find the anchors VitePress writes', () => {
 		// Regression samples of the slug rules: code in a heading, a dot, repeated headings, an explicit id.
 		expect(anchorsOf('### `config.schema` is removed\n### Depending on slot children: `slot(name)`\n## A\n## A\n## B {#bee}\n```md\n## not a heading\n```'))
 			.toEqual(new Set(['config-schema-is-removed', 'depending-on-slot-children-slot-name', 'a', 'a-1', 'bee']))
+		// Setext headings, also of two lines, block quotes, indented and closed ATX headings; the frontmatter is not a heading.
+		expect(anchorsOf('---\ntitle: Page\n---\nSetext title\n===\n\n> ## Quoted *heading*\n\nTwo line\nsetext\n---\n\n   ### Indented ###\n\nSetext dash\n-\n\n## a#b\n\n##\n'))
+			.toEqual(new Set(['setext-title', 'quoted-heading', 'two-linesetext', 'indented', 'setext-dash', 'a-b']))
 		// A longer fence holds a shorter one.
 		expect(anchorsOf('````md\n```ts\n## inside\n```\n````\n## after'))
 			.toEqual(new Set(['after']))
