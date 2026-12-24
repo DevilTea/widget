@@ -360,7 +360,14 @@ export function resolveDependencies(
 			// always routed through it unmodified.
 			let rawDeps: unknown = {}
 			if (propertyDefinition.registerDeps !== undefined) {
-				rawDeps = propertyDefinition.registerDeps(registerDepsContext(node, hasConfig, compileFacade.facadeForNodeId(nodeId), compileFacade.view, createDependencyBuilder<never, 'property'>(), (slotName: unknown) => slotChildTargets(nodes, node, `Property "${name}"'s registerDeps`, slotName)) as never)
+				rawDeps = propertyDefinition.registerDeps(registerDepsContext(
+					node,
+					hasConfig,
+					compileFacade.facadeForNodeId(nodeId),
+					compileFacade.view,
+					createDependencyBuilder<never, 'property'>(),
+					(slotName: unknown) => slotChildTargets(nodes, node, `Property "${name}"'s registerDeps`, slotName),
+				))
 				assertSyncValue(rawDeps, `Property "${name}"'s registerDeps`)
 			}
 
@@ -384,7 +391,14 @@ export function resolveDependencies(
 			// Same "omitted vs malformed" distinction as the properties loop above.
 			let rawDeps: unknown = {}
 			if (methodDefinition.registerDeps !== undefined) {
-				rawDeps = methodDefinition.registerDeps(registerDepsContext(node, hasConfig, compileFacade.facadeForNodeId(nodeId), compileFacade.view, createDependencyBuilder<never, 'method'>(), (slotName: unknown) => slotChildTargets(nodes, node, `Method "${name}"'s registerDeps`, slotName)) as never)
+				rawDeps = methodDefinition.registerDeps(registerDepsContext(
+					node,
+					hasConfig,
+					compileFacade.facadeForNodeId(nodeId),
+					compileFacade.view,
+					createDependencyBuilder<never, 'method'>(),
+					(slotName: unknown) => slotChildTargets(nodes, node, `Method "${name}"'s registerDeps`, slotName),
+				))
 				assertSyncValue(rawDeps, `Method "${name}"'s registerDeps`)
 			}
 
@@ -409,7 +423,14 @@ export function resolveDependencies(
 
 		const hasConfig = definition.config !== null
 		for (const [name, watcherDefinition] of definition.watchers) {
-			const rawDeps: unknown = watcherDefinition.registerDeps(registerDepsContext(node, hasConfig, compileFacade.facadeForNodeId(nodeId), compileFacade.view, createDependencyBuilder<never, 'method'>(), (slotName: unknown) => slotChildTargets(nodes, node, `Watcher "${name}"'s registerDeps`, slotName)) as never)
+			const rawDeps: unknown = watcherDefinition.registerDeps(registerDepsContext(
+				node,
+				hasConfig,
+				compileFacade.facadeForNodeId(nodeId),
+				compileFacade.view,
+				createDependencyBuilder<never, 'method'>(),
+				(slotName: unknown) => slotChildTargets(nodes, node, `Watcher "${name}"'s registerDeps`, slotName),
+			))
 			assertSyncValue(rawDeps, `Watcher "${name}"'s registerDeps`)
 
 			const member: BlueprintDependencyMember = { type: 'watcher', name }
@@ -432,6 +453,8 @@ export function resolveDependencies(
 		edges,
 		memberCount: memberIds.count,
 		directEffects,
+		// Defined for the Methods of resolved nodes only: `node.methods` is filled from the same `definition.methods` the
+		// member ids were assigned from, so every name it holds has an id.
 		methodId: (nodeId, name) => memberIds.baseByNodeId[nodeId]! + memberIds.offsetsByNodeId[nodeId]!.methods.get(name)!,
 	}
 }
