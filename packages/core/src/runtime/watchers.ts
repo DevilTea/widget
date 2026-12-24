@@ -310,7 +310,7 @@ export class WatcherScheduler {
 		if (operation.type !== 'property-get')
 			throw new Error(`widget-core: internal error — a ${operation.type} dependency reached the triggers of a watcher.`)
 		try {
-			const result = entry.properties.get(operation.name)!.internal.getResult()
+			const result = entry.properties.get(operation.name)!.getResult()
 			this.reported[index]![position] = NONE
 			return result.ok ? result.value : FAILED
 		}

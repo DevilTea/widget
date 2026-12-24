@@ -283,7 +283,7 @@ function materializeResolvedLeaf(leaf: CompiledDependency & { status: 'resolved'
 				if (target === undefined)
 					throw new Error(`widget-core: internal error — resolved property-get target "${operation.name}" is missing.`)
 
-				const targetResult = fromProperty ? target.internal.readFromProperty() : target.internal.getResult()
+				const targetResult = fromProperty ? target.readFromProperty() : target.getResult()
 				if (!targetResult.ok) {
 					const wrapped = wrapTargetFailure(params, reference, targetResult.failure.diagnostics, related, leafId)
 					return { ok: false, failure: { diagnostics: wrapped } }

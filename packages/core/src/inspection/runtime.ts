@@ -52,10 +52,10 @@ function buildStateInspection(context: RuntimeContext, primitive: StatePrimitive
 
 function buildPropertyInspection(context: RuntimeContext, primitive: PropertyPrimitive): RuntimePropertyInspection<unknown> {
 	return Object.freeze({
-		getSnapshot: (): RuntimePropertyInspectionSnapshot<unknown> => primitive.internal.inspection.getSnapshot(),
+		getSnapshot: (): RuntimePropertyInspectionSnapshot<unknown> => primitive.getInspectionSnapshot(),
 		subscribe: (listener: (snapshot: RuntimePropertyInspectionSnapshot<unknown>) => void) => {
 			context.assertActive()
-			const rawUnsubscribe = primitive.internal.inspection.subscribe(listener)
+			const rawUnsubscribe = primitive.subscribeInspection(listener)
 			return context.registerSubscription(rawUnsubscribe)
 		},
 	})

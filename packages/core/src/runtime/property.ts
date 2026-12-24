@@ -186,24 +186,6 @@ const ABANDONMENT: Error = Object.freeze(new Error('widget-core: internal — th
 const ABANDONED_OUTCOME: ComputeException = Object.freeze({ [computeExceptionKey]: ABANDONMENT })
 
 /**
- * The per-Property surface the driver loop ({@link driveAbandonedRead}) works with. One object per Property,
- * created with the primitive.
- */
-interface EvaluationNode {
-	/**
-	 * Reads the result computed once, tracked by the active subscriber, evaluating again a cached outcome
-	 * that is not kept (an abandonment or an engine stack overflow this call did not produce). Never throws a
-	 * compute exception: it is returned as the outcome.
-	 */
-	readonly attempt: () => PropertyOutcome
-	readonly context: RuntimeContext
-	/** The drive (see {@link drives}) that last completed this Property as an abandonment target. */
-	completedBy: number
-	/** The drive whose pending stack holds this Property, or `0`. */
-	pendingIn: number
-}
-
-/**
  * Evaluation-nesting bookkeeping of the current stack segment. A segment is the stretch of the stack between
  * one boundary read and the next: every read of a Property other than a Property's own dependency read (the
  * public `get()`, a subscription effect, a Method's dependency read, ...) is a boundary, which saves these
@@ -223,7 +205,7 @@ const segment: {
 	 * limit, i.e. the one to complete first. Every evaluation that finishes while it is set is abandoned, and
 	 * the outermost evaluation of the segment clears it when it finishes.
 	 */
-	abandonedAt: EvaluationNode | null
+	abandonedAt: PropertyCell | null
 	/**
 	 * Where the outermost evaluation of the segment hands `abandonedAt` over when it finishes, for the
 	 * segment's driver loop; `null` until an abandonment reaches the root of the segment. An abandonment
@@ -231,8 +213,16 @@ const segment: {
 	 * target here until the next boundary read entered with no evaluation in progress, which resets it rather
 	 * than restoring it, so a Property is never retained past it.
 	 */
-	recordedTarget: EvaluationNode | null
+	recordedTarget: PropertyCell | null
 } = { nesting: 0, abandonedAt: null, recordedTarget: null }
+
+/**
+ * The subscriber a boundary read hands to {@link readAtBoundary}: `runRuntimeOperation` passes its function one
+ * argument, the Property. Set by the boundary read just before that call and cleared when the call returns, both with
+ * plain assignments (like {@link segment}); `readAtBoundary` reads it before anything else runs, so a boundary read
+ * nested in it sets its own without disturbing it.
+ */
+const boundary: { subscriber: ActiveSubscriber } = { subscriber: undefined }
 
 /** Numbers the driver loops, for their no-progress guard. */
 let drives = 0
@@ -253,18 +243,18 @@ const MAX_DRIVE_STALLS = 256
  * released once, after the read's own result has been committed, as for any other outermost read.
  *
  * Every attempt runs with no active subscriber (the boundary read cleared it, see
- * `getResultWithInspectionPublish`). A completed target publishes no inspection completion here: its reader,
+ * {@link createPropertyPrimitive}). A completed target publishes no inspection completion here: its reader,
  * attempted again, reads it as any reader does, and publishes it then, exactly when a read without the limit
  * would have. A target whose evaluation ends in an engine stack overflow (the host called from an already
  * deep stack) ends the read with that overflow, as an overflowing read always did: the overflow is not
- * cached for good (see `getResultWithInspectionPublish`), and the waiting Properties stay abandoned, so a
+ * cached for good (see the boundary read), and the waiting Properties stay abandoned, so a
  * later read evaluates them again. Disposal during the loop ends it with the post-dispose error: a `compute`
  * that catches what its dependency reads throw after the disposal could otherwise complete the read with
  * values computed from a disposed Runtime.
  */
-function driveAbandonedRead(root: EvaluationNode): PropertyOutcome {
+function driveAbandonedRead(root: PropertyCell): PropertyOutcome {
 	const drive = ++drives
-	const pending: EvaluationNode[] = []
+	const pending: PropertyCell[] = []
 	let current = root
 	let outcome: PropertyOutcome = ABANDONED_OUTCOME
 	let stalls = 0
@@ -294,42 +284,38 @@ function driveAbandonedRead(root: EvaluationNode): PropertyOutcome {
 		segment.nesting = 0
 		segment.abandonedAt = null
 		segment.recordedTarget = null
-		outcome = current.attempt()
+		outcome = attempt(current)
 	}
 }
 
 /**
- * One retained-fact channel for the readonly `@deviltea/widget-core/inspection` subpath. Committed only
- * after `resultComputed()` has returned — see `getResultWithInspectionPublish` below for why publishing
- * from inside the computed getter body is wrong — and never by wrapping `getResult()` in a second
- * alien-signals effect. Listeners are notified once the outermost Runtime operation has left (see
- * `publishInspectionCompletion`).
+ * What a Runtime keeps of one Property (see {@link createPropertyPrimitive}): the internal surface the rest of the
+ * Runtime reads it through, and its `public` surface.
+ *
+ * The retained-fact channel for the readonly `@deviltea/widget-core/inspection` subpath
+ * (`getInspectionSnapshot`/`subscribeInspection`) is committed only after `resultComputed()` has returned — see
+ * the boundary read below for why publishing from inside the computed getter body is wrong — and never by
+ * wrapping `getResult()` in a second alien-signals effect. Listeners are notified once the outermost Runtime
+ * operation has left (see {@link publishInspectionCompletion}).
  */
-export interface PropertyInspectionChannel {
-	getSnapshot: () => PropertyInspectionSnapshot
-	subscribe: (listener: (snapshot: PropertyInspectionSnapshot) => void) => () => void
-}
-
-export interface PropertyPrimitiveInternal {
+export interface PropertyPrimitive {
 	/**
 	 * Tracked, lazy/cached read of the completed `ExecutionResult` snapshot, for every reader that is not a
 	 * Property's own dependency read (a boundary, see {@link segment}): never bounded by the engine stack.
 	 */
-	getResult: () => ExecutionResult<unknown, RuntimePropertyDiagnostic>
+	readonly getResult: () => ExecutionResult<unknown, RuntimePropertyDiagnostic>
 	/**
 	 * The same read for a Property's own dependency callable, from inside that Property's `compute`: nested in
 	 * the reader's evaluation, it throws the internal abandonment through `compute` when the evaluation it
-	 * reaches is abandoned (see {@link evaluate}).
+	 * reaches is abandoned (see `evaluate`). Called as a method.
 	 */
 	readFromProperty: () => ExecutionResult<unknown, RuntimePropertyDiagnostic>
-	/** Tracked raw diagnostic-snapshot read. Reading this never activates the computed. */
+	/** Tracked raw diagnostic-snapshot read. Reading this never activates the computed. Called as a method. */
 	getDiagnostics: () => readonly RuntimePropertyDiagnostic[]
-	/** Readonly-inspection retained-fact channel. See {@link PropertyInspectionChannel}. */
-	readonly inspection: PropertyInspectionChannel
-}
-
-export interface PropertyPrimitive {
-	readonly internal: PropertyPrimitiveInternal
+	/** The retained inspection fact. Called as a method. */
+	getInspectionSnapshot: () => PropertyInspectionSnapshot
+	/** Registers an inspection listener; returns its unsubscribe. Called as a method. */
+	subscribeInspection: (listener: (snapshot: PropertyInspectionSnapshot) => void) => () => void
 	readonly public: RuntimeProperty<unknown>
 }
 
@@ -352,94 +338,445 @@ export interface CreatePropertyPrimitiveParams {
 	readonly onDiagnosticsCommitted: () => void
 }
 
-export function createPropertyPrimitive(context: RuntimeContext, params: CreatePropertyPrimitiveParams): PropertyPrimitive {
-	const { owner } = params
-	const diagnosticsSignal = signal<readonly RuntimePropertyDiagnostic[]>(EMPTY_DIAGNOSTICS)
+/**
+ * One inspection-listener registration. Plain lazy-allocated registration list (not a `Set` keyed by the listener
+ * function itself — two independent `subscribe(sameFn)` calls must stay two independent registrations, exactly like
+ * the alien-signals-effect-backed `createTrackedSubscription` never dedupes by listener identity either).
+ */
+interface ListenerEntry { readonly listener: (snapshot: PropertyInspectionSnapshot) => void, active: boolean }
 
-	// Untracked mirror of `diagnosticsSignal`'s value: an unchanged snapshot skips the write.
-	let committedDiagnostics: readonly RuntimePropertyDiagnostic[] = EMPTY_DIAGNOSTICS
-	// Built on demand from `lastPublishedResult` while no inspection listener is attached; the same object
-	// is returned until the next completed evaluation.
-	let inspectionSnapshot: PropertyInspectionSnapshot | null = NEVER_EVALUATED_SNAPSHOT
-	// Plain lazy-allocated registration list (not a `Set` keyed by the listener function itself — two
-	// independent `subscribe(sameFn)` calls must stay two independent registrations, exactly like the
-	// alien-signals-effect-backed `createTrackedSubscription` never dedupes by listener identity either).
-	interface ListenerEntry { readonly listener: (snapshot: PropertyInspectionSnapshot) => void, active: boolean }
-	let inspectionListeners: ListenerEntry[] | null = null
-	let lastPublishedResult: ExecutionResult<unknown, RuntimePropertyDiagnostic> | null = null
+/**
+ * Everything one Property keeps, in one object: what it was created with (its creation params are not kept), its
+ * evaluation and inspection bookkeeping, and the Property as the driver loop sees it ({@link driveAbandonedRead}).
+ * The helpers that work on it are module functions taking it as their first argument, and the methods other modules
+ * call are on the prototype, so a Property allocates only the functions it hands out (see
+ * {@link createPropertyPrimitive}). Also the `owner` a subscription names in its notification-limit report.
+ */
+class PropertyCell implements PropertyPrimitive {
+	readonly widgetId: WidgetId
+	readonly name: WidgetMemberKey
+	readonly pluginType: string
+	readonly definition: ErasedWidgetPropertyDefinition
+	readonly buildConfigFragment: () => Record<string, unknown>
+	readonly selfNode: unknown
+	readonly blueprintView: unknown
+	readonly depsTree: CompiledDependencyTree
+	readonly registry: ReadonlyMap<number, PrimitiveRegistryEntry>
+	readonly nodes: readonly CompiledWidgetNode[]
+	readonly owner: CallbackOwner
+	readonly onDiagnosticsCommitted: () => void
+	readonly diagnostics = signal<readonly RuntimePropertyDiagnostic[]>(EMPTY_DIAGNOSTICS)
 
-	function readInspectionSnapshot(): PropertyInspectionSnapshot {
-		return inspectionSnapshot ??= Object.freeze({ status: 'completed', result: lastPublishedResult! })
+	// The functions this Property hands out, set once by `createPropertyPrimitive` right after construction.
+	/** The computed's getter (see `evaluate`), kept for {@link replaceComputed}. */
+	evaluate!: (this: object) => PropertyOutcome
+	resultComputed!: () => PropertyOutcome
+	getResult!: () => ExecutionResult<unknown, RuntimePropertyDiagnostic>
+	'public'!: RuntimeProperty<unknown>
+	/** The function `subscribe()` runs inside its Runtime operation, created by the first subscription. */
+	subscribeWithinOperation: ((listener: (result: ExecutionResult<unknown, RuntimePropertyDiagnostic>) => void) => () => void) | null = null
+
+	/** Untracked mirror of `diagnostics`' value: an unchanged snapshot skips the write. */
+	committedDiagnostics: readonly RuntimePropertyDiagnostic[] = EMPTY_DIAGNOSTICS
+	/**
+	 * Built on demand from `lastPublishedResult` while no inspection listener is attached; the same object is
+	 * returned until the next completed evaluation.
+	 */
+	inspectionSnapshot: PropertyInspectionSnapshot | null = NEVER_EVALUATED_SNAPSHOT
+	inspectionListeners: ListenerEntry[] | null = null
+	lastPublishedResult: ExecutionResult<unknown, RuntimePropertyDiagnostic> | null = null
+
+	// Recovery bookkeeping for the outcomes that are not kept (see the boundary read): how many evaluations have
+	// started, and the per-Property signal a read writes to make the computed evaluate again. The signal is created
+	// by the first evaluation, so a Property that is never read costs nothing.
+	evaluations = 0
+	/** The materialized `deps` of `compute`'s context: built by the first evaluation, the same object ever after. */
+	deps: unknown = undefined
+	retries = 0
+	retrySignal: { (): number, (value: number): void } | null = null
+
+	/**
+	 * The current result computed is replaced (see {@link replaceComputed}) when it has no outcome, or when its cached
+	 * outcome is abandoned while an earlier evaluation of it is still in progress further up the stack. Only the
+	 * current one evaluates. `currentNode` is its alien-signals node: alien-signals calls a computed's getter as a
+	 * method of the node (`c.getter(...)` in alien-signals@3.2.1), and a replacement is always read at once, so the
+	 * first evaluation after a replacement records it.
+	 */
+	currentNode: object | null = null
+	/** Whether the current computed's cached outcome is the abandoned one, i.e. what its last evaluation returned. */
+	cachedAbandoned = false
+	/** How many evaluations of the current computed are in progress on the stack. */
+	inProgress = 0
+	/**
+	 * Whether the current computed's dependency links, if it has any, are those of an evaluation that produced an
+	 * outcome other than the abandoned one. Reset by an evaluation that starts with no links (a first one, or one
+	 * after alien-signals tore the computed down): the links an abandoned evaluation leaves behind do not count. See
+	 * {@link hasCompletedLinks}.
+	 */
+	linksCompleted = false
+
+	/** The drive (see {@link drives}) that last completed this Property as an abandonment target. */
+	completedBy = 0
+	/** The drive whose pending stack holds this Property, or `0`. */
+	pendingIn = 0
+
+	constructor(readonly context: RuntimeContext, params: CreatePropertyPrimitiveParams) {
+		this.widgetId = params.widgetId
+		this.name = params.name
+		this.pluginType = params.pluginType
+		this.definition = params.definition
+		this.buildConfigFragment = params.buildConfigFragment
+		this.selfNode = params.selfNode
+		this.blueprintView = params.blueprintView
+		this.depsTree = params.depsTree
+		this.registry = params.registry
+		this.nodes = params.nodes
+		this.owner = params.owner
+		this.onDiagnosticsCommitted = params.onDiagnosticsCommitted
 	}
 
 	/**
-	 * Commits the completion as the retained fact at once (`getSnapshot()` returns it from now on) and delivers
-	 * it to the listeners registered now once no Runtime operation is in progress (see `deliverWhenIdle`), so
-	 * that a listener never runs while alien-signals is evaluating, checking or flushing (issue #198). Each
-	 * completion is delivered with its own snapshot, in completion order. A listener unsubscribed before the
-	 * delivery is skipped, one subscribed after the completion does not receive it, and nothing is delivered
-	 * once the Runtime is disposed (its subscriptions are detached without a final call).
+	 * The boundary read (`getResult`) for a Property's own dependency callable, nested in the reading Property's
+	 * evaluation on the same segment. An abandoned outcome is thrown as the internal {@link ABANDONMENT}, through
+	 * the reader's `compute`, to the reader's evaluation. A cached abandonment is evaluated again by the read itself
+	 * (the computed is dirty, see `keepAbandoned`), unless it would not be (see
+	 * {@link abandonedWithoutReevaluation}): it is then replaced first (see {@link replaceComputed}), rather than
+	 * abandoning the reader and being replaced only when the driver loop attempts it.
+	 *
+	 * A method, not a module function its callers would wrap: a deep first read nests through it, one frame per
+	 * nesting level.
 	 */
-	function publishInspectionCompletion(): void {
-		inspectionSnapshot = null
-		if (inspectionListeners === null || inspectionListeners.length === 0)
-			return
-		const snapshot = readInspectionSnapshot()
-		// The audience is fixed at completion: a listener that itself calls `subscribe()` must not have its new
-		// registration visited by *this* completion (future-changes-only / no-immediate-emission).
-		const listenersSnapshot = inspectionListeners.slice()
-		deliverWhenIdle(() => {
-			if (context.isDisposed())
-				return
-			for (const entry of listenersSnapshot) {
-				if (entry.active)
-					invokeListenerIsolated(entry.listener, snapshot)
+	readFromProperty(): ExecutionResult<unknown, RuntimePropertyDiagnostic> {
+		if (this.cachedAbandoned && abandonedWithoutReevaluation(this))
+			replaceComputed(this)
+		let result: PropertyOutcome | undefined
+		if (hasCompletedLinks(this, this.currentNode)) {
+			const evaluationsBefore = this.evaluations
+			const read = this.resultComputed
+			result = runRuntimeOperation(read) as PropertyOutcome | undefined
+			if (result !== undefined) {
+				if (computeExceptionKey in result && this.evaluations === evaluationsBefore && isEngineStackOverflow(result[computeExceptionKey]))
+					result = runRuntimeOperation(reevaluate, this)
+				// Replaced while it evaluated (code it ran read this Property again, see `replaceComputed`): the
+				// reader links the fresh computed too, since the replaced one drops its dependency links.
+				else if (this.resultComputed !== read)
+					result = runRuntimeOperation(this.resultComputed) as PropertyOutcome
+				return finishReadFromProperty(this, result)
 			}
-		})
+			replaceComputed(this)
+		}
+		// Any other computed (one that has never completed, or that alien-signals tore down) is read with no
+		// active subscriber, and the reader is linked to it only once it has completed (the second, cached read
+		// below): when it is attempted again after an abandonment, it evaluates by nested reads, exactly like a
+		// first read, rather than by alien-signals walking a chain of readers that have never completed. Inline
+		// rather than a helper: this is the path a deep first read nests through.
+		const reader = setActiveSub(undefined)
+		try {
+			const evaluationsBefore = this.evaluations
+			result = runRuntimeOperation(this.resultComputed) as PropertyOutcome | undefined
+			if (result === undefined) {
+				replaceComputed(this)
+				result = runRuntimeOperation(this.resultComputed) as PropertyOutcome
+			}
+			else if (computeExceptionKey in result && this.evaluations === evaluationsBefore && isEngineStackOverflow(result[computeExceptionKey])) {
+				result = runRuntimeOperation(reevaluate, this)
+			}
+		}
+		finally {
+			setActiveSub(reader)
+		}
+		// Links the reader. Cached, unless foreign code changed this Property since: then it is evaluated again
+		// here, as any tracked read would.
+		if (result !== ABANDONED_OUTCOME)
+			result = runRuntimeOperation(this.resultComputed) as PropertyOutcome
+		return finishReadFromProperty(this, result)
 	}
 
-	// Recovery bookkeeping for the outcomes that are not kept (see `getResultWithInspectionPublish`): how many
-	// evaluations have started, and the per-Property signal a read writes to make the computed evaluate again.
-	// The signal is created by the first evaluation, so a Property that is never read costs nothing.
-	let evaluations = 0
-	// The materialized `deps` of `compute`'s context: built by the first evaluation, the same object ever after.
-	let deps: unknown
-	let retries = 0
-	let retrySignal: { (): number, (value: number): void } | null = null
-
-	// The current result computed is replaced (see `replaceComputed`) when it has no outcome, or when its cached
-	// outcome is abandoned while an earlier evaluation of it is still in progress further up the stack. Only the
-	// current one evaluates. `currentNode` is its alien-signals node: alien-signals calls a computed's getter
-	// as a method of the node (`c.getter(...)` in alien-signals@3.2.1), and a replacement is always read at
-	// once, so the first evaluation after a replacement records it.
-	let currentNode: object | null = null
-	// Whether the current computed's cached outcome is the abandoned one, i.e. what its last evaluation returned.
-	let cachedAbandoned = false
-	// How many evaluations of the current computed are in progress on the stack.
-	let inProgress = 0
-	// Whether the current computed's dependency links, if it has any, are those of an evaluation that produced
-	// an outcome other than the abandoned one. Reset by an evaluation that starts with no links (a first one, or
-	// one after alien-signals tore the computed down): the links an abandoned evaluation leaves behind do not
-	// count. See `hasCompletedLinks`.
-	let linksCompleted = false
-
-	/**
-	 * Whether the computed whose alien-signals node is `target` has dependency links left by an evaluation that
-	 * completed: it is neither new nor torn down (ALIEN-SIGNALS COUPLING 4). A reader links such a computed at
-	 * once; any other one it reads without linking until it has completed (see `readFromProperty`).
-	 */
-	function hasCompletedLinks(target: object | null): boolean {
-		return linksCompleted && (target as AlienComputedNode).deps !== undefined
+	getDiagnostics(): readonly RuntimePropertyDiagnostic[] {
+		return this.diagnostics()
 	}
 
-	// This Property as the driver loop sees it (see `driveAbandonedRead`).
-	const node: EvaluationNode = {
-		attempt,
-		context,
-		completedBy: 0,
-		pendingIn: 0,
+	getInspectionSnapshot(): PropertyInspectionSnapshot {
+		return readInspectionSnapshot(this)
 	}
 
+	subscribeInspection(listener: (snapshot: PropertyInspectionSnapshot) => void): () => void {
+		const entry: ListenerEntry = { listener, active: true }
+		if (this.inspectionListeners === null)
+			this.inspectionListeners = []
+		this.inspectionListeners.push(entry)
+		return () => {
+			entry.active = false
+			if (this.inspectionListeners === null)
+				return
+			const index = this.inspectionListeners.indexOf(entry)
+			if (index !== -1)
+				this.inspectionListeners.splice(index, 1)
+		}
+	}
+}
+
+function readInspectionSnapshot(p: PropertyCell): PropertyInspectionSnapshot {
+	return p.inspectionSnapshot ??= Object.freeze({ status: 'completed', result: p.lastPublishedResult! })
+}
+
+/**
+ * Commits the completion as the retained fact at once (`getInspectionSnapshot()` returns it from now on) and
+ * delivers it to the listeners registered now once no Runtime operation is in progress (see `deliverWhenIdle`), so
+ * that a listener never runs while alien-signals is evaluating, checking or flushing (issue #198). Each completion
+ * is delivered with its own snapshot, in completion order. A listener unsubscribed before the delivery is skipped,
+ * one subscribed after the completion does not receive it, and nothing is delivered once the Runtime is disposed
+ * (its subscriptions are detached without a final call).
+ */
+function publishInspectionCompletion(p: PropertyCell): void {
+	p.inspectionSnapshot = null
+	if (p.inspectionListeners === null || p.inspectionListeners.length === 0)
+		return
+	const snapshot = readInspectionSnapshot(p)
+	// The audience is fixed at completion: a listener that itself calls `subscribe()` must not have its new
+	// registration visited by *this* completion (future-changes-only / no-immediate-emission).
+	const listenersSnapshot = p.inspectionListeners.slice()
+	const { context } = p
+	deliverWhenIdle(() => {
+		if (context.isDisposed())
+			return
+		for (const entry of listenersSnapshot) {
+			if (entry.active)
+				invokeListenerIsolated(entry.listener, snapshot)
+		}
+	})
+}
+
+/**
+ * Whether the computed whose alien-signals node is `target` has dependency links left by an evaluation that
+ * completed: it is neither new nor torn down (ALIEN-SIGNALS COUPLING 4). A reader links such a computed at
+ * once; any other one it reads without linking until it has completed (see `readFromProperty`).
+ */
+function hasCompletedLinks(p: PropertyCell, target: object | null): boolean {
+	return p.linksCompleted && (target as AlienComputedNode).deps !== undefined
+}
+
+/**
+ * An evaluation abandoned before running `compute` (see `evaluate`): leaves the computed dirty with its
+ * links (see `keepAbandoned`) and yields an abandoned outcome.
+ */
+function abandonAtStart(p: PropertyCell, target: object): PropertyOutcome {
+	p.cachedAbandoned = true
+	keepAbandoned(target as AlienComputedNode)
+	return ABANDONED_OUTCOME
+}
+
+/**
+ * Records `candidate` as the current computed's node if none is recorded yet (the first evaluation after a
+ * replacement); returns whether it is now the current one.
+ */
+function claimCurrentNode(p: PropertyCell, candidate: object): boolean {
+	if (p.currentNode !== null)
+		return false
+	p.currentNode = candidate
+	return true
+}
+
+/**
+ * Replaces the result computed by a fresh one that has not evaluated yet. Used for a computed that has no
+ * outcome at all (see the boundary read), and for one whose cached outcome is abandoned while
+ * an evaluation of it is still in progress further up the stack: code run during that evaluation reads this
+ * Property again through the public surface (a `compute`, refinement or `validateArgs` reading by closure, or
+ * an Event listener of an emit made by a Method a Property depends on; not supported, but recovered here.
+ * Inspection listeners no longer run there). Making that computed evaluate again would re-enter an
+ * evaluation alien-signals has not finished; the fresh one evaluates on its own instead, exactly as a
+ * re-entrant read of a Property whose first evaluation is in progress always did. The replaced computed
+ * finishes its evaluation in progress for its own readers and never evaluates again (see `evaluate`).
+ */
+function replaceComputed(p: PropertyCell): void {
+	p.inProgress = 0
+	p.cachedAbandoned = false
+	p.linksCompleted = false
+	p.currentNode = null
+	p.resultComputed = computed<PropertyOutcome>(p.evaluate as () => PropertyOutcome)
+}
+
+/**
+ * Makes the computed evaluate again although no dependency changed, for a cached engine stack overflow: it
+ * depends on how deep the stack was when the evaluation ran, not on the compute's inputs. The write marks
+ * this Property (and through it its dependents) stale; its propagation is held until the enclosing Runtime
+ * operation leaves, like any write made while an evaluation may run. A computed no write reaches any more
+ * is replaced instead (see {@link isUnreachable}; only reachable after an engine stack overflow; not covered
+ * by a deterministic test).
+ */
+function reevaluate(p: PropertyCell): PropertyOutcome {
+	if (isUnreachable(p)) {
+		replaceComputed(p)
+	}
+	else {
+		const signal = p.retrySignal!
+		writeDeferringFlush(() => signal(++p.retries))
+	}
+	return p.resultComputed()
+}
+
+/**
+ * Whether the current computed has no dependency link, so that the write that makes a computed evaluate
+ * again would not reach it: an engine stack overflow at the very start of an evaluation (when alien-signals
+ * calls the getter) leaves the computed marked clean, with its previous outcome and with every link purged
+ * (`deps`, its alien-signals@3.2.1 dependency list, is empty), so nothing would ever evaluate it again.
+ */
+function isUnreachable(p: PropertyCell): boolean {
+	return (p.currentNode as { deps?: unknown } | null)?.deps === undefined
+}
+
+/**
+ * Reads the result computed once, tracked by the active subscriber, evaluating again a cached outcome that is not
+ * kept (an abandonment or an engine stack overflow this call did not produce). Never throws a compute exception: it
+ * is returned as the outcome. What the driver loop runs for each Property; runs inside the boundary's Runtime
+ * operation with no active subscriber.
+ */
+function attempt(p: PropertyCell): PropertyOutcome {
+	const evaluationsBefore = p.evaluations
+	const result = p.resultComputed() as PropertyOutcome | undefined
+	if (result === undefined) {
+		replaceComputed(p)
+		return p.resultComputed()
+	}
+	if (computeExceptionKey in result && p.evaluations === evaluationsBefore) {
+		if (result === ABANDONED_OUTCOME)
+			return readAbandonedAgain(p)
+		if (isEngineStackOverflow(result[computeExceptionKey]))
+			return reevaluate(p)
+	}
+	return result
+}
+
+/**
+ * A boundary read's own Property, read with no active subscriber: attempted, completed by the driver loop
+ * when abandoned, and only then read once more by the boundary's subscriber (see {@link boundary}), when there is
+ * one, to link it, so that a running subscriber is linked to the outcome the read completed, never to an abandoned
+ * one. The link read evaluates nothing unless foreign code changed this Property after it completed; that
+ * evaluation is driven like the first.
+ *
+ * A completed result not published yet is published here, still inside the boundary's Runtime operation, so
+ * that its delivery is queued behind the completions this read produced and runs when the outermost
+ * operation leaves (see {@link publishInspectionCompletion}), never from the caller's frame after it returned.
+ */
+function readAtBoundary(p: PropertyCell): PropertyOutcome {
+	const subscriber = boundary.subscriber
+	// {@link attempt}, with its rare branches out of line: every warm read takes this path.
+	const evaluationsBefore = p.evaluations
+	let outcome = p.resultComputed() as PropertyOutcome | undefined
+	if (outcome === undefined || computeExceptionKey in outcome)
+		outcome = completeBoundaryOutcome(p, outcome, evaluationsBefore)
+	if (subscriber !== undefined)
+		outcome = linkSubscriber(p, subscriber, outcome)
+	// A warm read returns the result already published: one identity comparison.
+	if (outcome !== p.lastPublishedResult && !(computeExceptionKey in outcome)) {
+		p.lastPublishedResult = outcome
+		publishInspectionCompletion(p)
+	}
+	return outcome
+}
+
+/**
+ * Whether the current computed, whose cached outcome is abandoned, would not evaluate again when read,
+ * although an abandoned computed is left dirty (see `keepAbandoned`): its evaluation is still in progress
+ * further up the stack (code run by that evaluation reads this Property again, see {@link replaceComputed};
+ * alien-signals returns the cached outcome of a
+ * computed it is evaluating), or, only reachable after an engine stack overflow and not covered by a
+ * deterministic test, an overflow inside alien-signals' own bookkeeping left it marked clean.
+ */
+function abandonedWithoutReevaluation(p: PropertyCell): boolean {
+	return p.inProgress > 0 || (((p.currentNode as AlienComputedNode | null)?.flags ?? 0) & ALIEN_DIRTY) === 0
+}
+
+/**
+ * A read found a cached abandonment it did not produce, and evaluated nothing (see
+ * {@link abandonedWithoutReevaluation}): the computed is replaced (see {@link replaceComputed}), and the
+ * fresh one read.
+ */
+function readAbandonedAgain(p: PropertyCell): PropertyOutcome {
+	replaceComputed(p)
+	return p.resultComputed()
+}
+
+/**
+ * The outcome of a boundary read's first read that is not a completed result: no outcome at all, an engine
+ * stack overflow this read did not produce, or an abandonment, each completed as {@link attempt} and the
+ * driver loop do; a compute exception is returned as it is.
+ */
+function completeBoundaryOutcome(p: PropertyCell, outcome: PropertyOutcome | undefined, evaluationsBefore: number): PropertyOutcome {
+	if (outcome === undefined) {
+		replaceComputed(p)
+		outcome = p.resultComputed()
+	}
+	else if (p.evaluations === evaluationsBefore) {
+		if (outcome === ABANDONED_OUTCOME) {
+			outcome = readAbandonedAgain(p)
+		}
+		else if (isEngineStackOverflow(outcome[computeExceptionKey as keyof PropertyOutcome])) {
+			outcome = reevaluate(p)
+		}
+	}
+	return outcome === ABANDONED_OUTCOME ? driveAbandonedRead(p) : outcome
+}
+
+/**
+ * Links `subscriber` to the computed whose `outcome` the boundary read just produced, by reading it once more
+ * with `subscriber` active (see {@link readAtBoundary}).
+ */
+function linkSubscriber(p: PropertyCell, subscriber: NonNullable<ActiveSubscriber>, outcome: PropertyOutcome): PropertyOutcome {
+	for (let rounds = 0; ; rounds++) {
+		setActiveSub(subscriber)
+		let linked: PropertyOutcome | undefined
+		try {
+			linked = p.resultComputed() as PropertyOutcome | undefined
+		}
+		finally {
+			setActiveSub(undefined)
+		}
+		if (linked === outcome)
+			return outcome
+		if (linked !== undefined && linked !== ABANDONED_OUTCOME)
+			return linked
+		// A read that ended in an engine stack overflow (see `driveAbandonedRead`) leaves the subscriber linked
+		// to the computed whose evaluation it could not complete, which a later write evaluates again.
+		if (outcome !== ABANDONED_OUTCOME && computeExceptionKey in outcome)
+			return outcome
+		if (rounds >= MAX_DRIVE_STALLS)
+			throw new Error('widget-core: internal error — a Property read made no progress.')
+		outcome = attempt(p)
+		if (outcome === ABANDONED_OUTCOME)
+			outcome = driveAbandonedRead(p)
+	}
+}
+
+/** Throws an abandonment or a compute exception, or publishes a completed result unless already published. */
+function finishReadFromProperty(p: PropertyCell, result: PropertyOutcome): ExecutionResult<unknown, RuntimePropertyDiagnostic> {
+	if (result === ABANDONED_OUTCOME) {
+		segment.abandonedAt ??= segment.recordedTarget ?? p
+		throw ABANDONMENT
+	}
+	if (computeExceptionKey in result)
+		throw result[computeExceptionKey]
+	if (result !== p.lastPublishedResult) {
+		p.lastPublishedResult = result
+		publishInspectionCompletion(p)
+	}
+	return result
+}
+
+/**
+ * Creates one Property. Besides its {@link PropertyCell} it allocates only the functions it hands out, all closures
+ * over the cell alone: the computed's getter (`evaluate`, handed to alien-signals), the boundary read (`getResult`,
+ * handed to subscriptions unbound) and the public surface; the function a subscription runs inside its Runtime
+ * operation is created by the first `subscribe()`.
+ */
+export function createPropertyPrimitive(context: RuntimeContext, params: CreatePropertyPrimitiveParams): PropertyPrimitive {
+	const cell = new PropertyCell(context, params)
+	bindPropertyFunctions(cell)
+	return cell
+}
+
+/** Creates the functions `p` hands out (see {@link createPropertyPrimitive}). `p` is a parameter: no TDZ check. */
+function bindPropertyFunctions(p: PropertyCell): void {
 	/**
 	 * The computed's getter. Besides a completed result or a cached compute exception, an evaluation can yield
 	 * the abandoned outcome (see {@link ABANDONED_OUTCOME}), which is never kept; it then leaves the computed dirty
@@ -463,49 +800,49 @@ export function createPropertyPrimitive(context: RuntimeContext, params: CreateP
 	 * A plain function rather than a closure per computed: no extra call frame per nesting level.
 	 */
 	function evaluate(this: object): PropertyOutcome {
-		if (currentNode !== this && !claimCurrentNode(this))
+		if (p.currentNode !== this && !claimCurrentNode(p, this))
 			return ABANDONED_OUTCOME
-		++evaluations
+		++p.evaluations
 		// Decided before anything is read: only the links of the previous evaluation count.
-		if (!hasCompletedLinks(this))
-			linksCompleted = false
+		if (!hasCompletedLinks(p, this))
+			p.linksCompleted = false
 		// Tracked first, before anything that could throw, so every evaluation that produced an outcome depends
 		// on it. Outside the `try`: an evaluation that cannot even read it never produces an outcome (see
-		// `getResultWithInspectionPublish` for how that case is recovered).
-		;(retrySignal ??= signal(0))()
+		// the boundary read for how that case is recovered).
+		;(p.retrySignal ??= signal(0))()
 
 		if (segment.abandonedAt !== null)
-			return abandonAtStart(this)
+			return abandonAtStart(p, this)
 		if (segment.nesting >= EVALUATION_NESTING_LIMIT) {
-			segment.abandonedAt = node
-			return abandonAtStart(this)
+			segment.abandonedAt = p
+			return abandonAtStart(p, this)
 		}
 		++segment.nesting
-		++inProgress
+		++p.inProgress
 		let abandoned = false
 
 		// Everything below is caught: this getter can run inside any effect's dirty check during a flush, and
 		// an exception escaping it would escape that flush (see the module doc).
 		try {
-			deps ??= materializeDependencyTree(params.depsTree, {
+			p.deps ??= materializeDependencyTree(p.depsTree, {
 				consumer: 'property',
-				ownerWidgetId: params.widgetId,
-				ownerName: params.name,
-				registry: params.registry,
-				nodes: params.nodes,
-				context,
-				owner,
+				ownerWidgetId: p.widgetId,
+				ownerName: p.name,
+				registry: p.registry,
+				nodes: p.nodes,
+				context: p.context,
+				owner: p.owner,
 			})
-			const collector = createOperationCollector<RelativeValueDiagnosticInput, RuntimePropertyDiagnostic>(params.pluginType, 'Property', params.name, 'compute')
+			const collector = createOperationCollector<RelativeValueDiagnosticInput, RuntimePropertyDiagnostic>(p.pluginType, 'Property', p.name, 'compute')
 			const sink: ActiveDiagnosticSink = {
 				addFinalizedDiagnostic: (diagnostic, dedupe) => collector.addFinalizedDiagnostic(diagnostic as RuntimePropertyDiagnostic, dedupe),
 			}
 
 			const ctx = {
-				widget: params.selfNode,
-				blueprint: params.blueprintView,
-				deps,
-				...params.buildConfigFragment(),
+				widget: p.selfNode,
+				blueprint: p.blueprintView,
+				deps: p.deps,
+				...p.buildConfigFragment(),
 				addDiagnostic: collector.addDiagnostic,
 				hasAnyDiagnostic: collector.hasAnyDiagnostic,
 			}
@@ -514,25 +851,25 @@ export function createPropertyPrimitive(context: RuntimeContext, params: CreateP
 			// `callbackScope`): only its own dependency callables are usable, and they report into `sink`.
 			// Saved and restored with plain assignments, so the restore survives an exhausted stack.
 			const previousOwner = callbackScope.owner
-			const previousSink = owner.sink
-			callbackScope.owner = owner
-			owner.sink = sink
+			const previousSink = p.owner.sink
+			callbackScope.owner = p.owner
+			p.owner.sink = sink
 			let value: unknown
 			try {
-				value = params.definition.compute(ctx)
+				value = p.definition.compute(ctx)
 			}
 			finally {
 				callbackScope.owner = previousOwner
-				owner.sink = previousSink
+				p.owner.sink = previousSink
 				collector.close()
 			}
 			if (segment.abandonedAt !== null) {
 				abandoned = true
 				return ABANDONED_OUTCOME
 			}
-			assertSyncValue(value, 'Property', params.name, 'compute')
+			assertSyncValue(value, 'Property', p.name, 'compute')
 
-			const diagnostics = collector.finalize(input => buildPropertyResultDiagnostic(params.widgetId, params.name, value, input))
+			const diagnostics = collector.finalize(input => buildPropertyResultDiagnostic(p.widgetId, p.name, value, input))
 			// Commit the snapshot here — the fact-commit point every consumer's `getDiagnostics()` must already
 			// reflect — but hold its *propagation* inside an alien batch until this evaluation (and whatever
 			// drove it) is done. A watched signal write from inside a computed's own evaluator starts a nested
@@ -540,11 +877,11 @@ export function createPropertyPrimitive(context: RuntimeContext, params: CreateP
 			// Property's other dependents clean-but-stale; `writeDeferringFlush` documents the exact
 			// alien-signals@3.2.1 mechanism.
 			const snapshot = toDiagnosticSnapshot(diagnostics)
-			if (snapshot !== committedDiagnostics) {
-				committedDiagnostics = snapshot
+			if (snapshot !== p.committedDiagnostics) {
+				p.committedDiagnostics = snapshot
 				writeDeferringFlush(() => {
-					diagnosticsSignal(snapshot)
-					params.onDiagnosticsCommitted()
+					p.diagnostics(snapshot)
+					p.onDiagnosticsCommitted()
 				})
 			}
 
@@ -575,7 +912,7 @@ export function createPropertyPrimitive(context: RuntimeContext, params: CreateP
 				segment.recordedTarget = segment.abandonedAt
 				segment.abandonedAt = null
 			}
-			if (this !== currentNode) {
+			if (this !== p.currentNode) {
 				// Replaced while it ran (see `replaceComputed`): alien-signals drops every link when the getter
 				// returns, so this computed no longer keeps its dependencies alive (nothing reads it again).
 				(this as AlienComputedNode).depsTail = undefined
@@ -593,200 +930,12 @@ export function createPropertyPrimitive(context: RuntimeContext, params: CreateP
 				}
 			}
 			// Only the current computed's bookkeeping: this one may have been replaced while it ran.
-			if (this === currentNode) {
-				--inProgress
-				cachedAbandoned = abandoned
+			if (this === p.currentNode) {
+				--p.inProgress
+				p.cachedAbandoned = abandoned
 				if (!abandoned)
-					linksCompleted = true
+					p.linksCompleted = true
 			}
-		}
-	}
-
-	/**
-	 * An evaluation abandoned before running `compute` (see {@link evaluate}): leaves the computed dirty with its
-	 * links (see `keepAbandoned`) and yields an abandoned outcome.
-	 */
-	function abandonAtStart(target: object): PropertyOutcome {
-		cachedAbandoned = true
-		keepAbandoned(target as AlienComputedNode)
-		return ABANDONED_OUTCOME
-	}
-
-	/**
-	 * Records `candidate` as the current computed's node if none is recorded yet (the first evaluation after a
-	 * replacement); returns whether it is now the current one.
-	 */
-	function claimCurrentNode(candidate: object): boolean {
-		if (currentNode !== null)
-			return false
-		currentNode = candidate
-		return true
-	}
-
-	let resultComputed = computed<PropertyOutcome>(evaluate as () => PropertyOutcome)
-
-	/**
-	 * Replaces the result computed by a fresh one that has not evaluated yet. Used for a computed that has no
-	 * outcome at all (see `getResultWithInspectionPublish`), and for one whose cached outcome is abandoned while
-	 * an evaluation of it is still in progress further up the stack: code run during that evaluation reads this
-	 * Property again through the public surface (a `compute`, refinement or `validateArgs` reading by closure, or
-	 * an Event listener of an emit made by a Method a Property depends on; not supported, but recovered here.
-	 * Inspection listeners no longer run there). Making that computed evaluate again would re-enter an
-	 * evaluation alien-signals has not finished; the fresh one evaluates on its own instead, exactly as a
-	 * re-entrant read of a Property whose first evaluation is in progress always did. The replaced computed
-	 * finishes its evaluation in progress for its own readers and never evaluates again (see {@link evaluate}).
-	 */
-	function replaceComputed(): void {
-		inProgress = 0
-		cachedAbandoned = false
-		linksCompleted = false
-		currentNode = null
-		resultComputed = computed<PropertyOutcome>(evaluate as () => PropertyOutcome)
-	}
-
-	/**
-	 * Makes the computed evaluate again although no dependency changed, for a cached engine stack overflow: it
-	 * depends on how deep the stack was when the evaluation ran, not on the compute's inputs. The write marks
-	 * this Property (and through it its dependents) stale; its propagation is held until the enclosing Runtime
-	 * operation leaves, like any write made while an evaluation may run. A computed no write reaches any more
-	 * is replaced instead (see {@link isUnreachable}; only reachable after an engine stack overflow; not covered
-	 * by a deterministic test).
-	 */
-	function reevaluate(): PropertyOutcome {
-		if (isUnreachable()) {
-			replaceComputed()
-		}
-		else {
-			const signal = retrySignal!
-			writeDeferringFlush(() => signal(++retries))
-		}
-		return resultComputed()
-	}
-
-	/**
-	 * Whether the current computed has no dependency link, so that the write that makes a computed evaluate
-	 * again would not reach it: an engine stack overflow at the very start of an evaluation (when alien-signals
-	 * calls the getter) leaves the computed marked clean, with its previous outcome and with every link purged
-	 * (`deps`, its alien-signals@3.2.1 dependency list, is empty), so nothing would ever evaluate it again.
-	 */
-	function isUnreachable(): boolean {
-		return (currentNode as { deps?: unknown } | null)?.deps === undefined
-	}
-
-	/** See {@link EvaluationNode.attempt}. Runs inside the boundary's Runtime operation with no active subscriber. */
-	function attempt(): PropertyOutcome {
-		const evaluationsBefore = evaluations
-		const result = resultComputed() as PropertyOutcome | undefined
-		if (result === undefined) {
-			replaceComputed()
-			return resultComputed()
-		}
-		if (computeExceptionKey in result && evaluations === evaluationsBefore) {
-			if (result === ABANDONED_OUTCOME)
-				return readAbandonedAgain()
-			if (isEngineStackOverflow(result[computeExceptionKey]))
-				return reevaluate()
-		}
-		return result
-	}
-
-	/**
-	 * A boundary read's own Property, read with no active subscriber: attempted, completed by the driver loop
-	 * when abandoned, and only then read once more by `subscriber` (when there is one) to link it, so that a
-	 * running subscriber is linked to the outcome the read completed, never to an abandoned one. The link read
-	 * evaluates nothing unless foreign code changed this Property after it completed; that evaluation is driven
-	 * like the first.
-	 *
-	 * A completed result not published yet is published here, still inside the boundary's Runtime operation, so
-	 * that its delivery is queued behind the completions this read produced and runs when the outermost
-	 * operation leaves (see `publishInspectionCompletion`), never from the caller's frame after it returned.
-	 */
-	function readAtBoundary(subscriber: ActiveSubscriber): PropertyOutcome {
-		// {@link attempt}, with its rare branches out of line: every warm read takes this path.
-		const evaluationsBefore = evaluations
-		let outcome = resultComputed() as PropertyOutcome | undefined
-		if (outcome === undefined || computeExceptionKey in outcome)
-			outcome = completeBoundaryOutcome(outcome, evaluationsBefore)
-		if (subscriber !== undefined)
-			outcome = linkSubscriber(subscriber, outcome)
-		// A warm read returns the result already published: one identity comparison.
-		if (outcome !== lastPublishedResult && !(computeExceptionKey in outcome)) {
-			lastPublishedResult = outcome
-			publishInspectionCompletion()
-		}
-		return outcome
-	}
-
-	/**
-	 * Whether the current computed, whose cached outcome is abandoned, would not evaluate again when read,
-	 * although an abandoned computed is left dirty (see `keepAbandoned`): its evaluation is still in progress
-	 * further up the stack (code run by that evaluation reads this Property again, see {@link replaceComputed};
-	 * alien-signals returns the cached outcome of a
-	 * computed it is evaluating), or, only reachable after an engine stack overflow and not covered by a
-	 * deterministic test, an overflow inside alien-signals' own bookkeeping left it marked clean.
-	 */
-	function abandonedWithoutReevaluation(): boolean {
-		return inProgress > 0 || (((currentNode as AlienComputedNode | null)?.flags ?? 0) & ALIEN_DIRTY) === 0
-	}
-
-	/**
-	 * A read found a cached abandonment it did not produce, and evaluated nothing (see
-	 * {@link abandonedWithoutReevaluation}): the computed is replaced (see {@link replaceComputed}), and the
-	 * fresh one read.
-	 */
-	function readAbandonedAgain(): PropertyOutcome {
-		replaceComputed()
-		return resultComputed()
-	}
-
-	/**
-	 * The outcome of a boundary read's first read that is not a completed result: no outcome at all, an engine
-	 * stack overflow this read did not produce, or an abandonment, each completed as {@link attempt} and the
-	 * driver loop do; a compute exception is returned as it is.
-	 */
-	function completeBoundaryOutcome(outcome: PropertyOutcome | undefined, evaluationsBefore: number): PropertyOutcome {
-		if (outcome === undefined) {
-			replaceComputed()
-			outcome = resultComputed()
-		}
-		else if (evaluations === evaluationsBefore) {
-			if (outcome === ABANDONED_OUTCOME) {
-				outcome = readAbandonedAgain()
-			}
-			else if (isEngineStackOverflow(outcome[computeExceptionKey as keyof PropertyOutcome])) {
-				outcome = reevaluate()
-			}
-		}
-		return outcome === ABANDONED_OUTCOME ? driveAbandonedRead(node) : outcome
-	}
-
-	/**
-	 * Links `subscriber` to the computed whose `outcome` the boundary read just produced, by reading it once more
-	 * with `subscriber` active (see {@link readAtBoundary}).
-	 */
-	function linkSubscriber(subscriber: NonNullable<ActiveSubscriber>, outcome: PropertyOutcome): PropertyOutcome {
-		for (let rounds = 0; ; rounds++) {
-			setActiveSub(subscriber)
-			let linked: PropertyOutcome | undefined
-			try {
-				linked = resultComputed() as PropertyOutcome | undefined
-			}
-			finally {
-				setActiveSub(undefined)
-			}
-			if (linked === outcome)
-				return outcome
-			if (linked !== undefined && linked !== ABANDONED_OUTCOME)
-				return linked
-			// A read that ended in an engine stack overflow (see `driveAbandonedRead`) leaves the subscriber linked
-			// to the computed whose evaluation it could not complete, which a later write evaluates again.
-			if (outcome !== ABANDONED_OUTCOME && computeExceptionKey in outcome)
-				return outcome
-			if (rounds >= MAX_DRIVE_STALLS)
-				throw new Error('widget-core: internal error — a Property read made no progress.')
-			outcome = attempt()
-			if (outcome === ABANDONED_OUTCOME)
-				outcome = driveAbandonedRead(node)
 		}
 	}
 
@@ -796,7 +945,7 @@ export function createPropertyPrimitive(context: RuntimeContext, params: CreateP
 	 * evaluation was abandoned (see {@link driveAbandonedRead}) — then publishes the inspection fact only after
 	 * that call has returned (in {@link readAtBoundary}, still inside this read's Runtime operation). Publishing
 	 * commits the fact; its listeners are notified once the outermost Runtime operation has left (see
-	 * `publishInspectionCompletion`): for a top-level read, when this read's own operation leaves.
+	 * {@link publishInspectionCompletion}): for a top-level read, when this read's own operation leaves.
 	 *
 	 * In pinned alien-signals@3.2.1 a computed's cache assignment happens as `c.value = c.getter(...)`:
 	 * the getter runs to completion *before* the assignment to `c.value` takes effect. Publishing from
@@ -821,7 +970,7 @@ export function createPropertyPrimitive(context: RuntimeContext, params: CreateP
 	 *   {@link reevaluate}); one this read produced is thrown, since retrying at the same depth would only
 	 *   overflow again. The engine's own overflow stays the last line of defence, for example when the host
 	 *   itself calls from an already deep stack;
-	 * - a cached abandonment (see {@link evaluate}) that this read did not just produce is evaluated again
+	 * - a cached abandonment (see `evaluate`) that this read did not just produce is evaluated again
 	 *   too (its computed is dirty): an evaluation alien-signals started on its own during a flush (an effect's
 	 *   dirty check) can be abandoned with no driver above it. One this read produced is completed by the
 	 *   driver loop;
@@ -841,6 +990,7 @@ export function createPropertyPrimitive(context: RuntimeContext, params: CreateP
 		segment.nesting = 0
 		segment.abandonedAt = null
 		segment.recordedTarget = null
+		boundary.subscriber = subscriber
 		let result: PropertyOutcome
 		try {
 			// `runRuntimeOperation` only records that an evaluation may start here: when this read is the
@@ -850,9 +1000,10 @@ export function createPropertyPrimitive(context: RuntimeContext, params: CreateP
 			// delivered — exactly the order a direct in-evaluator write produced. A nested read (a dependent
 			// Property's evaluator, or an effect run inside a state write's flush) leaves both to the outermost
 			// call instead.
-			result = runRuntimeOperation(readAtBoundary, subscriber)
+			result = runRuntimeOperation(readAtBoundary, p)
 		}
 		finally {
+			boundary.subscriber = undefined
 			segment.nesting = savedNesting
 			segment.abandonedAt = savedAbandonedAt
 			segment.recordedTarget = outerTarget
@@ -864,125 +1015,30 @@ export function createPropertyPrimitive(context: RuntimeContext, params: CreateP
 		return result as ExecutionResult<unknown, RuntimePropertyDiagnostic>
 	}
 
-	/**
-	 * {@link getResultWithInspectionPublish} for a Property's own dependency callable, nested in the reading
-	 * Property's evaluation on the same segment. An abandoned outcome is thrown as the internal
-	 * {@link ABANDONMENT}, through the reader's `compute`, to the reader's evaluation. A cached abandonment is
-	 * evaluated again by the read itself (the computed is dirty, see `keepAbandoned`), unless it would not be
-	 * (see {@link abandonedWithoutReevaluation}): it is then replaced first (see {@link replaceComputed}), rather
-	 * than abandoning the reader and being replaced only when the driver loop attempts it.
-	 */
-	function readFromProperty(): ExecutionResult<unknown, RuntimePropertyDiagnostic> {
-		if (cachedAbandoned && abandonedWithoutReevaluation())
-			replaceComputed()
-		let result: PropertyOutcome | undefined
-		if (hasCompletedLinks(currentNode)) {
-			const evaluationsBefore = evaluations
-			const read = resultComputed
-			result = runRuntimeOperation(read) as PropertyOutcome | undefined
-			if (result !== undefined) {
-				if (computeExceptionKey in result && evaluations === evaluationsBefore && isEngineStackOverflow(result[computeExceptionKey]))
-					result = runRuntimeOperation(reevaluate)
-				// Replaced while it evaluated (code it ran read this Property again, see `replaceComputed`): the
-				// reader links the fresh computed too, since the replaced one drops its dependency links.
-				else if (resultComputed !== read)
-					result = runRuntimeOperation(resultComputed) as PropertyOutcome
-				return finishReadFromProperty(result)
-			}
-			replaceComputed()
-		}
-		// Any other computed (one that has never completed, or that alien-signals tore down) is read with no
-		// active subscriber, and the reader is linked to it only once it has completed (the second, cached read
-		// below): when it is attempted again after an abandonment, it evaluates by nested reads, exactly like a
-		// first read, rather than by alien-signals walking a chain of readers that have never completed. Inline
-		// rather than a helper: this is the path a deep first read nests through.
-		const reader = setActiveSub(undefined)
-		try {
-			const evaluationsBefore = evaluations
-			result = runRuntimeOperation(resultComputed) as PropertyOutcome | undefined
-			if (result === undefined) {
-				replaceComputed()
-				result = runRuntimeOperation(resultComputed) as PropertyOutcome
-			}
-			else if (computeExceptionKey in result && evaluations === evaluationsBefore && isEngineStackOverflow(result[computeExceptionKey])) {
-				result = runRuntimeOperation(reevaluate)
-			}
-		}
-		finally {
-			setActiveSub(reader)
-		}
-		// Links the reader. Cached, unless foreign code changed this Property since: then it is evaluated again
-		// here, as any tracked read would.
-		if (result !== ABANDONED_OUTCOME)
-			result = runRuntimeOperation(resultComputed) as PropertyOutcome
-		return finishReadFromProperty(result)
-	}
-
-	/** Throws an abandonment or a compute exception, or publishes a completed result unless already published. */
-	function finishReadFromProperty(result: PropertyOutcome): ExecutionResult<unknown, RuntimePropertyDiagnostic> {
-		if (result === ABANDONED_OUTCOME) {
-			segment.abandonedAt ??= segment.recordedTarget ?? node
-			throw ABANDONMENT
-		}
-		if (computeExceptionKey in result)
-			throw result[computeExceptionKey]
-		if (result !== lastPublishedResult) {
-			lastPublishedResult = result
-			publishInspectionCompletion()
-		}
-		return result
-	}
-
-	const internal: PropertyPrimitiveInternal = {
-		getResult: getResultWithInspectionPublish,
-		readFromProperty,
-		getDiagnostics: () => diagnosticsSignal(),
-		inspection: {
-			getSnapshot: readInspectionSnapshot,
-			subscribe: (listener) => {
-				const entry: ListenerEntry = { listener, active: true }
-				if (inspectionListeners === null)
-					inspectionListeners = []
-				inspectionListeners.push(entry)
-				return () => {
-					entry.active = false
-					if (inspectionListeners === null)
-						return
-					const index = inspectionListeners.indexOf(entry)
-					if (index !== -1)
-						inspectionListeners.splice(index, 1)
-				}
-			},
-		},
-	}
-
-	/**
-	 * Creates a subscription to this Property's result. Called inside a Runtime operation (see `subscribe`): the
-	 * subscription's first read can evaluate Properties, and the inspection completions it produces must reach
-	 * their listeners after the subscription exists (see `createTrackedSubscription`).
-	 */
-	function subscribeWithinOperation(listener: (result: ExecutionResult<unknown, RuntimePropertyDiagnostic>) => void): () => void {
-		return createTrackedSubscription(context, internal.getResult, listener, 'Property', params)
-	}
-
 	const publicProperty: RuntimeProperty<unknown> = {
 		get() {
-			context.assertActive()
-			return internal.getResult()
+			p.context.assertActive()
+			return p.getResult()
 		},
 		subscribe(listener) {
-			context.assertActive()
-			return runRuntimeOperation(subscribeWithinOperation, listener)
+			p.context.assertActive()
+			// Created inside a Runtime operation: the subscription's first read can evaluate Properties, and the
+			// inspection completions it produces must reach their listeners after the subscription exists (see
+			// `createTrackedSubscription`).
+			return runRuntimeOperation(p.subscribeWithinOperation ??= next => createTrackedSubscription(p.context, p.getResult, next, 'Property', p), listener)
 		},
 		getDiagnostics() {
-			context.assertActive()
-			return internal.getDiagnostics()
+			p.context.assertActive()
+			return p.diagnostics()
 		},
 		subscribeDiagnostics(listener) {
-			context.assertActive()
-			return createTrackedSubscription(context, internal.getDiagnostics, listener, 'the diagnostics of Property', params)
+			p.context.assertActive()
+			return createTrackedSubscription(p.context, p.diagnostics, listener, 'the diagnostics of Property', p)
 		},
 	}
 
-	return { internal, public: publicProperty }
+	p.evaluate = evaluate
+	p.resultComputed = computed<PropertyOutcome>(evaluate as () => PropertyOutcome)
+	p.getResult = getResultWithInspectionPublish
+	p.public = publicProperty
 }
