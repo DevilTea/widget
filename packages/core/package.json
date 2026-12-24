@@ -63,6 +63,7 @@
 	},
 	"devDependencies": {
 		"@deviltea/tsconfig": "catalog:",
+		"fast-check": "catalog:",
 		"tsdown": "catalog:",
 		"vite": "catalog:",
 		"vitest": "catalog:"

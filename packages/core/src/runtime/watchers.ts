@@ -61,6 +61,15 @@ export class WatcherScheduler {
 	/** The watchers to look at in the next pass, one byte each, and whether there is any. */
 	private readonly marked: Uint8Array
 	private hasMarked = false
+	/**
+	 * How many are marked, and the range a pass scans: `[lowestMarked, highestMarked]` holds every mark between passes,
+	 * so a write that marks one watcher costs as much as the watchers in that range, not as all of them. During a pass
+	 * `lowestMarked` holds only the marks made behind the cursor (the next pass's); the marks ahead of it are the
+	 * current pass's, below `highestMarked`.
+	 */
+	private markedCount = 0
+	private lowestMarked: number
+	private highestMarked = -1
 	/** Whether the outermost operation in progress marked a watcher itself, rather than an earlier one that was cut off. */
 	private markedNow = false
 	private queuedEvents: (() => void)[] = []
@@ -75,6 +84,7 @@ export class WatcherScheduler {
 		private readonly watchers: readonly WatcherPrimitive[],
 	) {
 		this.marked = new Uint8Array(watchers.length)
+		this.lowestMarked = watchers.length
 		this.recorded = watchers.map(({ compiled }) => compiled.on.map(() => null))
 		this.reported = watchers.map(({ compiled }) => compiled.on.map(() => NONE))
 	}
@@ -83,8 +93,16 @@ export class WatcherScheduler {
 	mark(indexes: readonly number[]): void {
 		this.hasMarked = true
 		this.markedNow = true
-		for (const index of indexes)
+		for (const index of indexes) {
+			if (this.marked[index] === 1)
+				continue
 			this.marked[index] = 1
+			this.markedCount++
+			if (index < this.lowestMarked)
+				this.lowestMarked = index
+			if (index > this.highestMarked)
+				this.highestMarked = index
+		}
 	}
 
 	/**
@@ -178,8 +196,12 @@ export class WatcherScheduler {
 		this.queuedEvents.push(deliver)
 	}
 
+	/** Clears every mark. Its callers visit every watcher anyway, and during a pass the range holds only some marks. */
 	private unmarkAll(): void {
 		this.marked.fill(0)
+		this.markedCount = 0
+		this.lowestMarked = this.marked.length
+		this.highestMarked = -1
 		this.hasMarked = false
 	}
 
@@ -224,21 +246,39 @@ export class WatcherScheduler {
 				reportIsolatedException(new RangeError(`The watchers of a Runtime ran for ${MAX_PASSES} passes within one operation, because State kept being written while they ran. They continue with the next operation. The usual cause is a State inspection listener that writes State.`))
 				return
 			}
-			for (let index = this.marked.indexOf(1); index !== -1; index = this.marked.indexOf(1, index + 1)) {
-				if (this.context.isDisposed())
-					return
-				this.marked[index] = 0
-				if (!this.recordTriggers(index))
-					continue
-				try {
-					this.watchers[index]!.run()
-				}
-				catch (error) {
-					// Nobody called the watcher: the writer of an unrelated State must not receive this.
-					reportIsolatedException(error)
+			// Marks made from here on before the cursor are the next pass's, so its range starts afresh; marks after
+			// the cursor raise `highestMarked`, which the loop reads at every step.
+			let index = this.lowestMarked
+			this.lowestMarked = this.marked.length
+			try {
+				for (; index <= this.highestMarked; index++) {
+					if (this.marked[index] === 0)
+						continue
+					if (this.context.isDisposed())
+						return
+					this.marked[index] = 0
+					this.markedCount--
+					if (!this.recordTriggers(index))
+						continue
+					try {
+						this.watchers[index]!.run()
+					}
+					catch (error) {
+						// Nobody called the watcher: the writer of an unrelated State must not receive this.
+						reportIsolatedException(error)
+					}
 				}
 			}
-			this.hasMarked = this.marked.includes(1)
+			finally {
+				// A pass cut off (a stack overflow) leaves what it had not reached in the range.
+				if (index <= this.highestMarked && index < this.lowestMarked)
+					this.lowestMarked = index
+			}
+			this.hasMarked = this.markedCount > 0
+			if (!this.hasMarked) {
+				this.lowestMarked = this.marked.length
+				this.highestMarked = -1
+			}
 		}
 	}
 

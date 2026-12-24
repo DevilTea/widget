@@ -86,7 +86,7 @@ export const scenarios = [
 		id: 'inspector.widget',
 		area: 'inspector',
 		jitless: false,
-		summary: 'One `runtime.getWidgetSnapshot` request for ONE widget of an N-widget standard tree, end to end over the in-memory transport. The Agent resolves the reference with a linear scan of the Blueprint nodes (stopping at the first match), so the variants show how that scan grows with N.',
+		summary: 'One `runtime.getWidgetSnapshot` request for ONE widget of an N-widget standard tree, end to end over the in-memory transport. The Agent resolves the reference by its node id (an array index), so the variants should not grow with N.',
 		inside: 'client.request(...) until the response promise resolves: reference resolution in the Agent, projection of the one widget, JSON clone both ways, client validation',
 		outside: 'compile, Runtime creation, Agent/Client setup, handshake and the Blueprint snapshot that supplies the references',
 		variants: (() => {
@@ -127,9 +127,9 @@ export const scenarios = [
 				},
 			})
 			return [
-				fixed('first-node', 'the first node in the snapshot (pre-order): the root, necessarily a `group` in a tree, so its response is smaller than a unit\'s; the scan matches at once', entries => entries[0]),
-				fixed('first-unit', 'the first `unit` node in the snapshot: a unit response with a short scan (the first group-free leaf is a few nodes deep)', (entries, units) => units[0]),
-				fixed('last-node', 'the last node in the snapshot (pre-order), a `unit`: a unit response, and the scan walks the whole node list', (entries, units) => {
+				fixed('first-node', 'the first node in the snapshot (pre-order): the root, necessarily a `group` in a tree, so its response is smaller than a unit\'s', entries => entries[0]),
+				fixed('first-unit', 'the first `unit` node in the snapshot: a unit response', (entries, units) => units[0]),
+				fixed('last-node', 'the last node in the snapshot (pre-order), a `unit`: a unit response', (entries, units) => {
 					const last = entries[entries.length - 1]
 					if (last !== units[units.length - 1])
 						throw new Error('the last node of the snapshot is not a unit')
@@ -137,14 +137,14 @@ export const scenarios = [
 				}),
 				{
 					name: 'rotating',
-					note: 'a different `unit` on every call, cycling through all units (a fixed stride, so every unit is visited once per cycle): the average scan length of a client that inspects many widgets',
+					note: 'a different `unit` on every call, cycling through all units (a fixed stride, so every unit is visited once per cycle): the mean cost for a client that inspects many widgets',
 					sizes: SIZES,
 					async setup(n) {
 						const { client, dispose, units } = await prepare(n)
 						await guard(client, units[0])
 						await guard(client, units[units.length - 1])
 						// Visit the units with a stride coprime to their count: every unit is hit once per cycle, but the
-						// consecutive calls of one batch land far apart, so each sample sees the same mix of scan lengths.
+						// consecutive calls of one batch land far apart, so each sample sees the same mix of widgets.
 						const gcd = (a, b) => (b === 0 ? a : gcd(b, a % b))
 						let stride = Math.max(1, Math.round(units.length * 0.618))
 						while (gcd(stride, units.length) !== 1)
