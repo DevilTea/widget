@@ -43,7 +43,8 @@ export function createLazyKeyedSurface<T>(members: object, materialize: (key: st
 				return value
 			},
 			// No `set` key: it defaults to `undefined`, and V8 defines an accessor much more slowly (about
-			// 1.5 times the cost here) when the descriptor names `set: undefined`.
+			// 1.5 times the cost here) when the descriptor names `set: undefined`. Known limit: the descriptor is an ordinary
+			// object, so a `set` an application adds to `Object.prototype` would be read as the setter.
 			enumerable: true,
 			configurable: false,
 		})
