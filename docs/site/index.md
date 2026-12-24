@@ -19,14 +19,22 @@ hero:
 
 features:
   - title: Renderer-agnostic core
-    details: Widget plugins, systems, blueprints, documents, runtime semantics, diagnostics, and readonly inspection.
+    details: Widget plugins, systems, blueprints, documents, runtime semantics, watchers, diagnostics, and readonly inspection.
+    link: /packages/widget-core
   - title: Thin Vue integration
     details: A renderer registry and lazy Vue-native projections over the authoritative core runtime.
+    link: /packages/widget-vue
   - title: Read-only Inspector
     details: A versioned Inspector protocol, client, DOM agent, and transports for observing a running widget tree without changing it (0.x experimental).
+    link: /packages/widget-inspector
   - title: Documentation generator
     details: Docs objects for a Vite app, JSON Schemas, a converter for a model's output, and Agent Skills, generated from a System's types and its plugins' builder docs.
     link: /packages/widget-docs-generator
   - title: Interactive Lab
     details: Authoring workbench, preview, inspectors, dependency graph, implementation explorer, and product-shaped showcases.
+    link: /lab/
+    target: _self
+  - title: Migration guides
+    details: One guide per minor line, with what changed, how it shows itself, and what to do.
+    link: /migration/
 ---

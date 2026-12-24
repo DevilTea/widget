@@ -5,7 +5,8 @@ title: '@deviltea/widget-docs-generator'
 # @deviltea/widget-docs-generator
 
 > **New in 0.4.0.** The generator was the private `@deviltea/widget-skills` before; see the
-> [migration guide to 0.4](../migration/0.4#tooling).
+> [migration guide to 0.4](../migration/0.4#tooling). Upgrading? The [migration guides](../migration/) go one minor line
+> at a time.
 
 `@deviltea/widget-docs-generator` is the build-time tooling of Widget. It reads a Widget System and writes what people
 and models need to work with that System: a documentation object for an application, JSON Schemas of the documents the

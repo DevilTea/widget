@@ -3,7 +3,7 @@
 Cross-cutting Diagnostic/Result/Failure/Error conventions are maintained in
 [Widget API conventions](https://github.com/DevilTea/widget/blob/main/docs/architecture/widget-api-conventions.md).
 
-> **Upgrading from 0.0.x?** Follow the [migration guide to 0.1](https://deviltea.github.io/widget/migration/0.1).
+> **Upgrading?** The [migration guides](https://deviltea.github.io/widget/migration/) go one minor line at a time.
 
 > ESM-only package.
 
@@ -296,7 +296,7 @@ the [`skills` CLI](https://github.com/vercel-labs/skills):
 ```bash
 # Links the skills of your installed packages into .agents/skills/ and your agents' folders; they update with the package.
 npx skills experimental_sync
-# Or installs them from the release tag (with @deviltea/widget-core's widget-plugin-authoring), e.g. DevilTea/widget@v0.4.0.
+# Or installs them from the release tag of your version (with @deviltea/widget-core's widget-plugin-authoring).
 npx skills add DevilTea/widget@v<version>
 ```
 

@@ -4,9 +4,7 @@ title: '@deviltea/widget-core'
 
 # @deviltea/widget-core
 
-> **Upgrading?** From 0.4, follow the [migration guide to 0.5](../migration/0.5). From 0.3, start with the
-> [migration guide to 0.4](../migration/0.4). From 0.0.x, start with the
-> [migration guide to 0.1](../migration/0.1).
+> **Upgrading?** The [migration guides](../migration/) go one minor line at a time.
 
 `@deviltea/widget-core` is a renderer-agnostic widget composition core. It
 defines the cooperating `WidgetPlugin`, `WidgetSystem`,
@@ -17,8 +15,7 @@ JSON-domain `SourcePatch` contract.
 
 This guide covers the public surface of the root entry and of the
 `@deviltea/widget-core/inspection` and `@deviltea/widget-core/integration`
-subpaths. For installation, see the
-[package README](https://github.com/DevilTea/widget/tree/main/packages/core#readme).
+subpaths.
 Cross-cutting Diagnostic/Result/Failure/Error conventions are maintained in the
 [Widget API conventions](https://github.com/DevilTea/widget/blob/main/docs/architecture/widget-api-conventions.md).
 
@@ -29,6 +26,18 @@ and [Defining a plugin](#defining-a-plugin) write that prose. The samples in the
 later sections are about other subjects, so they write `undocumented` in its
 place, which type-checks and which documentation tooling reports; a real plugin
 writes its prose there.
+
+## Installation
+
+```bash
+pnpm add @deviltea/widget-core
+```
+
+Requires Node.js `>=22.14.0`, or any ES2022 runtime with a global `queueMicrotask` (a host with an isolated-error
+handler can do without it, see [Host requirements](#host-requirements)). While the package is `0.x`, a breaking change bumps the minor version, so
+use a `^0.N.0` range. Core recognizes its own plugins, Blueprints and Runtimes by brands private to one loaded copy of
+the module, so an application must load exactly one copy: a library that ships plugins or a renderer adapter declares
+`@deviltea/widget-core` as a peer dependency and never bundles it.
 
 ## Quick start
 
@@ -4422,15 +4431,16 @@ Release a library's own dependents after Core, never before.
 The package ships the Agent Skill `widget-plugin-authoring` in `skills/widget-plugin-authoring/`, with two
 references (the documentation rules, and the Interfaces of a small System that uses every capability and slot form).
 It teaches an agent what [Defining a plugin](#defining-a-plugin) covers: the Interfaces type, the builder phases with
-their docs, synchronous callbacks, diagnostics and reasons, why a failing Method is not rolled back, async work at the
-host, and registering plugins in a System. It describes the version it is installed with: its code samples are
-compiled and run against the package before each release, like the samples of this guide. Install it with the
+their docs, synchronous callbacks, diagnostics and reasons, why a failing Method is not rolled back, read-only
+Methods, watchers for State that follows a dependency, async work at the host, and registering plugins in a System.
+It describes the version it is installed with: its code samples are compiled and run against the package before each
+release, like the samples of this guide. Install it with the
 [`skills` CLI](https://github.com/vercel-labs/skills):
 
 ```bash
 # Links the skills of your installed packages into .agents/skills/ and your agents' folders; they update with the package.
 npx skills experimental_sync
-# Or installs them from the release tag (with @deviltea/widget-vue's widget-vue-renderer), e.g. DevilTea/widget@v0.4.0.
+# Or installs them from the release tag of your version (with @deviltea/widget-vue's widget-vue-renderer).
 npx skills add DevilTea/widget@v<version>
 ```
 

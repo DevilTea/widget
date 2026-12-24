@@ -3,9 +3,7 @@
 Cross-cutting Diagnostic/Result/Failure/Error conventions are maintained in
 [Widget API conventions](https://github.com/DevilTea/widget/blob/main/docs/architecture/widget-api-conventions.md).
 
-> **Upgrading?** From 0.4, follow the [migration guide to 0.5](https://deviltea.github.io/widget/migration/0.5).
-> From 0.3, start with the [migration guide to 0.4](https://deviltea.github.io/widget/migration/0.4). From
-> 0.0.x, start with the [migration guide to 0.1](https://deviltea.github.io/widget/migration/0.1).
+> **Upgrading?** The [migration guides](https://deviltea.github.io/widget/migration/) go one minor line at a time.
 
 > ESM-only package.
 
@@ -654,14 +652,15 @@ documents, generic plugin factories and renderer adapters.
 
 The package ships the Agent Skill `widget-plugin-authoring` in `skills/widget-plugin-authoring/`: how to write a
 plugin (the Interfaces type, the builder phases with their docs, synchronous callbacks, diagnostics and reasons, why a
-failing Method is not rolled back, async work at the host, registering plugins in a System). It describes the version
+failing Method is not rolled back, read-only Methods, watchers for State that follows a dependency, async work at the
+host, registering plugins in a System). It describes the version
 it is installed with, and its code samples are compiled and run against the package before each release. Install it
 with the [`skills` CLI](https://github.com/vercel-labs/skills):
 
 ```bash
 # Links the skills of your installed packages into .agents/skills/ and your agents' folders; they update with the package.
 npx skills experimental_sync
-# Or installs them from the release tag (with @deviltea/widget-vue's widget-vue-renderer), e.g. DevilTea/widget@v0.4.0.
+# Or installs them from the release tag of your version (with @deviltea/widget-vue's widget-vue-renderer).
 npx skills add DevilTea/widget@v<version>
 ```
 
