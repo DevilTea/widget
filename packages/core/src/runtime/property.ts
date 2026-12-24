@@ -235,8 +235,8 @@ const MAX_DRIVE_STALLS = 256
  * inside the boundary's Runtime operation, so the diagnostic propagations deferred by every attempt are
  * released once, after the read's own result has been committed, as for any other outermost read.
  *
- * Every attempt runs with no active subscriber (the boundary read cleared it, see
- * {@link createPropertyPrimitive}). A completed target publishes no inspection completion here: its reader,
+ * Every attempt runs with no active subscriber (the boundary read, `getResultWithInspectionPublish` in
+ * {@link bindPropertyFunctions}, cleared it). A completed target publishes no inspection completion here: its reader,
  * attempted again, reads it as any reader does, and publishes it then, exactly when a read without the limit
  * would have. A target whose evaluation ends in an engine stack overflow (the host called from an already
  * deep stack) ends the read with that overflow, as an overflowing read always did: the overflow is not
@@ -310,8 +310,8 @@ interface ListenerEntry { readonly listener: (snapshot: PropertyInspectionSnapsh
  * with (its creation params are not kept), its evaluation and inspection bookkeeping, the Property as the driver loop
  * sees it ({@link driveAbandonedRead}), and its `public` surface. The rest of the Runtime reads it through
  * `getResult`, `readFromProperty`, `diagnostics` and the inspection functions (`readPropertyInspection`,
- * `subscribePropertyInspection`, in their own module); the helpers that work on it are module functions taking it as their first
- * argument. It is also the callback owner of its `compute` (see `CallbackOwner`) and the `owner` a subscription names
+ * `subscribePropertyInspection`, in their own module); the helpers that work on it are module functions taking it
+ * as their first argument. It is also the callback owner of its `compute` (see `CallbackOwner`) and the `owner` a subscription names
  * in its notification-limit report.
  *
  * The retained-fact channel for the readonly `@deviltea/widget-core/inspection` subpath is committed only after
@@ -350,7 +350,7 @@ export interface PropertyPrimitive extends CallbackOwner {
 	 */
 	readonly diagnostics: { (): readonly RuntimePropertyDiagnostic[], (value: readonly RuntimePropertyDiagnostic[]): void }
 
-	// The functions this Property hands out, set once by `createPropertyPrimitive`.
+	// The computed and the functions this Property hands out, set once by `bindPropertyFunctions`.
 	/** The computed's getter (see `evaluate`), kept for {@link replaceComputed}. */
 	evaluate: (this: object) => PropertyOutcome
 	resultComputed: () => PropertyOutcome
@@ -711,10 +711,10 @@ function finishReadFromProperty(p: PropertyCell, result: PropertyOutcome): Execu
 }
 
 /**
- * Creates one Property. Besides its {@link PropertyPrimitive} it allocates only the functions it hands out, all closures
- * over the cell alone: the computed's getter (`evaluate`, handed to alien-signals), the boundary read (`getResult`,
- * handed to subscriptions unbound) and the public surface; the function a subscription runs inside its Runtime
- * operation is created by the first `subscribe()`.
+ * Creates one Property. Besides its {@link PropertyPrimitive}, its diagnostics signal and the computed of its result,
+ * it allocates only the functions it hands out, all closures over the cell alone: the computed's getter (`evaluate`,
+ * handed to alien-signals), the boundary read (`getResult`, handed to subscriptions unbound) and the public surface;
+ * the function a subscription runs inside its Runtime operation is created by the first `subscribe()`.
  */
 export function createPropertyPrimitive(context: RuntimeContext, params: CreatePropertyPrimitiveParams): PropertyPrimitive {
 	const cell: PropertyCell = {

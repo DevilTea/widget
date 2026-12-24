@@ -135,8 +135,8 @@ interface ListenerEntry { readonly listener: (snapshot: Readonly<{ value: unknow
  * first argument. It is also the `owner` a subscription names in its notification-limit report.
  *
  * The retained-fact channel for the readonly `@deviltea/widget-core/inspection` subpath
- * (`readStateInspection`/`subscribeStateInspection`, in their own module) is a frozen current-value envelope plus plain,
- * lazily-allocated listeners. Retention starts at primitive creation (Runtime creation), independent of whether an
+ * (`readStateInspection`/`subscribeStateInspection`, in their own module) is a frozen current-value envelope plus
+ * plain, lazily-allocated listeners. Retention starts at primitive creation (Runtime creation), independent of whether an
  * inspector ever attaches — a later-created inspector must not be amnesiac. Deliberately not built on
  * `effect()`/`createTrackedSubscription`: the envelope is published directly at `attemptSet`'s fact-commit point
  * (the normal semantic pipeline), never by wrapping a semantic read in an alien-signals effect, so inspection can

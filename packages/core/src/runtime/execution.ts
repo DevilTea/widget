@@ -54,8 +54,9 @@ export type BuildResultDiagnostic<Diagnostic> = (execution: Execution<Diagnostic
  * What a Method or a watcher keeps for its `execute` (see {@link createExecution}), in one object: what it was
  * created with (its creation params are not kept), its latest diagnostic snapshot, the context members built by
  * its first execution and, for a Method, its `public` callable. The functions that work on it ({@link execute},
- * {@link commitExecutionDiagnostics}) are module functions taking it as their first argument, so it allocates no
- * function of its own. It is also the callback owner of its `execute` (see `CallbackOwner`), the one its
+ * {@link commitExecutionDiagnostics}) are module functions taking it as their first argument, so no closure is
+ * allocated for them: besides its diagnostics signal, its only functions are, for a Method, its `public` surface
+ * and the closures behind it. It is also the callback owner of its `execute` (see `CallbackOwner`), the one its
  * dependency callables and its `emit` callables are materialized for, and the `owner` a subscription names in its
  * notification-limit report.
  *
