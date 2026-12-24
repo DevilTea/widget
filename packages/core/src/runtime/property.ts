@@ -47,7 +47,7 @@ import type { ActiveDiagnosticSink, CallbackOwner, RuntimeContext } from './cont
 import type { PrimitiveRegistryEntry } from './deps'
 import { computed, getActiveSub, setActiveSub, signal } from 'alien-signals'
 import { EMPTY_DIAGNOSTICS } from '../diagnostic'
-import { createTrackedSubscription, deliverWhenIdle, invokeListenerIsolated, isEngineStackOverflow, runRuntimeOperation, writeDeferringFlush } from './adapter'
+import { createTrackedSubscription, deliverWhenIdle, invokeListenerIsolated, isEngineStackOverflow, runRuntimeOperation, runRuntimeOperationWith, writeDeferringFlush } from './adapter'
 import { createOperationCollector } from './collector'
 import { callbackScope } from './context'
 import { materializeDependencyTree } from './deps'
@@ -215,15 +215,6 @@ const segment: {
 	 */
 	recordedTarget: PropertyCell | null
 } = { nesting: 0, abandonedAt: null, recordedTarget: null }
-
-/**
- * The subscriber a boundary read hands to {@link readAtBoundary}: `runRuntimeOperation` passes its function one
- * argument, the Property. Set by the boundary read just before that call, only when there is a subscriber (a warm
- * read outside any reactive scope writes nothing here), and taken by `readAtBoundary` before anything else runs, so a
- * boundary read nested in it finds it empty or sets its own. The boundary read also empties it when the call returns,
- * in case `readAtBoundary` never started (an exhausted stack). Plain assignments, like {@link segment}.
- */
-const boundary: { subscriber: ActiveSubscriber } = { subscriber: undefined }
 
 /** Numbers the driver loops, for their no-progress guard. */
 let drives = 0
@@ -630,19 +621,16 @@ function attempt(p: PropertyCell): PropertyOutcome {
 
 /**
  * A boundary read's own Property, read with no active subscriber: attempted, completed by the driver loop
- * when abandoned, and only then read once more by the boundary's subscriber (see {@link boundary}), when there is
- * one, to link it, so that a running subscriber is linked to the outcome the read completed, never to an abandoned
- * one. The link read evaluates nothing unless foreign code changed this Property after it completed; that
- * evaluation is driven like the first.
+ * when abandoned, and only then read once more by `subscriber` (when there is one) to link it, so that a
+ * running subscriber is linked to the outcome the read completed, never to an abandoned one. The link read
+ * evaluates nothing unless foreign code changed this Property after it completed; that evaluation is driven
+ * like the first.
  *
  * A completed result not published yet is published here, still inside the boundary's Runtime operation, so
  * that its delivery is queued behind the completions this read produced and runs when the outermost
  * operation leaves (see {@link publishInspectionCompletion}), never from the caller's frame after it returned.
  */
-function readAtBoundary(p: PropertyCell): PropertyOutcome {
-	const subscriber = boundary.subscriber
-	if (subscriber !== undefined)
-		boundary.subscriber = undefined
+function readAtBoundary(p: PropertyCell, subscriber: ActiveSubscriber): PropertyOutcome {
 	// {@link attempt}, with its rare branches out of line: every warm read takes this path.
 	const evaluationsBefore = p.evaluations
 	let outcome = p.resultComputed() as PropertyOutcome | undefined
@@ -1010,27 +998,23 @@ function bindPropertyFunctions(p: PropertyCell): void {
 		segment.nesting = 0
 		segment.abandonedAt = null
 		segment.recordedTarget = null
-		if (subscriber !== undefined)
-			boundary.subscriber = subscriber
 		let result: PropertyOutcome
 		try {
-			// `runRuntimeOperation` only records that an evaluation may start here: when this read is the
+			// `runRuntimeOperationWith` only records that an evaluation may start here: when this read is the
 			// outermost such call, the diagnostic-snapshot propagations deferred during the evaluation (and
 			// during every attempt of the driver loop) are released as soon as the computed has committed, and
 			// then the inspection completions the read produced, its own included (see `readAtBoundary`), are
 			// delivered — exactly the order a direct in-evaluator write produced. A nested read (a dependent
 			// Property's evaluator, or an effect run inside a state write's flush) leaves both to the outermost
 			// call instead.
-			result = runRuntimeOperation(readAtBoundary, p)
+			result = runRuntimeOperationWith(readAtBoundary, p, subscriber)
 		}
 		finally {
 			segment.nesting = savedNesting
 			segment.abandonedAt = savedAbandonedAt
 			segment.recordedTarget = outerTarget
-			if (subscriber !== undefined) {
-				boundary.subscriber = undefined
+			if (subscriber !== undefined)
 				setActiveSub(subscriber)
-			}
 		}
 		if (computeExceptionKey in result)
 			throw result[computeExceptionKey]

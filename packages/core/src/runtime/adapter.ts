@@ -428,6 +428,37 @@ export function runRuntimeOperation<Result, Argument = undefined>(fn: (argument:
 }
 
 /**
+ * {@link runRuntimeOperation} for a function of two arguments: a boundary Property read passes its Property and the
+ * subscriber it took over. A separate entry rather than a second parameter of {@link runRuntimeOperation}, which a
+ * Property's own dependency read calls once per nesting level of a deep first read, so that its frame keeps one
+ * argument slot; and a copy of its body rather than a call to it, so that no frame is added. Keep the two bodies
+ * identical apart from the second argument.
+ */
+export function runRuntimeOperationWith<Result, Argument, Argument2>(fn: (argument: Argument, argument2: Argument2) => Result, argument: Argument, argument2: Argument2): Result {
+	if (operationDepth === 0)
+		entryBatchDepth = getBatchDepth()
+	++operationDepth
+	try {
+		return fn(argument, argument2)
+	}
+	finally {
+		if (operationDepth === 1) {
+			try {
+				releaseBatches()
+			}
+			finally {
+				--operationDepth
+				if (hostCallWork && !delivering)
+					finishHostCall()
+			}
+		}
+		else {
+			--operationDepth
+		}
+	}
+}
+
+/**
  * {@link runRuntimeOperation} for an operation that writes State (`RuntimeState`'s `attemptSet`,
  * `loadState()`, both `resetState()`s). It executes the same statements, except that when it is entered while another operation is
  * in progress (a listener the enclosing operation's flush invokes, say) with no batch level open, it opens one,
