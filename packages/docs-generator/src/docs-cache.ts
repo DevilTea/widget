@@ -44,7 +44,7 @@ import ts from 'typescript'
 import { checkIr } from './check'
 import { emitDocs } from './docs'
 import { WIDGET_DOCS_VERSION } from './docs-types'
-import { createExtractionProgram, extractIrFromProgram, readProgramConfig } from './extract'
+import { createExtractionProgramWith, createSourceFileCache, extractIrFromProgram, readProgramConfig } from './extract'
 import { importRuntimeFacts } from './runtime-facts'
 
 /** One System to document. Paths are absolute. */
@@ -294,11 +294,18 @@ export function isCacheDisabledByEnvironment(): boolean {
 		.toLowerCase() === 'off'
 }
 
+/**
+ * A docs cache for the Systems of one build or dev server. While it is alive it keeps the parsed files of the last
+ * program it built, so that a regeneration parses only what changed: tens of MB for a System over the full Core
+ * types (about 58 MB for the package's fixture System). Drop it when no regeneration follows.
+ */
 export function createDocsCache(options: DocsCacheOptions): DocsCache {
 	const cacheDir = isCacheDisabledByEnvironment() ? null : options.cacheDir
 	const warn = options.warn ?? ((message: string) => console.warn(message))
 	let warnedAboutWrite = false
 	const runtime = options.runtime ?? true
+	// Shared by the Systems of this cache: a regeneration (a dev server, after an edit) parses only the files that changed.
+	const sourceFiles = createSourceFileCache()
 	const loadRuntime = options.loadRuntime ?? importRuntimeFacts
 
 	// Read on every load: an install during a dev session changes them.
@@ -345,7 +352,7 @@ export function createDocsCache(options: DocsCacheOptions): DocsCache {
 			createProgram: options.createProgram,
 		}
 		const config = readProgramConfig(extractOptions)
-		const program = createExtractionProgram(extractOptions, config)
+		const program = createExtractionProgramWith(extractOptions, config, sourceFiles)
 		// With a source tsconfig, tsx gets the same `paths` the type checker used, so both read the same files.
 		const facts = runtime
 			? await loadRuntime(modulePath, system.export, {

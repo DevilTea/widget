@@ -172,6 +172,34 @@ describe('createDocsCache', () => {
 			.toBe(3)
 	}, 120_000)
 
+	it('regenerates an edited System over the parses it kept, with the docs a new cache would generate', async () => {
+		const { directory, system } = writableSystem()
+		const programs: ts.Program[] = []
+		const createProgram = (options: ts.CreateProgramOptions): ts.Program => {
+			const program = ts.createProgram(options)
+			programs.push(program)
+			return program
+		}
+		// One cache object for every load, as a dev server keeps; no disk cache, so every load generates.
+		const cache = createDocsCache({ cacheDir: null, root: directory, runtime: false, createProgram })
+		await cache.load('badge', system)
+		writeFileSync(join(directory, 'labels.ts'), 'export interface Label {\n\ttext: string\n\tshown?: boolean\n}\n')
+		const edited = await cache.load('badge', system)
+
+		const [first, second] = programs
+		expect(second!.getSourceFile(system.module))
+			.toBe(first!.getSourceFile(system.module))
+		expect(second!.getSourceFile(join(directory, 'labels.ts'))).not.toBe(first!.getSourceFile(join(directory, 'labels.ts')))
+		const fresh = await createDocsCache({ cacheDir: null, root: directory, runtime: false })
+			.load('badge', system)
+		expect(edited.docs)
+			.toStrictEqual(fresh.docs)
+		expect([edited.key, edited.files])
+			.toEqual([fresh.key, fresh.files])
+		expect(edited.docs.plugins.Badge!.config!.schema)
+			.toMatchObject({ $defs: { type_Label: { properties: { shown: { type: 'boolean' } } } } })
+	}, 120_000)
+
 	it('regenerates over a corrupt or mismatching entry or manifest', async () => {
 		const cacheDir = mkdtempSync(join(scratch, 'cache-'))
 		const { system } = writableSystem()

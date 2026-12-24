@@ -89,10 +89,80 @@ export function readProgramConfig(options: Pick<ExtractOptions, 'modulePath' | '
 	return { compilerOptions, configFiles: [...new Set(configFiles.map(file => resolve(file)))], tsconfigPath }
 }
 
+/**
+ * Parsed source files kept from one program to the next, so that building the program again (a regeneration after an
+ * edit) parses only the files whose text changed. A file is read on every build and its parse is reused only when the
+ * text is the same; a change of the compiler options drops every parse, and `retain` drops the files a program no
+ * longer has. A kept file carries its parse and its binding (TypeScript binds a file once, from its text and the
+ * compiler options, which the cache keys by); every program is built and checked from scratch. Internal: not part of
+ * the package's API.
+ */
+export interface SourceFileCache {
+	/** A compiler host for `compilerOptions` that returns the kept parse of a file whose text is unchanged. */
+	hostFor: (compilerOptions: ts.CompilerOptions) => ts.CompilerHost
+	/** Keeps the parses of the files of `program` only. */
+	retain: (program: ts.Program) => void
+}
+
+export function createSourceFileCache(): SourceFileCache {
+	let optionsKey: string | undefined
+	let parses = new Map<string, ts.SourceFile>()
+	return {
+		hostFor(compilerOptions) {
+			// `configFile` is the parsed tsconfig (a syntax tree with parent links); its content is in the other options.
+			const key = JSON.stringify(compilerOptions, (name, value: unknown) => name === 'configFile' ? undefined : value)
+			if (key !== optionsKey) {
+				optionsKey = key
+				parses = new Map()
+			}
+			const base = ts.createCompilerHost(compilerOptions)
+			return {
+				...base,
+				getSourceFile(fileName, languageVersionOrOptions, onError, shouldCreateNewSourceFile) {
+					const parseKey = typeof languageVersionOrOptions === 'object'
+						? `${fileName}\0${languageVersionOrOptions.languageVersion}:${languageVersionOrOptions.impliedNodeFormat}:${languageVersionOrOptions.jsDocParsingMode}`
+						: `${fileName}\0${languageVersionOrOptions}`
+					const kept = parses.get(parseKey)
+					if (kept !== undefined && shouldCreateNewSourceFile !== true && base.readFile(fileName) === kept.text)
+						return kept
+					const sourceFile = base.getSourceFile(fileName, languageVersionOrOptions, onError, shouldCreateNewSourceFile)
+					if (sourceFile === undefined)
+						parses.delete(parseKey)
+					else
+						parses.set(parseKey, sourceFile)
+					return sourceFile
+				},
+			}
+		},
+		retain(program) {
+			const files = new Set(program.getSourceFiles())
+			for (const [parseKey, sourceFile] of parses) {
+				if (!files.has(sourceFile))
+					parses.delete(parseKey)
+			}
+		},
+	}
+}
+
 /** Builds the TypeScript program over the System's module. This is the expensive step a cache hit skips. */
 export function createExtractionProgram(options: ExtractOptions, config: ProgramConfig = readProgramConfig(options)): ts.Program {
+	return createExtractionProgramWith(options, config, undefined)
+}
+
+/**
+ * {@link createExtractionProgram} for the docs cache: with `sourceFiles`, the program reuses the parses of the files that
+ * did not change since the last program built with it.
+ */
+export function createExtractionProgramWith(options: ExtractOptions, config: ProgramConfig, sourceFiles: SourceFileCache | undefined): ts.Program {
 	const create = options.createProgram ?? ts.createProgram
-	return create({ rootNames: [resolve(options.modulePath)], options: { ...config.compilerOptions, noEmit: true } })
+	const compilerOptions = { ...config.compilerOptions, noEmit: true }
+	const program = create({
+		rootNames: [resolve(options.modulePath)],
+		options: compilerOptions,
+		...(sourceFiles === undefined ? {} : { host: sourceFiles.hostFor(compilerOptions) }),
+	})
+	sourceFiles?.retain(program)
+	return program
 }
 
 export function extractIr(options: ExtractOptions): SystemIr {
