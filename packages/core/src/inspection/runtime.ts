@@ -33,18 +33,19 @@ import type {
 	RuntimeWidgetInspection,
 } from './types'
 import { isCoreRuntime, readRuntimeInternals } from '../runtime/internals'
+import { readPropertyInspection, readStateInspection, subscribePropertyInspection, subscribeStateInspection } from '../runtime/member-inspection'
 import { inspectBlueprint } from './blueprint'
 import { WidgetInspectionError } from './errors'
 
 function buildStateInspection(context: RuntimeContext, primitive: StatePrimitive): RuntimeStateInspection<unknown> {
 	return Object.freeze({
-		getSnapshot: (): RuntimeStateInspectionSnapshot<unknown> => primitive.internal.inspection.getSnapshot(),
+		getSnapshot: (): RuntimeStateInspectionSnapshot<unknown> => readStateInspection(primitive),
 		subscribe: (listener: (snapshot: RuntimeStateInspectionSnapshot<unknown>) => void) => {
 			// The one inspection operation that *is* gated on disposal (diagnostic #10 amendment): a brand new
 			// subscription after `dispose()` throws `WidgetSystemRuntimeDisposedError`, while every passive
 			// read stays available post-mortem.
 			context.assertActive()
-			const rawUnsubscribe = primitive.internal.inspection.subscribe(listener)
+			const rawUnsubscribe = subscribeStateInspection(primitive, listener)
 			return context.registerSubscription(rawUnsubscribe)
 		},
 	})
@@ -52,10 +53,10 @@ function buildStateInspection(context: RuntimeContext, primitive: StatePrimitive
 
 function buildPropertyInspection(context: RuntimeContext, primitive: PropertyPrimitive): RuntimePropertyInspection<unknown> {
 	return Object.freeze({
-		getSnapshot: (): RuntimePropertyInspectionSnapshot<unknown> => primitive.internal.inspection.getSnapshot(),
+		getSnapshot: (): RuntimePropertyInspectionSnapshot<unknown> => readPropertyInspection(primitive),
 		subscribe: (listener: (snapshot: RuntimePropertyInspectionSnapshot<unknown>) => void) => {
 			context.assertActive()
-			const rawUnsubscribe = primitive.internal.inspection.subscribe(listener)
+			const rawUnsubscribe = subscribePropertyInspection(primitive, listener)
 			return context.registerSubscription(rawUnsubscribe)
 		},
 	})

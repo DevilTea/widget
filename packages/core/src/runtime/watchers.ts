@@ -16,12 +16,12 @@ import type { RuntimeWatcherDiagnostic } from '../diagnostic'
 import type { CompiledDependency, CompiledWatcherMember, InternalNodeId } from '../internal/contract'
 import type { RuntimeContext } from './context'
 import type { PrimitiveRegistryEntry } from './deps'
-import type { ExecutionParams } from './execution'
+import type { BuildResultDiagnostic, ExecutionParams } from './execution'
 import { setActiveSub, startBatch } from 'alien-signals'
 import { endBatchDeferringFlush, isRuntimeIdle, reportIsolatedException, reportTrackedReadException, runRuntimeOperation } from './adapter'
 import { callbackScope } from './context'
 import { buildWatcherResultDiagnostic } from './diagnostics'
-import { createExecution } from './execution'
+import { createExecution, execute } from './execution'
 
 /**
  * How many passes one operation makes. One is enough unless host code writes State during a pass, which only a
@@ -44,12 +44,15 @@ export interface WatcherPrimitive {
 	readonly run: () => void
 }
 
+const buildResultDiagnostic: BuildResultDiagnostic<RuntimeWatcherDiagnostic> = (watcher, _value, input) => buildWatcherResultDiagnostic(watcher.widgetId, watcher.name, input)
+
 export function createWatcherPrimitive(context: RuntimeContext, compiled: CompiledWatcherMember, params: ExecutionParams): WatcherPrimitive {
-	const execution = createExecution<RuntimeWatcherDiagnostic>(context, params, 'watcher', (_value, input) => buildWatcherResultDiagnostic(params.widgetId, params.name, input))
+	const execution = createExecution<RuntimeWatcherDiagnostic>(context, params, 'watcher', buildResultDiagnostic)
 	return {
 		compiled,
-		getDiagnostics: execution.getDiagnostics,
-		run: () => void execution.execute(null),
+		// The signal itself, read by calling it without an argument.
+		getDiagnostics: execution.diagnostics,
+		run: () => void execute(execution, null),
 	}
 }
 
@@ -114,7 +117,7 @@ export class WatcherScheduler {
 	 * not write, even when an earlier operation left watchers marked. The Property may be one of another Runtime,
 	 * which works with this one in its `compute`: what is written there settles as anywhere else.
 	 */
-	run<Result, Argument>(fn: (argument: Argument) => Result, argument: Argument): Result {
+	run<Result, Argument, Argument2 = undefined>(fn: (argument: Argument, argument2: Argument2) => Result, argument: Argument, argument2?: Argument2): Result {
 		return runRuntimeOperation(() => {
 			startBatch()
 			if (this.operations === 0)
@@ -122,7 +125,7 @@ export class WatcherScheduler {
 			++this.operations
 			let completed = false
 			try {
-				const result = fn(argument)
+				const result = fn(argument, argument2 as Argument2)
 				completed = true
 				return result
 			}
@@ -306,11 +309,11 @@ export class WatcherScheduler {
 		const { operation } = leaf.reference
 		const entry = this.registry.get(leaf.targetNodeId)!
 		if (operation.type === 'state-get')
-			return entry.state.get(operation.key)!.internal.get()
+			return entry.state.get(operation.key)!.value()
 		if (operation.type !== 'property-get')
 			throw new Error(`widget-core: internal error — a ${operation.type} dependency reached the triggers of a watcher.`)
 		try {
-			const result = entry.properties.get(operation.name)!.internal.getResult()
+			const result = entry.properties.get(operation.name)!.getResult()
 			this.reported[index]![position] = NONE
 			return result.ok ? result.value : FAILED
 		}

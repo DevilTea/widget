@@ -27,13 +27,13 @@ import { readWidgetPluginDefinition } from '../plugin'
 import { endBatchDeferringFlush, runRuntimeWrite } from './adapter'
 import { createRuntimeAggregate } from './aggregate'
 import { buildBlueprintView } from './blueprint-view'
-import { callbackScope, createCallbackOwner, createRuntimeContext } from './context'
+import { callbackScope, createRuntimeContext } from './context'
 import { createEventPrimitive } from './event'
 import { runtimeInternals } from './internals'
 import { resolveStateValues } from './load-state'
 import { createMethodPrimitive } from './method'
 import { createPropertyPrimitive } from './property'
-import { createStateLedger, createStatePrimitive, restoreInitialState } from './state'
+import { attemptSetState, captureInitialState, createStateLedger, createStatePrimitive, restoreInitialState } from './state'
 import { assertSyncValue } from './sync'
 import { createWatcherPrimitive, WatcherScheduler } from './watchers'
 import { buildRuntimeWidget } from './widget'
@@ -163,9 +163,9 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 					callbackScope.owner = previousOwner
 				}
 				assertSyncValue(candidate, 'State', key, 'default')
-				primitive.internal.attemptSet(candidate)
+				attemptSetState(primitive, candidate)
 			}
-			primitive.internal.captureInitial()
+			captureInitialState(primitive)
 		}
 	}
 
@@ -186,8 +186,6 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 
 		for (const member of node.properties.values()) {
 			const { name } = member
-			const owner = createCallbackOwner('property', null, null)
-
 			const primitive = createPropertyPrimitive(context, {
 				widgetId: node.id,
 				name,
@@ -199,7 +197,6 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 				depsTree: member.deps,
 				registry,
 				nodes: compiled.nodes,
-				owner,
 				onDiagnosticsCommitted,
 			})
 			entry.properties.set(name, primitive)
@@ -207,8 +204,6 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 
 		for (const member of node.methods.values()) {
 			const { name } = member
-			const owner = createCallbackOwner('method', node.id, name, member.definition.emits)
-
 			const primitive = createMethodPrimitive(context, {
 				widgetId: node.id,
 				name,
@@ -222,7 +217,6 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 				pluginType: node.type,
 				eventDefinitions: definition.events,
 				events: definition.events === null ? null : entry.events,
-				owner,
 				onDiagnosticsCommitted,
 			})
 			entry.methods.set(name, primitive)
@@ -244,7 +238,6 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 					pluginType: node.type,
 					eventDefinitions: definition.events,
 					events: definition.events === null ? null : entry.events,
-					owner: createCallbackOwner('watcher', node.id, name, watcher.definition.emits),
 					onDiagnosticsCommitted,
 				}))
 			}
@@ -258,7 +251,7 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 		context.watchers = scheduler
 		scheduler.initialize()
 		for (const state of stateLedger.states)
-			state.captureInitial()
+			captureInitialState(state)
 	}
 
 	// 7. Build the RuntimeWidgets (the live Runtime-level diagnostic aggregate was created up front).
@@ -303,7 +296,7 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 			for (const { nodeId, key, value } of candidates) {
 				// As in every `set()`: the `validate` of an earlier value may have disposed the Runtime.
 				context.assertActive()
-				registry.get(nodeId)!.state.get(key)!.internal.attemptSet(value)
+				attemptSetState(registry.get(nodeId)!.state.get(key)!, value)
 			}
 		}
 		if (context.watchers === null) {
@@ -337,7 +330,7 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 
 			let values: Record<WidgetMemberKey, unknown> | null = null
 			for (const key of entry.state.keys()) {
-				const value = entry.state.get(key)!.internal.get()
+				const value = entry.state.get(key)!.value()
 				if (includeNull || value !== null)
 					defineOwnValue(values ??= {}, key, value)
 			}

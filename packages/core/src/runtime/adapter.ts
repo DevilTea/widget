@@ -428,6 +428,37 @@ export function runRuntimeOperation<Result, Argument = undefined>(fn: (argument:
 }
 
 /**
+ * {@link runRuntimeOperation} for a function of two arguments: a boundary Property read passes its Property and the
+ * subscriber it took over. A separate entry rather than a second parameter of {@link runRuntimeOperation}, which a
+ * Property's own dependency read calls once per nesting level of a deep first read, so that its frame keeps one
+ * argument slot; and a copy of its body rather than a call to it, so that no frame is added. Keep the two bodies
+ * identical apart from the second argument.
+ */
+export function runRuntimeOperationWith<Result, Argument, Argument2>(fn: (argument: Argument, argument2: Argument2) => Result, argument: Argument, argument2: Argument2): Result {
+	if (operationDepth === 0)
+		entryBatchDepth = getBatchDepth()
+	++operationDepth
+	try {
+		return fn(argument, argument2)
+	}
+	finally {
+		if (operationDepth === 1) {
+			try {
+				releaseBatches()
+			}
+			finally {
+				--operationDepth
+				if (hostCallWork && !delivering)
+					finishHostCall()
+			}
+		}
+		else {
+			--operationDepth
+		}
+	}
+}
+
+/**
  * {@link runRuntimeOperation} for an operation that writes State (`RuntimeState`'s `attemptSet`,
  * `loadState()`, both `resetState()`s). It executes the same statements, except that when it is entered while another operation is
  * in progress (a listener the enclosing operation's flush invokes, say) with no batch level open, it opens one,
@@ -438,9 +469,10 @@ export function runRuntimeOperation<Result, Argument = undefined>(fn: (argument:
  *
  * A separate entry rather than a parameter of {@link runRuntimeOperation}, so that a read, outermost or nested,
  * executes nothing for this; and a copy of its body rather than a call to it, so that an outermost write executes
- * exactly what it did before. Keep the two bodies identical apart from the nested entry.
+ * exactly what it did before. Keep the two bodies identical apart from the nested entry and the second argument,
+ * which lets a State write pass its State and its candidate to a function that already exists.
  */
-export function runRuntimeWrite<Result, Argument = undefined>(fn: (argument: Argument) => Result, argument?: Argument): Result {
+export function runRuntimeWrite<Result, Argument = undefined, Argument2 = undefined>(fn: (argument: Argument, argument2: Argument2) => Result, argument?: Argument, argument2?: Argument2): Result {
 	// The nested case first: then the outermost case executes the same bytecodes as `runRuntimeOperation`'s, with
 	// no jump over the other branch.
 	if (operationDepth !== 0) {
@@ -452,7 +484,7 @@ export function runRuntimeWrite<Result, Argument = undefined>(fn: (argument: Arg
 	}
 	++operationDepth
 	try {
-		return fn(argument as Argument)
+		return fn(argument as Argument, argument2 as Argument2)
 	}
 	finally {
 		if (operationDepth === 1) {

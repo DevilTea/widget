@@ -36,6 +36,7 @@ import type { WatcherPrimitive } from './watchers'
 import { isCompiledDependency } from '../internal/contract'
 import { callbackScope } from './context'
 import { buildMethodDependencyDiagnostic, buildPropertyDependencyDiagnostic, buildWatcherDependencyDiagnostic, deepFreezeDiagnostic, freezeDiagnosticSnapshot } from './diagnostics'
+import { attemptSetState } from './state'
 import { assertSyncValue, throwClosedCallbackMember } from './sync'
 
 export interface PrimitiveRegistryEntry {
@@ -236,7 +237,7 @@ function materializeResolvedLeaf(leaf: CompiledDependency & { status: 'resolved'
 				if (target === undefined)
 					throw new Error(`widget-core: internal error — resolved state-get target "${operation.key}" is missing.`)
 
-				const raw = target.internal.get()
+				const raw = target.value()
 				if (leaf.refinements.length === 0)
 					return { ok: true, value: raw }
 				const refined = applyRefinements(raw, leaf.refinements)
@@ -261,7 +262,7 @@ function materializeResolvedLeaf(leaf: CompiledDependency & { status: 'resolved'
 				if (target === undefined)
 					throw new Error(`widget-core: internal error — resolved state-set target "${operation.key}" is missing.`)
 
-				const result = target.internal.attemptSet(candidate)
+				const result = attemptSetState(target, candidate)
 				if (result.ok)
 					return { ok: true, value: candidate }
 
@@ -283,7 +284,7 @@ function materializeResolvedLeaf(leaf: CompiledDependency & { status: 'resolved'
 				if (target === undefined)
 					throw new Error(`widget-core: internal error — resolved property-get target "${operation.name}" is missing.`)
 
-				const targetResult = fromProperty ? target.internal.readFromProperty() : target.internal.getResult()
+				const targetResult = fromProperty ? target.readFromProperty() : target.getResult()
 				if (!targetResult.ok) {
 					const wrapped = wrapTargetFailure(params, reference, targetResult.failure.diagnostics, related, leafId)
 					return { ok: false, failure: { diagnostics: wrapped } }

@@ -23,26 +23,22 @@ export interface ActiveDiagnosticSink {
 }
 
 /**
- * One Property's `compute` or one Method's `execute`, shared by every invocation of that primitive. Its
- * dependency callables — and, for a Method that declares `emits`, its own `emit` callables — are
- * materialized once and closed over this owner, so the lifetime check costs one comparison instead of
- * re-wrapping `deps` on every operation.
+ * One Property's `compute` or one Method's or watcher's `execute`, shared by every invocation of that member: the
+ * member's own record (see `./property` and `./execution`) is its owner. Its dependency callables — and, for a
+ * Method that declares `emits`, its own `emit` callables — are materialized once and closed over this owner, so the
+ * lifetime check costs one comparison instead of re-wrapping `deps` on every operation.
  */
 export interface CallbackOwner {
 	/** Which callback this is: a Property's `compute`, or the `execute` of a Method or a watcher. */
 	readonly kind: 'property' | 'method' | 'watcher'
 	/** The diagnostic sink of this owner's innermost running invocation; `null` while none runs. */
 	sink: ActiveDiagnosticSink | null
-	/** The widget a Method or watcher owner belongs to, or `null` (Property `compute`); only names the owner in an error. */
-	readonly widgetId: string | null
-	/** The name of the Method or watcher, or `null` (Property `compute`); only names the owner in an error. */
-	readonly name: string | null
+	/** The widget the member belongs to; only names a Method or watcher owner in an error. */
+	readonly widgetId: string
+	/** The name of the member; only names a Method or watcher owner in an error. */
+	readonly name: string
 	/** The Events a Method or watcher owner declared in `emits` (the definition's own frozen list), or `undefined`. */
 	readonly emits: readonly string[] | undefined
-}
-
-export function createCallbackOwner(kind: CallbackOwner['kind'], widgetId: string | null, name: string | null, emits?: readonly string[]): CallbackOwner {
-	return { kind, sink: null, widgetId, name, emits }
 }
 
 /**
