@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import ts from 'typescript'
@@ -70,6 +70,31 @@ describe('createSourceFileCache', () => {
 		const third = build(cache, files.main, { ...OPTIONS, target: ts.ScriptTarget.ES2022 })
 		expect(third.getSourceFile(files.kept))
 			.toBe(second.getSourceFile(files.kept))
+	})
+
+	it('parses a file again when its module format changes, though its text does not', () => {
+		// Under `nodenext` the `type` of the nearest `package.json` decides whether `main.ts` is ESM or CommonJS, and so
+		// which condition of the dependency's `exports` its import resolves to.
+		const directory = mkdtempSync(join(scratch, 'format-'))
+		const dependency = join(directory, 'node_modules/dep')
+		mkdirSync(dependency, { recursive: true })
+		writeFileSync(join(dependency, 'package.json'), JSON.stringify({ name: 'dep', exports: { '.': { import: './esm.d.mts', require: './cjs.d.cts' } } }))
+		writeFileSync(join(dependency, 'esm.d.mts'), 'export interface Label { fromEsm: string }\n')
+		writeFileSync(join(dependency, 'cjs.d.cts'), 'export interface Label { fromCjs: string }\n')
+		const main = join(directory, 'main.ts')
+		writeFileSync(main, 'import type { Label } from \'dep\'\nexport type Both = Label\n')
+		const options: ts.CompilerOptions = { ...OPTIONS, module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext }
+		const cache = createSourceFileCache()
+		const formats: string[][] = []
+		for (const type of ['module', 'commonjs', 'module']) {
+			writeFileSync(join(directory, 'package.json'), JSON.stringify({ type }))
+			const program = build(cache, main, options)
+			expect(bothProperties(program, main))
+				.toEqual(bothProperties(ts.createProgram({ rootNames: [main], options }), main))
+			formats.push(bothProperties(program, main))
+		}
+		expect(formats)
+			.toEqual([['fromEsm'], ['fromCjs'], ['fromEsm']])
 	})
 
 	it('drops the parse of a file the last program no longer has', () => {

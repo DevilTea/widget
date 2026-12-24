@@ -93,7 +93,9 @@ export function readProgramConfig(options: Pick<ExtractOptions, 'modulePath' | '
  * Parsed source files kept from one program to the next, so that building the program again (a regeneration after an
  * edit) parses only the files whose text changed. A file is read on every build and its parse is reused only when the
  * text is the same; a change of the compiler options drops every parse, and `retain` drops the files a program no
- * longer has. Only the parse is reused: every program is built and checked from scratch.
+ * longer has. A kept file carries its parse and its binding (TypeScript binds a file once, from its text and the
+ * compiler options, which the cache keys by); every program is built and checked from scratch. Internal: not part of
+ * the package's API.
  */
 export interface SourceFileCache {
 	/** A compiler host for `compilerOptions` that returns the kept parse of a file whose text is unchanged. */
@@ -142,11 +144,16 @@ export function createSourceFileCache(): SourceFileCache {
 	}
 }
 
+/** Builds the TypeScript program over the System's module. This is the expensive step a cache hit skips. */
+export function createExtractionProgram(options: ExtractOptions, config: ProgramConfig = readProgramConfig(options)): ts.Program {
+	return createExtractionProgramWith(options, config, undefined)
+}
+
 /**
- * Builds the TypeScript program over the System's module. This is the expensive step a cache hit skips. With
- * `sourceFiles`, the program reuses the parses of the files that did not change since the last program built with it.
+ * {@link createExtractionProgram} for the docs cache: with `sourceFiles`, the program reuses the parses of the files that
+ * did not change since the last program built with it.
  */
-export function createExtractionProgram(options: ExtractOptions, config: ProgramConfig = readProgramConfig(options), sourceFiles?: SourceFileCache): ts.Program {
+export function createExtractionProgramWith(options: ExtractOptions, config: ProgramConfig, sourceFiles: SourceFileCache | undefined): ts.Program {
 	const create = options.createProgram ?? ts.createProgram
 	const compilerOptions = { ...config.compilerOptions, noEmit: true }
 	const program = create({
