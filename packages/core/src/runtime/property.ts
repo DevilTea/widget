@@ -218,9 +218,10 @@ const segment: {
 
 /**
  * The subscriber a boundary read hands to {@link readAtBoundary}: `runRuntimeOperation` passes its function one
- * argument, the Property. Set by the boundary read just before that call and cleared when the call returns, both with
- * plain assignments (like {@link segment}); `readAtBoundary` reads it before anything else runs, so a boundary read
- * nested in it sets its own without disturbing it.
+ * argument, the Property. Set by the boundary read just before that call, only when there is a subscriber (a warm
+ * read outside any reactive scope writes nothing here), and taken by `readAtBoundary` before anything else runs, so a
+ * boundary read nested in it finds it empty or sets its own. The boundary read also empties it when the call returns,
+ * in case `readAtBoundary` never started (an exhausted stack). Plain assignments, like {@link segment}.
  */
 const boundary: { subscriber: ActiveSubscriber } = { subscriber: undefined }
 
@@ -640,6 +641,8 @@ function attempt(p: PropertyCell): PropertyOutcome {
  */
 function readAtBoundary(p: PropertyCell): PropertyOutcome {
 	const subscriber = boundary.subscriber
+	if (subscriber !== undefined)
+		boundary.subscriber = undefined
 	// {@link attempt}, with its rare branches out of line: every warm read takes this path.
 	const evaluationsBefore = p.evaluations
 	let outcome = p.resultComputed() as PropertyOutcome | undefined
@@ -1007,7 +1010,8 @@ function bindPropertyFunctions(p: PropertyCell): void {
 		segment.nesting = 0
 		segment.abandonedAt = null
 		segment.recordedTarget = null
-		boundary.subscriber = subscriber
+		if (subscriber !== undefined)
+			boundary.subscriber = subscriber
 		let result: PropertyOutcome
 		try {
 			// `runRuntimeOperation` only records that an evaluation may start here: when this read is the
@@ -1020,12 +1024,13 @@ function bindPropertyFunctions(p: PropertyCell): void {
 			result = runRuntimeOperation(readAtBoundary, p)
 		}
 		finally {
-			boundary.subscriber = undefined
 			segment.nesting = savedNesting
 			segment.abandonedAt = savedAbandonedAt
 			segment.recordedTarget = outerTarget
-			if (subscriber !== undefined)
+			if (subscriber !== undefined) {
+				boundary.subscriber = undefined
 				setActiveSub(subscriber)
+			}
 		}
 		if (computeExceptionKey in result)
 			throw result[computeExceptionKey]
@@ -1035,7 +1040,8 @@ function bindPropertyFunctions(p: PropertyCell): void {
 	const publicProperty: RuntimeProperty<unknown> = {
 		get() {
 			p.context.assertActive()
-			return p.getResult()
+			// The closure itself rather than `p.getResult`: a warm read is a handful of nanoseconds.
+			return getResultWithInspectionPublish()
 		},
 		subscribe(listener) {
 			p.context.assertActive()
