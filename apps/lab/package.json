@@ -41,6 +41,7 @@
 		"@playwright/test": "catalog:",
 		"@types/node": "catalog:",
 		"@vue/test-utils": "catalog:",
+		"fast-check": "catalog:",
 		"happy-dom": "catalog:",
 		"tailwindcss": "catalog:",
 		"typescript": "catalog:",

@@ -7,7 +7,8 @@ export default defineConfig({
 	plugins: [Vue(), labNuxtUi(), labWidgetDocs()],
 	test: {
 		include: ['src/**/*.unit.test.ts'],
-		// Global offline-icons guarantee, see the file.
-		setupFiles: ['./src/test-setup.ts'],
+		// The property tests' seeds and run counts (fast-check), as in the root config, and the global offline-icons
+		// guarantee; see the files.
+		setupFiles: ['../../scripts/vitest-fast-check-setup.ts', './src/test-setup.ts'],
 	},
 })

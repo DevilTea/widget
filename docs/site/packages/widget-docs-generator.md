@@ -192,9 +192,11 @@ export const exampleForPrompt = treeToFlat({ id: 'note', type: 'Note' })
 ```
 
 `flatToTree(treeToFlat(tree))` deep-equals `tree` for a well-formed tree, `meta` and unknown keys included. Config
-values that do not fit the declared shape pass through unchanged, so Core still reports them. The flat form encodes a
-dictionary as a list of `{ key, value }` entries and an untyped or recursive value as JSON text; the converters undo
-both.
+values that do not fit the declared shape pass through unchanged, so Core still reports them (where the shape is a
+dictionary, such a value is JSON text, so a wrong array is not read as entries). The flat form encodes a dictionary as a
+list of `{ key, value }` entries (as `{ "entries": [...] }` where the dictionary is one member of a union) and an untyped
+or recursive value as JSON text; the converters undo both. Two unions are the exceptions, listed under
+[Known limits](#known-limits).
 
 ## Build-time API
 
@@ -247,7 +249,7 @@ console.log(Object.keys(docs.plugins)) // [ 'Rating' ]
   non-strict mode. Only `type`, `properties`, `required`, `items`, `enum`, `const`, `anyOf`, `$defs`/`$ref`,
   `additionalProperties` and `description`; no recursion through `$ref` (a recursive type becomes JSON text); every
   object closed; an optional property is left out of `required` rather than made nullable; a dictionary is a list of
-  `{ key, value }`. Each node type's description says which slots may hold it.
+  `{ key, value }`, held by `{ "entries": [...] }` where it is one member of a union. Each node type's description says which slots may hold it.
 
 In both profiles a description from `plugin.docs` comes first, and the generator only appends to it (the
 widget-reference sentence, a structural note).
@@ -283,6 +285,12 @@ wrote `widget-plugin-authoring`; it no longer does.
   in the flat form.
 - A tuple keeps only the union of its element types; the excerpt of an interface that `extends` another does not
   include the base; a type nested deeper than 16 levels becomes untyped.
+- A union of a string member and an untyped or recursive member may not round-trip: an object of the second, written
+  as JSON text, decodes as the string when the string member comes first. Likewise an object type with an `entries`
+  key beside a dictionary in one union can take the dictionary's `{ "entries": [...] }`.
+- A union member is chosen by the value's JSON type, its keys and its literal discriminants, not by nested values, so
+  the flat form of a value that fits a later member only deeper down may not fit the LLM schema (it still converts
+  back unchanged).
 - Method effects (State written, Events emitted) are not in the output: Core's inspection does not expose them.
 - Without the runtime (`--no-runtime`, `runtime: false`) there is no prose.
 

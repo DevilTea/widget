@@ -32,6 +32,7 @@ export default defineConfig({
 						{ text: 'From 0.2 to 0.3', link: '/migration/0.3' },
 						{ text: 'From 0.3 to 0.4', link: '/migration/0.4' },
 						{ text: 'From 0.4 to 0.5', link: '/migration/0.5' },
+						{ text: 'From 0.5 to 0.6', link: '/migration/0.6' },
 					],
 				},
 			],

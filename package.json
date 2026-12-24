@@ -36,6 +36,7 @@
 		"@vitest/coverage-v8": "catalog:",
 		"bumpp": "catalog:",
 		"eslint": "catalog:",
+		"fast-check": "catalog:",
 		"lint-staged": "catalog:",
 		"pathe": "catalog:",
 		"publint": "catalog:",

@@ -113,7 +113,8 @@ only gets the structure roughly right.
 - Children of one slot keep the order they have in `nodes`; list parents before children.
 - Leave an optional key out; do not write `null` for it. Leave `config` out when the type takes none.
 - `slots` (a list of slot names) is only needed to declare a slot that has no children.
-- A dictionary (for example text per language) is a list of `{ "key", "value" }` entries.
+- A dictionary (for example text per language) is a list of `{ "key", "value" }` entries. Where a dictionary is one of
+  several alternatives (a union), it is the object `{ "entries": [...] }` holding that list.
 - Limits (ranges, lengths, formats) are in the descriptions, not in schema keywords: read them.
 
 ### Converting the flat list to the tree
@@ -127,7 +128,8 @@ The conversion is mechanical. Do it in code, or by hand, exactly like this:
 3. For every other node, in list order, append its widget to `slots[slot]` of its parent's widget. If a node
    lists `slots`, create those slot arrays first, in that order, so a slot without children still exists.
 4. In a config, wherever the type's reference shows a dictionary type, turn the entry list
-   `[{ "key": "en", "value": "Hello" }]` into the object `{ "en": "Hello" }`. Leave everything else as it is.
+   `[{ "key": "en", "value": "Hello" }]` into the object `{ "en": "Hello" }`; where the dictionary is one of several
+   alternatives, the list is held by `{ "entries": [...] }`, which becomes the object too. Leave everything else as it is.
 
 The inverse (tree to flat) walks the tree depth-first, slot by slot, and applies step 4 in reverse.
 `references/document.schema.json` is the full schema of the tree form.
