@@ -128,6 +128,17 @@ describe('createLazyKeyedSurface', () => {
 			expect(materialize).not.toHaveBeenCalled()
 		})
 
+		it('holds one non-configurable getter without a setter per member, and is frozen', () => {
+			const surface = createLazyKeyedSurface(membersOf('a', 'b'), key => key)
+
+			for (const key of ['a', 'b']) {
+				expect(Object.getOwnPropertyDescriptor(surface, key))
+					.toEqual({ get: expect.any(Function), set: undefined, enumerable: true, configurable: false })
+			}
+			expect(Object.isFrozen(surface))
+				.toBe(true)
+		})
+
 		it('freezes, seals and prevents extensions without throwing, and stays enumerable and readable afterwards', () => {
 			const materialize = vi.fn((key: string) => ({ key }))
 			const surface = createLazyKeyedSurface(membersOf('a', 'b'), materialize)
