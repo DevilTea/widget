@@ -326,6 +326,9 @@ importers:
       '@deviltea/tsconfig':
         specifier: 'catalog:'
         version: 1.0.0(@types/node@26.4.0)(typescript@6.0.3)
+      fast-check:
+        specifier: 'catalog:'
+        version: 5.0.1
       tsdown:
         specifier: 'catalog:'
         version: 0.22.14(@volar/typescript@2.4.28)(publint@0.3.24)(tsx@4.23.13)(typescript@6.0.3)(vue-tsc@3.3.11(typescript@6.0.3))

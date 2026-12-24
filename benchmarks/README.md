@@ -275,12 +275,16 @@ Some rows deserve a note on what they are:
 * `inspection.runtime / walk` reads the `s0` snapshot of every `unit` (groups are not visited). The first, cold call
   creates the State facades, which the Inspection keeps in Maps; the samples are a repeated walk over cached
   facades and are memory-bound at large N. The `/unit` column divides by the widget count.
-* `inspector.widget` is one `runtime.getWidgetSnapshot` request for one widget. The Agent resolves the reference with a
-  linear scan of the Blueprint nodes that stops at the first match, so the scenario shows how that scan grows with the
-  document: `first-node` (the root, a `group`, so a smaller response) and `first-unit` match early, `last-node` scans
-  everything, and `rotating` visits every unit once per cycle in a strided order (the mean cost for a client that inspects
-  many widgets). The references come from the Blueprint snapshot response, as a client gets them. It has no `/unit`
-  column: the operation is logically constant, and the growth with N is the result.
+* `inspector.widget` is one `runtime.getWidgetSnapshot` request for one widget. The Agent resolves the reference by its
+  node id, an array index, so the cost should not depend on the document's size or on where the widget is: `first-node`
+  (the root, a `group`, so a smaller response), `first-unit`, `last-node`, and `rotating`, which visits every unit once
+  per cycle in a strided order (the mean cost for a client that inspects many widgets). The references come from the
+  Blueprint snapshot response, as a client gets them. It has no `/unit` column: the operation is constant in N. The
+  fixed variants stay flat. `rotating` grows with N (about twice the time at 16000 widgets as at 100): reaching a
+  different widget on each call costs more in a larger Runtime, for a reason not isolated yet (creating a widget's
+  facades on its first visit is a small part of it).
+* `runtime.watchers / write.watched` writes a State that the middle widget's watcher reads. A pass scans only the range
+  of marked watchers, so the cost should stay flat in N; `write.unwatched` is the same write of a State no watcher reads.
 * `runtime.subscribe.churn / property` includes one Property re-evaluation per iteration (the last subscriber
   leaving marks the Property dirty); `property.watched` keeps a second subscriber so the row is the subscription cost
   alone.

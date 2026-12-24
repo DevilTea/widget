@@ -70,6 +70,41 @@ function createChecked(n) {
 	return { blueprint, runtime: blueprint.createRuntime() }
 }
 
+/**
+ * N `mirrored` widgets, each with a watcher that copies its State `a` into its State `b` (`on`: `a`). With
+ * `watched: false` the plugin declares no watcher. Watchers are new in 0.5.
+ */
+function createMirrored(n, watched = true) {
+	const number = { description: undocumented, validate: v => typeof v === 'number', default: () => 0 }
+	let plugin = createWidgetPlugin('mirrored')
+		.description(undocumented)
+		.interfaces()
+		.state(s => s.a(number)
+			.b(number))
+	if (watched) {
+		if (typeof plugin.watchers !== 'function')
+			throw new Error('runtime.watchers needs watchers (new in 0.5)')
+		plugin = plugin.watchers(s => s.mirror({
+			description: undocumented,
+			registerDeps: ({ dep }) => ({ a: dep.self.state.get('a'), setB: dep.self.state.set('b') }),
+			on: ({ deps }) => [deps.a],
+			execute: ({ deps }) => {
+				const r = deps.a()
+				if (r.ok)
+					deps.setB(r.value)
+			},
+		}))
+	}
+	const system = createWidgetSystem({ plugins: [rootPlugin, plugin.done()] })
+	const children = []
+	for (let i = 0; i < n; i++)
+		children.push({ id: `w${i}`, type: 'mirrored' })
+	const blueprint = system.createBlueprint({ id: 'root', type: 'root', slots: { children } })
+	if (blueprint.status !== 'valid')
+		throw new Error('mirrored fixture invalid')
+	return blueprint
+}
+
 // ------------------------------------------------------------------------------------------------
 // Standard runtime fixture helpers
 // ------------------------------------------------------------------------------------------------
@@ -657,6 +692,63 @@ export const scenarios = [
 					const { blueprint } = standard(n)
 					const runtime = blueprint.createRuntime()
 					return { run: () => runtime.resetState() }
+				},
+			},
+		],
+	},
+	{
+		id: 'runtime.watchers',
+		area: 'core',
+		jitless: true,
+		summary: 'Watchers: N widgets, each with a watcher that copies its State a into its State b.',
+		inside: 'the operation the variant names',
+		outside: 'compile, runtime creation (except in create)',
+		variants: [
+			{
+				name: 'write.watched',
+				note: 'one `a.set(value)` of the middle widget: its watcher runs and writes b; the cost should not grow with N',
+				sizes: SIZES,
+				setup(n) {
+					const runtime = createMirrored(n)
+						.createRuntime()
+					const a = runtime.getWidget(`w${n >> 1}`).state.a
+					const next = counter()
+					return { run: () => a.set(next()) }
+				},
+			},
+			{
+				name: 'write.unwatched',
+				note: 'one `b.set(value)` of the middle widget, which no watcher reads, in the same Runtime',
+				sizes: SIZES,
+				setup(n) {
+					const runtime = createMirrored(n)
+						.createRuntime()
+					const b = runtime.getWidget(`w${n >> 1}`).state.b
+					const next = counter()
+					return { run: () => b.set(next()) }
+				},
+			},
+			{
+				name: 'create',
+				note: 'blueprint.createRuntime(): every watcher records its triggers',
+				perWidget: true,
+				sizes: SIZES,
+				setup(n) {
+					const blueprint = createMirrored(n)
+					return { maxBatch: freshBatch(n), run: () => blueprint.createRuntime(), after: (_, runtime) => runtime.dispose() }
+				},
+			},
+			{
+				name: 'reset',
+				note: 'runtime.resetState() after one a.set() of the middle widget: no watcher runs, every watcher records its triggers again',
+				perWidget: true,
+				sizes: SIZES,
+				setup(n) {
+					const runtime = createMirrored(n)
+						.createRuntime()
+					const a = runtime.getWidget(`w${n >> 1}`).state.a
+					const next = counter(100)
+					return { maxBatch: 1, fresh: () => a.set(next()), run: () => runtime.resetState() }
 				},
 			},
 		],

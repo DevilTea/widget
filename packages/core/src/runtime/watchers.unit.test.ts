@@ -779,6 +779,65 @@ describe('resetState()', () => {
 			.toHaveBeenCalled()
 	})
 
+	it('from an inspection listener in the middle of a pass leaves no watcher behind', () => {
+		// `two` reads `input` and the `a` that `one` writes, so a write of `input` marks both and `two` runs second.
+		const ran: string[] = []
+		const restorer = createWidgetPlugin('restorer')
+			.description(undocumented)
+			.interfaces<{ state: { input: unknown, a: unknown, b: unknown }, watchers: { one: void, two: void } }>()
+			.state(state => state
+				.input({ description, validate: accept })
+				.a({ description, validate: accept })
+				.b({ description, validate: accept }))
+			.watchers(watchers => watchers
+				.one({
+					description,
+					registerDeps: ({ dep }) => ({ input: dep.self.state.get('input'), setA: dep.self.state.set('a') }),
+					on: ({ deps }) => [deps.input],
+					execute: ({ deps }) => {
+						ran.push('one')
+						const input = deps.input()
+						deps.setA(['a', input.ok ? input.value : null])
+					},
+				})
+				.two({
+					description,
+					registerDeps: ({ dep }) => ({ input: dep.self.state.get('input'), a: dep.self.state.get('a'), setB: dep.self.state.set('b') }),
+					on: ({ deps }) => [deps.input, deps.a],
+					execute: ({ deps }) => {
+						ran.push('two')
+						const a = deps.a()
+						deps.setB(['b', a.ok ? a.value : null])
+					},
+				}))
+			.done()
+		const runtime = (createWidgetSystem({ plugins: [restorer] })
+			.createBlueprint({ id: 'x', type: 'restorer' }) as any).createRuntime()
+		const widget = runtime.getWidget('x')
+		widget.state.input.set(1)
+		let armed = true
+		const inspection = inspectRuntime(runtime)
+		inspection.getWidget(inspection.blueprint.rootNodeId)!.getState('a')!.subscribe(() => {
+			if (armed) {
+				armed = false
+				runtime.resetState()
+			}
+		})
+		// Back to the value creation left: `one` writes `a`, whose listener resets the Runtime while `two` is still
+		// marked, ahead in the pass.
+		widget.state.input.set(null)
+		expect(ran)
+			.toEqual(['one', 'two', 'one'])
+		ran.length = 0
+		widget.state.input.set(5)
+		expect(ran)
+			.toEqual(['one', 'two'])
+		expect(widget.state.b.get())
+			.toEqual(['b', ['a', 5]])
+		expect(reported)
+			.toEqual([])
+	})
+
 	it('from a State subscriber runs no watcher either', () => {
 		const { runtime, widget } = createBench()
 		widget.state.unrelated.subscribe(() => runtime.resetState())
