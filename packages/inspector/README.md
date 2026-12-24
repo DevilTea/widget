@@ -1,6 +1,6 @@
 # @deviltea/widget-inspector
 
-> **Upgrading from 0.0.x?** Follow the [migration guide to 0.1](https://deviltea.github.io/widget/migration/0.1).
+> **Upgrading?** The [migration guides](https://deviltea.github.io/widget/migration/) go one minor line at a time.
 
 > ESM-only package. **0.x experimental, protocol-major guarantee only.**
 

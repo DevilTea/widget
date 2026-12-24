@@ -4,9 +4,7 @@ title: '@deviltea/widget-vue'
 
 # @deviltea/widget-vue
 
-> **Upgrading?** From 0.3, see the [migration guide to 0.4](../migration/0.4#vue-adapter): the adapter has no change,
-> but its plugins move to the 0.4 builder. From 0.2, follow the [migration guide to 0.3](../migration/0.3#vue-adapter).
-> From 0.0.x, follow the [migration guide to 0.1](../migration/0.1).
+> **Upgrading?** The [migration guides](../migration/) go one minor line at a time.
 
 `@deviltea/widget-vue` is a thin Vue 3 integration over
 [`@deviltea/widget-core`](./widget-core) Runtime semantics. It owns exactly
@@ -569,7 +567,7 @@ Install it with the [`skills` CLI](https://github.com/vercel-labs/skills):
 ```bash
 # Links the skills of your installed packages into .agents/skills/ and your agents' folders; they update with the package.
 npx skills experimental_sync
-# Or installs them from the release tag (with @deviltea/widget-core's widget-plugin-authoring), e.g. DevilTea/widget@v0.4.0.
+# Or installs them from the release tag of your version (with @deviltea/widget-core's widget-plugin-authoring).
 npx skills add DevilTea/widget@v<version>
 ```
 

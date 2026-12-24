@@ -4,7 +4,8 @@ title: '@deviltea/widget-inspector'
 
 # @deviltea/widget-inspector
 
-> **Upgrading from 0.0.x?** Follow the [migration guide to 0.1](../migration/0.1).
+> **Upgrading?** The [migration guides](../migration/) go one minor line at a time; `0.5` brought protocol `1.1`
+> ([Inspector](../migration/0.5#inspector)).
 
 `@deviltea/widget-inspector` is the single published Inspector boundary for Widget: a read-only, versioned protocol, a client, a DOM agent, transports, and the inspect-anchor attribute contract. It is `0.x` experimental with a **protocol-major guarantee only**: while on `0.x` an npm minor release may break the TypeScript API, and cross-realm compatibility is governed by the protocol version.
 

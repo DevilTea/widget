@@ -24,7 +24,10 @@ contains only `code`, `location`, and `message`; `path` and `related` belong to
 the concrete variants that define their meaning and cardinality. Neither is
 hidden in a generic `source` or `details` object. Plugin-authored callback
 diagnostics retain the framework code family and may carry the plugin's opaque
-`reason` string; plugins do not define arbitrary top-level codes.
+`reason` string and `details`, a JSON value (typed by the plugin's declared
+reasons, when it declares them). `reason` and `details` are the plugin's
+payload, carried unchanged; no framework fact is put in them. Plugins do not
+define arbitrary top-level codes.
 
 Blueprint and node diagnostics are immutable snapshots exposed through
 `.diagnostics`. A valid Blueprint has an empty diagnostic snapshot: a Blueprint
