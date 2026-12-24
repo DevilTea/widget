@@ -149,6 +149,10 @@ export function describeWidget(type: string): string {
   imports nothing. The key covers the System's sources and everything else they read outside `node_modules`, the
   tsconfig files, the lockfile and installed state, and the generator itself. Delete the directory to clear it;
   `WIDGET_DOCS_CACHE=off` bypasses it.
+- **Regeneration.** After an edit, the dev server parses only the files whose text changed: it keeps the parsed
+  files of the last program in memory (about 60 MB for a System like the fixture, TypeScript's libraries included), and a
+  regeneration takes about half as long (the fixture: about 0.25 s instead of 0.45 s with the runtime import). Every
+  program is still type-checked from scratch.
 - **Problems.** A name mismatch between the types and the runtime fails the load. Documentation problems (what
   `--check` reports) are a Vite warning.
 - **Vite versions.** `vite` is an optional peer dependency, needed only for this subpath: `^6.0.0 || ^7.0.0 || ^8.0.0`.

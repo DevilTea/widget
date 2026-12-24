@@ -44,7 +44,7 @@ import ts from 'typescript'
 import { checkIr } from './check'
 import { emitDocs } from './docs'
 import { WIDGET_DOCS_VERSION } from './docs-types'
-import { createExtractionProgram, extractIrFromProgram, readProgramConfig } from './extract'
+import { createExtractionProgram, createSourceFileCache, extractIrFromProgram, readProgramConfig } from './extract'
 import { importRuntimeFacts } from './runtime-facts'
 
 /** One System to document. Paths are absolute. */
@@ -299,6 +299,8 @@ export function createDocsCache(options: DocsCacheOptions): DocsCache {
 	const warn = options.warn ?? ((message: string) => console.warn(message))
 	let warnedAboutWrite = false
 	const runtime = options.runtime ?? true
+	// Shared by the Systems of this cache: a regeneration (a dev server, after an edit) parses only the files that changed.
+	const sourceFiles = createSourceFileCache()
 	const loadRuntime = options.loadRuntime ?? importRuntimeFacts
 
 	// Read on every load: an install during a dev session changes them.
@@ -345,7 +347,7 @@ export function createDocsCache(options: DocsCacheOptions): DocsCache {
 			createProgram: options.createProgram,
 		}
 		const config = readProgramConfig(extractOptions)
-		const program = createExtractionProgram(extractOptions, config)
+		const program = createExtractionProgram(extractOptions, config, sourceFiles)
 		// With a source tsconfig, tsx gets the same `paths` the type checker used, so both read the same files.
 		const facts = runtime
 			? await loadRuntime(modulePath, system.export, {
