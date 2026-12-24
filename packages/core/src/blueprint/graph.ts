@@ -15,6 +15,7 @@ import type { CompiledGraphAnalysis, CompiledMemberRef, InternalNodeId, Resolved
 import type { NonEmptyReadonlyArray } from '../types'
 import type { GraphEdge } from './deps'
 import type { WorkingNode } from './recovery'
+import { EMITS, WRITES } from './deps'
 import { dependencyDiagnostic, methodLocation, propertyLocation } from './diagnostics'
 import { analyzeWatchers } from './watchers'
 
@@ -29,44 +30,53 @@ function memberLocation(nodes: readonly WorkingNode[], ref: MemberRef): Blueprin
 	return ref.kind === 'property' ? propertyLocation(node, ref.name) : methodLocation(node, ref.name)
 }
 
-/** The effects a Method can have, as flags: it writes State, it emits an Event. */
-const WRITES = 1
-const EMITS = 2
-
 /**
  * Propagates effects over Method->Method edges: a Method writes when it directly writes State or invokes a
  * Method that writes, and emits when it declares an Event in `emits` or invokes a Method that emits.
  * One work list over a callee->callers adjacency built once; a caller is revisited only when it gains a
  * flag, so each Method is queued at most twice. Marks `transitivelyWrites` / `transitivelyEmits` on each
- * node's already-built `CompiledMethodMember` map and returns the flags by `${nodeId}:${name}` key.
+ * node's already-built `CompiledMethodMember` map and returns the flags by member id.
  */
-function computeMethodEffects(nodes: readonly WorkingNode[], edges: readonly GraphEdge[], directWriteSeeds: ReadonlySet<string>, directEmitSeeds: ReadonlySet<string>): ReadonlyMap<string, number> {
-	const effects = new Map<string, number>()
-	for (const key of directWriteSeeds)
-		effects.set(key, WRITES)
-	for (const key of directEmitSeeds)
-		effects.set(key, (effects.get(key) ?? 0) | EMITS)
-	const callersOf = new Map<string, string[]>()
+function computeMethodEffects(
+	nodes: readonly WorkingNode[],
+	edges: readonly GraphEdge[],
+	memberCount: number,
+	directEffects: Uint8Array,
+	methodId: (nodeId: InternalNodeId, name: string) => number,
+): Uint8Array {
+	const effects = directEffects.slice()
+	// Callers of each Method in compressed form: those of member `id` are `callers[offsets[id]]` to
+	// `callers[offsets[id + 1] - 1]`.
+	const offsets = new Int32Array(memberCount + 1)
+	let callEdges = 0
 	for (const edge of edges) {
-		if (edge.fromKind !== 'method' || edge.toKind !== 'method')
-			continue
-		const toKey = `${edge.toNodeId}:${edge.toName}`
-		const fromKey = `${edge.fromNodeId}:${edge.fromName}`
-		const callers = callersOf.get(toKey)
-		if (callers === undefined)
-			callersOf.set(toKey, [fromKey])
-		else
-			callers.push(fromKey)
+		if (edge.fromKind === 'method' && edge.toKind === 'method') {
+			offsets[edge.toId + 1]!++
+			callEdges++
+		}
+	}
+	for (let id = 0; id < memberCount; id++)
+		offsets[id + 1]! += offsets[id]!
+	const callers = new Int32Array(callEdges)
+	const fill = offsets.slice(0, memberCount)
+	for (const edge of edges) {
+		if (edge.fromKind === 'method' && edge.toKind === 'method')
+			callers[fill[edge.toId]!++] = edge.fromId
 	}
 
-	const workList = [...effects.keys()]
+	const workList: number[] = []
+	for (let id = 0; id < memberCount; id++) {
+		if (effects[id] !== 0)
+			workList.push(id)
+	}
 	for (let index = 0; index < workList.length; index++) {
 		const callee = workList[index]!
-		const calleeEffects = effects.get(callee)!
-		for (const caller of callersOf.get(callee) ?? []) {
-			const callerEffects = effects.get(caller) ?? 0
+		const calleeEffects = effects[callee]!
+		for (let at = offsets[callee]!; at < offsets[callee + 1]!; at++) {
+			const caller = callers[at]!
+			const callerEffects = effects[caller]!
 			if ((callerEffects | calleeEffects) !== callerEffects) {
-				effects.set(caller, callerEffects | calleeEffects)
+				effects[caller] = callerEffects | calleeEffects
 				workList.push(caller)
 			}
 		}
@@ -76,7 +86,7 @@ function computeMethodEffects(nodes: readonly WorkingNode[], edges: readonly Gra
 		if (!node.resolved)
 			continue
 		for (const [name, member] of node.methods) {
-			const flags = effects.get(`${node.nodeId}:${name}`) ?? 0
+			const flags = effects[methodId(node.nodeId, name)]!
 			if (flags !== 0)
 				node.methods.set(name, { ...member, transitivelyWrites: (flags & WRITES) !== 0, transitivelyEmits: (flags & EMITS) !== 0 })
 		}
@@ -88,11 +98,11 @@ function computeMethodEffects(nodes: readonly WorkingNode[], edges: readonly Gra
 /** What the diagnostic message says about the invoked Method, by effect flags. */
 const effectWording = ['', 'writes State', 'emits an Event', 'writes State and emits an Event'] as const
 
-function emitPurityDiagnostics(nodes: readonly WorkingNode[], edges: readonly GraphEdge[], methodEffects: ReadonlyMap<string, number>, finalDiagnostics: BlueprintDiagnostic[]): void {
+function emitPurityDiagnostics(nodes: readonly WorkingNode[], edges: readonly GraphEdge[], methodEffects: Uint8Array, finalDiagnostics: BlueprintDiagnostic[]): void {
 	for (const edge of edges) {
 		if (edge.fromKind !== 'property' || edge.toKind !== 'method')
 			continue
-		const flags = methodEffects.get(`${edge.toNodeId}:${edge.toName}`) ?? 0
+		const flags = methodEffects[edge.toId]!
 		if (flags === 0)
 			continue
 
@@ -271,17 +281,16 @@ export function runGraphAnalysis(
 	semanticOrder: readonly InternalNodeId[],
 	edges: readonly GraphEdge[],
 	memberCount: number,
-	directWriteSeeds: ReadonlySet<string>,
-	directEmitSeeds: ReadonlySet<string>,
+	directEffects: Uint8Array,
+	methodId: (nodeId: InternalNodeId, name: string) => number,
 	finalDiagnostics: BlueprintDiagnostic[],
 ): CompiledGraphAnalysis {
-	const methodEffects = computeMethodEffects(nodes, edges, directWriteSeeds, directEmitSeeds)
+	const methodEffects = computeMethodEffects(nodes, edges, memberCount, directEffects, methodId)
 	emitPurityDiagnostics(nodes, edges, methodEffects, finalDiagnostics)
 
 	const invalidCycles = emitCycleDiagnostics(nodes, semanticOrder, memberCount, edges, finalDiagnostics)
 
 	return {
-		methodEffects,
 		invalidCycles,
 		...analyzeWatchers(nodes, semanticOrder, finalDiagnostics),
 	}

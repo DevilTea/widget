@@ -565,3 +565,49 @@ describe('dependency expression shape', () => {
 			.toBe('symbol')
 	})
 })
+
+describe('the registerDeps context', () => {
+	// Guide, "Properties": `registerDeps` receives `widget`, `blueprint`, `dep` and `slot`, and the resolved `config`
+	// when the plugin has config. `dep.parent` and `dep.widget(id)` offer `.optional()` beside the operations.
+	it('has config only when the plugin has config, in a fixed key order, and enumerable optional targets', () => {
+		const seen: string[] = []
+		const record = (owner: string) => (context: any): Record<string, never> => {
+			seen.push(JSON.stringify({
+				owner,
+				context: Reflect.ownKeys(context),
+				parent: Object.keys(context.dep.parent),
+				widget: Object.keys(context.dep.widget('leaf')),
+				optional: Object.keys(context.dep.parent.optional()),
+			}))
+			return {}
+		}
+		const description = undocumented
+		const withConfig = (createWidgetPlugin('withConfig') as any)
+			.description(description)
+			.interfaces()
+			.config({ description, validate: (input: unknown): input is null => input === null, resolve: () => ({ resolved: true }) })
+			.slots({ items: { description } })
+			.state((members: any) => members.s({ description, validate: (input: unknown): input is number => typeof input === 'number', default: () => 0 }))
+			.properties((members: any) => members.p({ description, registerDeps: record('property'), compute: () => 0 }))
+			.methods((members: any) => members.m({ description, validateArgs: (args: unknown[]) => args.length === 0, registerDeps: record('method'), execute: () => {} }))
+			.watchers((members: any) => members.w({ description, registerDeps: (context: any) => ({ ...record('watcher')(context), s: context.dep.self.state.get('s') }), on: ({ deps }: any) => [deps.s], execute: () => {} }))
+			.done()
+		const withoutConfig = (createWidgetPlugin('withoutConfig') as any)
+			.description(description)
+			.interfaces()
+			.properties((members: any) => members.p({ description, registerDeps: record('no-config property'), compute: () => 0 }))
+			.done()
+		createWidgetSystem({ plugins: [withConfig, withoutConfig] as never })
+			.createBlueprint({ id: 'root', type: 'withConfig', config: null, slots: { items: [{ id: 'leaf', type: 'withoutConfig' }] } } as never)
+		// Every Property of the Blueprint first, then every Method, then every watcher.
+		const operations = ['state', 'properties', 'methods']
+		const targets = { parent: [...operations, 'optional'], widget: [...operations, 'optional'], optional: operations }
+		expect(seen.map(entry => JSON.parse(entry)))
+			.toEqual([
+				{ owner: 'property', context: ['widget', 'blueprint', 'dep', 'slot', 'config'], ...targets },
+				{ owner: 'no-config property', context: ['widget', 'blueprint', 'dep', 'slot'], ...targets },
+				{ owner: 'method', context: ['widget', 'blueprint', 'dep', 'slot', 'config'], ...targets },
+				{ owner: 'watcher', context: ['widget', 'blueprint', 'dep', 'slot', 'config'], ...targets },
+			])
+	})
+})

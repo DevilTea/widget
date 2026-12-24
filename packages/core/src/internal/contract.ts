@@ -770,11 +770,6 @@ export interface CompiledMemberRef {
  */
 export interface CompiledGraphAnalysis {
 	/**
-	 * The transitive effects of the Methods that have any, as flags (1 writes State, 2 emits an Event), by
-	 * `${nodeId}:${methodName}` key.
-	 */
-	readonly methodEffects: ReadonlyMap<string, number>
-	/**
 	 * Cyclic SCCs containing at least one Property. Each one invalidates the Blueprint.
 	 */
 	readonly invalidCycles: readonly (readonly CompiledMemberRef[])[]
