@@ -6,9 +6,10 @@
  *   named config type, and the reserved `meta` allowed on every node. A widget reference (`WidgetRef<Types>`) is a
  *   string with the annotation `x-widgetRef` (the plugin types it names) and a sentence in its description.
  * - `emitLlmSchema`: the conservative LLM profile. The tree is a flat node list, records are arrays of
- *   `{ key, value }`, every object closes with `additionalProperties: false`, and a widget reference is prose in
- *   `description`. Only `type`, `properties`, `required`, `items`, `enum`, `const`, `anyOf`, `$defs`/`$ref`,
- *   `additionalProperties` and `description` appear. An optional property is simply left out of `required`: there
+ *   `{ key, value }` (a record that is a member of a union is `{ entries: [...] }` holding that array), every
+ *   object closes with `additionalProperties: false`, and a widget reference is prose in `description`. Only
+ *   `type`, `properties`, `required`, `items`, `enum`, `const`, `anyOf`, `$defs`/`$ref`, `additionalProperties`
+ *   and `description` appear. An optional property is simply left out of `required`: there
  *   is no `null` union for optionality, which keeps the count of union-typed parameters low. The profile is meant
  *   for non-strict structured output.
  *
@@ -16,7 +17,7 @@
  */
 
 import type { Doc, NamedType, PluginIr, Shape, SlotIr, SystemIr } from './ir'
-import { recursiveTypeNames } from './encoding'
+import { recursiveTypeNames, resolveShape, UNION_ENTRIES_KEY } from './encoding'
 
 export { recursiveTypeNames }
 
@@ -302,6 +303,8 @@ export function emitFullSchema(ir: SystemIr): JsonSchema {
 
 const ENTRY_LIST_NOTE = 'A dictionary: in this schema it is written as a list of { "key", "value" } entries with unique keys, for example [{ "key": "a", "value": ... }], not as an object. Where the text above shows the object form, write the entry list instead.'
 
+const UNION_ENTRIES_NOTE = `A dictionary, one of several alternatives here: write it as { "${UNION_ENTRIES_KEY}": [...] }, the object that holds its entry list, for example { "${UNION_ENTRIES_KEY}": [{ "key": "a", "value": ... }] }.`
+
 export function emitLlmSchema(ir: SystemIr): JsonSchema {
 	const recursive = recursiveTypeNames(ir)
 	const key = createDefKeys()
@@ -342,7 +345,18 @@ export function emitLlmSchema(ir: SystemIr): JsonSchema {
 				const values = literalEnum(shape.members)
 				if (values !== null && new Set(values.map(jsonTypeOf)).size === 1)
 					return { type: jsonTypeOf(values[0]!), enum: values }
-				return { anyOf: shape.members.map(llmShape) }
+				// A dictionary member is held by `{ entries }`: as a bare entry list it could not be told apart from an array.
+				return {
+					anyOf: shape.members.map(member => resolveShape(ir, recursive, member).kind === 'record'
+						? {
+								type: 'object',
+								description: UNION_ENTRIES_NOTE,
+								properties: { [UNION_ENTRIES_KEY]: llmShape(member) },
+								required: [UNION_ENTRIES_KEY],
+								additionalProperties: false,
+							}
+						: llmShape(member)),
+				}
 			}
 			case 'object':
 				return describe({

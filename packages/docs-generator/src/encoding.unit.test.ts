@@ -227,3 +227,56 @@ describe('flatToTree', () => {
 		}
 	})
 })
+
+describe('dictionaries keep a wrong value wrong', () => {
+	const roundTrip = (shape: Shape, value: unknown): unknown => {
+		const { encode, decode } = createValueEncoding(system([plugin('Probe', shape)]))
+		return decode(JSON.parse(JSON.stringify(encode(value, shape))), shape)
+	}
+
+	it('writes a value that is not a dictionary as JSON text, so an array is not read as entries', () => {
+		const { encode } = createValueEncoding(system([plugin('Probe', dictionary)]))
+		expect(encode([{ key: 'a', value: 'b' }], dictionary))
+			.toBe('[{"key":"a","value":"b"}]')
+		for (const wrong of [[{ key: 'a', value: 'b' }], [], 'text', '{"a":"b"}', 3, null]) {
+			expect(roundTrip(dictionary, wrong))
+				.toStrictEqual(wrong)
+		}
+	})
+
+	it('holds a dictionary in a union as { entries }, so empty containers and a wrong array survive', () => {
+		const list: Shape = { kind: 'array', items: text }
+		for (const members of [[dictionary, list], [list, dictionary], [dictionary, { kind: 'null' } satisfies Shape]]) {
+			const shape: Shape = { kind: 'union', members }
+			for (const value of [{}, [], { a: 'b' }, ['a'], [{ key: 'a', value: 'b' }], null]) {
+				expect(roundTrip(shape, value))
+					.toStrictEqual(value)
+			}
+		}
+		const { encode } = createValueEncoding(system([plugin('Probe', { kind: 'union', members: [list, dictionary] })]))
+		expect(encode({ a: 'b' }, { kind: 'union', members: [list, dictionary] }))
+			.toStrictEqual({ entries: [{ key: 'a', value: 'b' }] })
+	})
+
+	it('states the { entries } object in the LLM schema, and the flat form fits it', () => {
+		const shape: Shape = { kind: 'object', properties: [property('labels', { kind: 'union', members: [{ kind: 'array', items: text }, dictionary] })] }
+		const ir = system([plugin('Probe', shape)])
+		const flat = createFlatConverter(ir)
+			.treeToFlat({ id: 'a', type: 'Probe', config: { labels: { en: 'Hello' } } })
+		expect(flat.nodes[0]!.config)
+			.toStrictEqual({ labels: { entries: [{ key: 'en', value: 'Hello' }] } })
+		expect(validateSchema(emitLlmSchema(ir), flat))
+			.toEqual([])
+		expect(validateSchema(emitLlmSchema(ir), { nodes: [{ id: 'a', type: 'Probe', config: { labels: [{ key: 'en', value: 'Hello' }] } }] }))
+			.not
+			.toEqual([])
+	})
+
+	it('decodes a dictionary in a union before an object type with an index signature', () => {
+		// An index signature also takes `{ entries }`, the dictionary's flat form.
+		const indexed: Shape = { kind: 'object', properties: [property('b', { kind: 'literal', value: 0 }, true)], additional: { kind: 'boolean' } }
+		const shape: Shape = { kind: 'union', members: [indexed, { kind: 'record', value: { kind: 'null' } }] }
+		expect(roundTrip(shape, { b: null }))
+			.toStrictEqual({ b: null })
+	})
+})
