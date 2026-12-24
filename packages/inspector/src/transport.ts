@@ -1,3 +1,8 @@
+import type { MessagePortEncodingOptions } from './json-text'
+import { decodeMessage, encodeJsonText, readEncoding } from './json-text'
+
+export type { MessagePortEncoding, MessagePortEncodingOptions } from './json-text'
+
 export interface InspectorTransport {
 	send: (message: unknown) => void
 	subscribe: (listener: (message: unknown) => void) => () => void
@@ -92,13 +97,17 @@ export function createInProcessInspectorTransportPair(): InProcessInspectorTrans
  *
  * Messages are JSON-cloned before posting even though MessagePort supports the wider structured-clone
  * algorithm. The Inspector protocol intentionally keeps a JSON-safe baseline so iframe and future
- * extension transports cannot observe different wire semantics.
+ * extension transports cannot observe different wire semantics. With `encoding: 'json-text'` a message
+ * is posted as its JSON text instead (see `MessagePortEncodingOptions`): the peer receives the same value,
+ * faster for a large message, but only a peer from a release that has the encoding can read it. Either
+ * way, a received JSON text is decoded.
  *
  * The explicit close envelope notifies the peer before the local native port is closed. Browser
  * integration coverage pins delivery order on Chromium; native peer `close` events remain an
  * additional signal where the platform implements them.
  */
-export function createMessagePortInspectorTransport(port: MessagePort): InspectorTransport {
+export function createMessagePortInspectorTransport(port: MessagePort, options?: MessagePortEncodingOptions): InspectorTransport {
+	const encoding = readEncoding(options)
 	const messageListeners = new Set<(message: unknown) => void>()
 	const closeListeners = new Set<() => void>()
 	let closed = false
@@ -119,7 +128,11 @@ export function createMessagePortInspectorTransport(port: MessagePort): Inspecto
 	function onMessage(event: MessageEvent<unknown>): void {
 		if (closed)
 			return
-		if (isMessagePortInspectorTransportCloseEnvelope(event.data)) {
+		const decoded = decodeMessage(event.data)
+		if (!decoded.ok)
+			return
+		const data = decoded.value
+		if (isMessagePortInspectorTransportCloseEnvelope(data)) {
 			try {
 				markClosed()
 			}
@@ -129,7 +142,7 @@ export function createMessagePortInspectorTransport(port: MessagePort): Inspecto
 			return
 		}
 		for (const listener of [...messageListeners])
-			listener(event.data)
+			listener(data)
 	}
 
 	function onClose(): void {
@@ -149,7 +162,7 @@ export function createMessagePortInspectorTransport(port: MessagePort): Inspecto
 		send(message) {
 			if (closed)
 				throw new Error('Inspector transport is closed.')
-			port.postMessage(cloneJson(message))
+			port.postMessage(encoding === 'json-text' ? encodeJsonText(message, 'MessagePort Inspector transport messages') : cloneJson(message))
 		},
 		subscribe(listener) {
 			if (closed)

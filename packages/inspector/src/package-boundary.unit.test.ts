@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
 const PUBLIC_SUBPATHS = ['agent', 'anchor', 'channel', 'client', 'frame-bootstrap', 'protocol', 'transport', 'value'] as const
-const INTERNAL_MODULES = ['geometry', 'overlay', 'projection', 'test-fixture', 'validation'] as const
+const INTERNAL_MODULES = ['geometry', 'json-text', 'overlay', 'projection', 'test-fixture', 'validation'] as const
 
 interface PackageJson {
 	readonly name: string

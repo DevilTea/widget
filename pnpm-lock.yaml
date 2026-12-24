@@ -378,6 +378,9 @@ importers:
       '@deviltea/widget-core':
         specifier: workspace:*
         version: link:../core
+      fast-check:
+        specifier: 'catalog:'
+        version: 5.0.1
       happy-dom:
         specifier: 'catalog:'
         version: 20.12.0

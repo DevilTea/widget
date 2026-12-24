@@ -1,21 +1,31 @@
 /**
  * Inspector scenarios (`@deviltea/widget-inspector`): the Agent and Client talk over the package's own
  * in-process transport, which JSON-clones every message, so "end to end" includes projection, serialization,
- * validation and parsing on both sides. The Agent is created without DOM support (no overlay or geometry).
+ * validation and parsing on both sides. `inspector.snapshot` also measures a native MessageChannel, with each
+ * encoding of the MessagePort transport. The Agent is created without DOM support (no overlay or geometry).
  */
 
 import { createFixture, PROFILES } from '../lib/gen.mjs'
 import { loadInspector } from '../lib/load.mjs'
 import { counter, SIZES, treeOf } from './common.mjs'
 
-async function connect(n, profile = PROFILES.standard) {
+/** `transport`: `in-process`, or the MessagePort `encoding` (`structured-clone`, `json-text`) over a native MessageChannel. */
+async function connect(n, profile = PROFILES.standard, transport = 'in-process') {
 	const { createInspectorAgent } = await loadInspector('agent')
 	const { createInspectorClient } = await loadInspector('client')
-	const { createInProcessInspectorTransportPair } = await loadInspector('transport')
+	const { createInProcessInspectorTransportPair, createMessagePortInspectorTransport } = await loadInspector('transport')
 	const f = createFixture(treeOf(profile), n)
 	const blueprint = f.compileValid()
 	const runtime = blueprint.createRuntime()
-	const pair = createInProcessInspectorTransportPair()
+	let pair
+	if (transport === 'in-process') {
+		pair = createInProcessInspectorTransportPair()
+	}
+	else {
+		const channel = new MessageChannel()
+		const options = { encoding: transport }
+		pair = { client: createMessagePortInspectorTransport(channel.port1, options), agent: createMessagePortInspectorTransport(channel.port2, options) }
+	}
 	const agent = createInspectorAgent({ runtime, transport: pair.agent, runtimeId: 'bench' })
 	const client = createInspectorClient(pair.client)
 	await client.handshake()
@@ -24,6 +34,7 @@ async function connect(n, profile = PROFILES.standard) {
 		client.dispose()
 		agent.dispose()
 		pair.client.close()
+		pair.agent.close()
 		runtime.dispose()
 	}
 	return { f, runtime, agent, client, dispose }
@@ -63,14 +74,14 @@ export const scenarios = [
 		area: 'inspector',
 		jitless: false,
 		perWidget: true,
-		summary: '`blueprint.getSnapshot` request for an N-widget standard tree, end to end over the in-memory transport.',
-		inside: 'client.request(...) until the response promise resolves: Agent projection, JSON clone both ways, client validation',
+		summary: '`blueprint.getSnapshot` request for an N-widget standard tree, end to end over the in-memory transport (`standard`) or a native MessageChannel (`port.*`, by encoding).',
+		inside: 'client.request(...) until the response promise resolves: Agent projection, the copies both ways (in memory a JSON clone; over the port a JSON clone and a structured clone, or JSON text and its parse), client validation',
 		outside: 'compile, Runtime creation, Agent/Client setup and handshake',
-		variants: [{
-			name: 'standard',
+		variants: [['standard', 'in-process'], ['port.structuredClone', 'structured-clone'], ['port.jsonText', 'json-text']].map(([name, transport]) => ({
+			name,
 			sizes: SIZES,
 			async setup(n) {
-				const { client, dispose } = await connect(n)
+				const { client, dispose } = await connect(n, PROFILES.standard, transport)
 				const first = await client.request('blueprint.getSnapshot', { runtimeId: 'bench' })
 				if (first.nodes.length !== n)
 					throw new Error(`snapshot has ${first.nodes.length} nodes, expected ${n}`)
@@ -80,7 +91,7 @@ export const scenarios = [
 					run: () => client.request('blueprint.getSnapshot', { runtimeId: 'bench' }),
 				}
 			},
-		}],
+		})),
 	},
 	{
 		id: 'inspector.widget',

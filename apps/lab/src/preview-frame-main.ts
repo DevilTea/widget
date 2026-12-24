@@ -133,7 +133,8 @@ window.addEventListener('message', (event) => {
 		return
 	bootstrapAccepted = true
 
-	const hub = createMessagePortChannelHub(accepted.port)
+	// JSON text: the host page and this frame are one build, so both sides read it (faster for snapshots).
+	const hub = createMessagePortChannelHub(accepted.port, { encoding: 'json-text' })
 	const hostTransport = hub.openChannel(PREVIEW_HOST_CHANNEL)
 	const inspectorTransport = hub.openChannel(PREVIEW_INSPECTOR_CHANNEL)
 
