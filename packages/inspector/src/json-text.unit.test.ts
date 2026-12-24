@@ -2,7 +2,7 @@ import type { MessagePortEncoding } from './json-text'
 import type { InspectorTransport } from './transport'
 import { isDeepStrictEqual } from 'node:util'
 import * as fc from 'fast-check'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { createMessagePortChannelHub } from './channel'
 import { createMessagePortInspectorTransport } from './transport'
 
@@ -81,10 +81,6 @@ const LINKS = [['transport', transportLink], ['channel', channelLink]] as const
 const ENCODINGS: readonly MessagePortEncoding[] = ['structured-clone', 'json-text']
 
 describe.each(LINKS)('the messagePort %s', (_name, link) => {
-	afterEach(() => {
-		vi.restoreAllMocks()
-	})
-
 	describe.each(ENCODINGS)('sending with %s', (sent) => {
 		it.each(ENCODINGS)('delivers the JSON round trip to a peer that sends with %s', async (received) => {
 			const connection = link(sent, received)
@@ -111,13 +107,20 @@ describe.each(LINKS)('the messagePort %s', (_name, link) => {
 			}
 		})
 
-		it('throws a TypeError for a cyclic message, and sends nothing', () => {
+		it('throws a TypeError for a cyclic message or a bigint, and sends nothing', async () => {
 			const connection = link(sent, sent)
 			const cyclic: Record<string, unknown> = {}
 			cyclic.self = cyclic
 			try {
 				expect(() => connection.sender.send(cyclic))
 					.toThrow(TypeError)
+				expect(() => connection.sender.send({ big: 1n }))
+					.toThrow(TypeError)
+				// A message sent afterwards is the first one the peer sees.
+				expect(await deliver(connection, { after: true }))
+					.toEqual({ after: true })
+				expect(connection.raw)
+					.toHaveLength(1)
 			}
 			finally {
 				connection.close()
@@ -125,13 +128,15 @@ describe.each(LINKS)('the messagePort %s', (_name, link) => {
 		})
 
 		// The generator's values cover nested objects, arrays, null prototypes, dates, boxed values and sparse
-		// arrays. It leaves out what `JSON.stringify` throws for (bigint, cycles), covered by the example above,
-		// and Proxies and shared references, covered by `NOT_PLAIN_JSON`.
+		// arrays. It leaves out what JSON.stringify throws for or has no text for (bigint, cycles, a top-level
+		// undefined, function or symbol), covered by the examples above and below, and Proxies and shared
+		// references, which it cannot generate, covered by NOT_PLAIN_JSON.
 		it('delivers the JSON round trip of generated messages', async () => {
 			const connection = link(sent, sent)
 			try {
 				await fc.assert(fc.asyncProperty(
-					fc.oneof(fc.jsonValue(), fc.anything({ withDate: true, withNullPrototype: true, withSparseArray: true, withBoxedValues: true })),
+					fc.oneof(fc.jsonValue(), fc.anything({ withDate: true, withNullPrototype: true, withSparseArray: true, withBoxedValues: true }))
+						.filter(message => message !== undefined),
 					async (message) => {
 						const value = await deliver(connection, message)
 						expect(isDeepStrictEqual(value, jsonRoundTrip(message)))
@@ -188,13 +193,26 @@ describe.each(LINKS)('the messagePort %s', (_name, link) => {
 			port1.close()
 		}
 	})
+
+	it('reads a message that equals a JSON text envelope as one with structured-clone, and delivers it as it is with json-text', async () => {
+		const message = { type: '@deviltea/widget-inspector/json-text', version: 1, text: '{"x":1}' }
+		const clone = link('structured-clone', 'structured-clone')
+		const text = link('json-text', 'json-text')
+		try {
+			expect(await deliver(clone, message))
+				.toEqual({ x: 1 })
+			expect(await deliver(text, message))
+				.toEqual(message)
+		}
+		finally {
+			clone.close()
+			text.close()
+		}
+	})
 })
 
 describe('a JSON text that does not parse', () => {
-	it('is reported out of band and dropped by the transport, which goes on delivering', async () => {
-		const reports: (() => void)[] = []
-		vi.spyOn(globalThis, 'queueMicrotask')
-			.mockImplementation(callback => reports.push(callback))
+	it('is dropped by the transport, which goes on delivering', async () => {
 		const channel = new MessageChannel()
 		const receiver = createMessagePortInspectorTransport(channel.port2)
 		try {
@@ -208,22 +226,14 @@ describe('a JSON text that does not parse', () => {
 			await next
 			expect(received)
 				.toEqual([{ ok: true }])
-			expect(reports)
-				.toHaveLength(1)
-			expect(reports[0])
-				.toThrow(SyntaxError)
 		}
 		finally {
-			vi.restoreAllMocks()
 			receiver.close()
 			channel.port1.close()
 		}
 	})
 
 	it('leaves no state behind in the channel hub for a channel nobody opened', async () => {
-		const reports: (() => void)[] = []
-		vi.spyOn(globalThis, 'queueMicrotask')
-			.mockImplementation(callback => reports.push(callback))
 		const native = new MessageChannel()
 		const hub = createMessagePortChannelHub(native.port2)
 		try {
@@ -232,17 +242,13 @@ describe('a JSON text that does not parse', () => {
 				native.port1.postMessage({ type: '@deviltea/widget-inspector/message-port-channel', channel: `broken-${index}`, kind: 'message', payload: { type: '@deviltea/widget-inspector/json-text', version: 1, text: '{' } })
 			native.port1.postMessage({ type: '@deviltea/widget-inspector/message-port-channel', channel: 'later', kind: 'message', payload: { type: '@deviltea/widget-inspector/json-text', version: 1, text: '[1]' } })
 			await new Promise(resolve => setTimeout(resolve, 20))
-			vi.restoreAllMocks()
 			// The message for `later` was buffered: no broken message used up an unopened channel.
 			const message = await new Promise<unknown>(resolve => hub.openChannel('later')
 				.subscribe(resolve))
 			expect(message)
 				.toEqual([1])
-			expect(reports)
-				.toHaveLength(20)
 		}
 		finally {
-			vi.restoreAllMocks()
 			hub.close()
 			native.port1.close()
 		}

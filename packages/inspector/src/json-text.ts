@@ -18,7 +18,8 @@ export interface MessagePortEncodingOptions {
 	/**
 	 * How a message is posted. `structured-clone` (the default) JSON-clones the message and posts the copy;
 	 * `json-text` posts its JSON text, which is faster for large messages but needs a peer that decodes it
-	 * (every peer from the same release on). Both deliver the same value.
+	 * (every peer from the same release on). Both deliver `JSON.parse(JSON.stringify(message))`, except that
+	 * with `structured-clone` a message that itself equals a JSON text envelope is read as one.
 	 */
 	readonly encoding?: MessagePortEncoding
 }
@@ -55,7 +56,8 @@ export function isJsonTextEnvelope(value: unknown): value is JsonTextEnvelope {
 
 /**
  * The message a received value stands for: the parsed text of a JSON text envelope, anything else as it is.
- * A text that does not parse (a broken peer) is reported out of band, like a throwing listener, and dropped.
+ * A text that does not parse comes from a broken or hostile peer and is dropped without a word, like any
+ * other malformed input from the peer.
  */
 export function decodeMessage(value: unknown): { readonly ok: true, readonly value: unknown } | { readonly ok: false } {
 	if (!isJsonTextEnvelope(value))
@@ -63,10 +65,7 @@ export function decodeMessage(value: unknown): { readonly ok: true, readonly val
 	try {
 		return { ok: true, value: JSON.parse(value.text) as unknown }
 	}
-	catch (error) {
-		queueMicrotask(() => {
-			throw error
-		})
+	catch {
 		return { ok: false }
 	}
 }
