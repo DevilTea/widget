@@ -20,44 +20,6 @@ import { callbackScope } from './context'
 import { buildDefaultStateValidationDiagnostic, buildStateValidationDiagnostic, freezeDiagnosticSnapshot } from './diagnostics'
 import { assertSyncValue } from './sync'
 
-/**
- * What a Runtime keeps of one State (see {@link createStatePrimitive}): the internal surface the rest of the Runtime
- * reads and writes it through, and its `public` surface. Every function but `public`'s is called as a method.
- *
- * The retained-fact channel for the readonly `@deviltea/widget-core/inspection` subpath
- * (`getInspectionSnapshot`/`subscribeInspection`) is a frozen current-value envelope plus plain, lazily-allocated
- * listeners. Retention starts at primitive creation (Runtime creation), independent of whether an inspector ever
- * attaches — a later-created inspector must not be amnesiac. Deliberately not built on
- * `effect()`/`createTrackedSubscription`: the envelope is published directly at `attemptSet`'s fact-commit point
- * (the normal semantic pipeline), never by wrapping a semantic read in an alien-signals effect, so inspection can
- * never itself widen the reactive graph.
- */
-export interface StatePrimitive {
-	/** Tracked raw value read. `null` when never successfully initialized/written. */
-	get: () => unknown
-	/** Tracked raw diagnostic-snapshot read. Reading this never touches the value signal. */
-	getDiagnostics: () => readonly RuntimeStateDiagnostic[]
-	/**
-	 * The authoritative candidate-acceptance path. Used by `RuntimeState.set`, state initialization
-	 * and dependency `state-set` crossings alike.
-	 */
-	attemptSet: (candidate: unknown) => ExecutionResult<unknown, RuntimeStateDiagnostic>
-	/** The retained inspection fact. */
-	getInspectionSnapshot: () => Readonly<{ value: unknown }>
-	/** Registers an inspection listener; returns its unsubscribe. */
-	subscribeInspection: (listener: (snapshot: Readonly<{ value: unknown }>) => void) => () => void
-	/** Records the current value and diagnostic snapshot as this member's initialization outcome. */
-	captureInitial: () => void
-	/**
-	 * Restores the captured initialization outcome without running `validate`. The caller owns the
-	 * surrounding Runtime operation and batch. `clearMark` says whether this State is no longer a candidate
-	 * for the next `resetState()`: only a restore that flushed completely may say so (see
-	 * `restoreInitialState`).
-	 */
-	restoreInitial: (clearMark: boolean) => void
-	readonly public: RuntimeState<unknown>
-}
-
 export interface CreateStatePrimitiveParams {
 	readonly widgetId: WidgetId
 	readonly key: WidgetMemberKey
@@ -121,7 +83,7 @@ export function restoreInitialState(context: RuntimeContext, ledger: StateLedger
 			let ordinal = first
 			if (!writtenOnly) {
 				for (; ordinal < end; ordinal++)
-					states[ordinal]!.restoreInitial(false)
+					restoreInitial(states[ordinal]!, false)
 				return
 			}
 			while (ordinal < end) {
@@ -133,7 +95,7 @@ export function restoreInitialState(context: RuntimeContext, ledger: StateLedger
 				ordinal += 31 - Math.clz32(remaining & -remaining)
 				if (ordinal >= end)
 					break
-				states[ordinal]!.restoreInitial(true)
+				restoreInitial(states[ordinal]!, true)
 				++ordinal
 			}
 		}
@@ -165,13 +127,24 @@ function markCleanUnlessNaN(dirty: Uint32Array, ordinal: number, initialValue: u
 interface ListenerEntry { readonly listener: (snapshot: Readonly<{ value: unknown }>) => void }
 
 /**
- * Everything one State keeps, in one object: what it was created with (its creation params are not kept), its
- * ledger ordinal, its two signals and its inspection and initialization bookkeeping. The helpers that work on it are
- * module functions taking it as their first argument, and the methods other modules call are on the prototype, so a
- * State allocates only its public functions (see {@link createStatePrimitive}). Also the `owner` a subscription
- * names in its notification-limit report.
+ * Everything a Runtime keeps of one State, in one object (see {@link createStatePrimitive}): what it was created with
+ * (its creation params are not kept), its ledger ordinal, its two signals, its inspection and initialization
+ * bookkeeping, and its `public` surface. The rest of the Runtime reads it through `value` and `diagnostics` and
+ * writes it through {@link attemptSetState}; the helpers that work on it are module functions taking it as their
+ * first argument. It is also the `owner` a subscription names in its notification-limit report.
+ *
+ * The retained-fact channel for the readonly `@deviltea/widget-core/inspection` subpath
+ * ({@link readStateInspection}/{@link subscribeStateInspection}) is a frozen current-value envelope plus plain,
+ * lazily-allocated listeners. Retention starts at primitive creation (Runtime creation), independent of whether an
+ * inspector ever attaches — a later-created inspector must not be amnesiac. Deliberately not built on
+ * `effect()`/`createTrackedSubscription`: the envelope is published directly at `attemptSet`'s fact-commit point
+ * (the normal semantic pipeline), never by wrapping a semantic read in an alien-signals effect, so inspection can
+ * never itself widen the reactive graph.
+ *
+ * A plain object literal rather than a class instance, like a Property (see `PropertyPrimitive`).
  */
-class StateCell implements StatePrimitive {
+export interface StatePrimitive {
+	readonly context: RuntimeContext
 	readonly widgetId: WidgetId
 	readonly key: WidgetMemberKey
 	readonly pluginType: string
@@ -182,82 +155,69 @@ class StateCell implements StatePrimitive {
 	/** The ledger's bitset, and this State's bit in it (see {@link StateLedger}). */
 	readonly dirty: Uint32Array
 	readonly ordinal: number
-	readonly value = signal<unknown>(null)
-	readonly diagnostics = signal<readonly RuntimeStateDiagnostic[]>(EMPTY_DIAGNOSTICS)
-	'public'!: RuntimeState<unknown>
+	/** The value signal: calling it without an argument is the tracked raw value read, `null` when never set. */
+	readonly value: { (): unknown, (value: unknown): void }
+	/** The diagnostics signal: calling it without an argument is the tracked raw diagnostic-snapshot read. */
+	readonly diagnostics: { (): readonly RuntimeStateDiagnostic[], (value: readonly RuntimeStateDiagnostic[]): void }
+	public: RuntimeState<unknown>
 
 	// The frozen envelope of the last published value, built when first read (or published to a listener)
 	// and kept until the next change, so a write nobody inspects allocates nothing.
-	inspectionValue: unknown = null
-	inspectionSnapshot: Readonly<{ value: unknown }> | null = null
-	inspectionListeners: ListenerEntry[] | null = null
+	inspectionValue: unknown
+	inspectionSnapshot: Readonly<{ value: unknown }> | null
+	inspectionListeners: ListenerEntry[] | null
 	/**
 	 * Untracked mirror of `diagnostics`' value: an unchanged snapshot skips the write and its deferred-flush
 	 * bookkeeping, which alien-signals would not propagate anyway.
 	 */
-	committedDiagnostics: readonly RuntimeStateDiagnostic[] = EMPTY_DIAGNOSTICS
-	initialValue: unknown = null
-	initialDiagnostics: readonly RuntimeStateDiagnostic[] = EMPTY_DIAGNOSTICS
+	committedDiagnostics: readonly RuntimeStateDiagnostic[]
+	initialValue: unknown
+	initialDiagnostics: readonly RuntimeStateDiagnostic[]
+}
 
-	constructor(readonly context: RuntimeContext, params: CreateStatePrimitiveParams) {
-		this.widgetId = params.widgetId
-		this.key = params.key
-		this.pluginType = params.pluginType
-		this.definition = params.definition
-		this.buildConfigFragment = params.buildConfigFragment
-		this.onDiagnosticsCommitted = params.onDiagnosticsCommitted
-		this.triggers = params.triggers
-		this.dirty = params.ledger.dirty
-		this.ordinal = params.ledger.states.length
-	}
+type StateCell = StatePrimitive
 
-	get(): unknown {
-		return this.value()
-	}
+/** The retained inspection fact of `s`. */
+export function readStateInspection(s: StateCell): Readonly<{ value: unknown }> {
+	return readInspectionSnapshot(s)
+}
 
-	getDiagnostics(): readonly RuntimeStateDiagnostic[] {
-		return this.diagnostics()
+/** Registers an inspection listener of `s`; returns its unsubscribe. */
+export function subscribeStateInspection(s: StateCell, listener: (snapshot: Readonly<{ value: unknown }>) => void): () => void {
+	const entry: ListenerEntry = { listener }
+	if (s.inspectionListeners === null)
+		s.inspectionListeners = []
+	s.inspectionListeners.push(entry)
+	return () => {
+		if (s.inspectionListeners === null)
+			return
+		const index = s.inspectionListeners.indexOf(entry)
+		if (index !== -1)
+			s.inspectionListeners.splice(index, 1)
 	}
+}
 
-	/** {@link attemptSet}'s body, as a method: no extra frame for the callers that hold the State. */
-	attemptSet(candidate: unknown): ExecutionResult<unknown, RuntimeStateDiagnostic> {
-		return runRuntimeWrite(attemptSetWithinOperation, this, candidate)
-	}
+/** Records the current value and diagnostic snapshot of `s` as its initialization outcome. */
+export function captureInitialState(s: StateCell): void {
+	s.initialValue = s.value()
+	s.initialDiagnostics = s.committedDiagnostics
+	markCleanUnlessNaN(s.dirty, s.ordinal, s.initialValue)
+}
 
-	getInspectionSnapshot(): Readonly<{ value: unknown }> {
-		return readInspectionSnapshot(this)
-	}
-
-	subscribeInspection(listener: (snapshot: Readonly<{ value: unknown }>) => void): () => void {
-		const entry: ListenerEntry = { listener }
-		if (this.inspectionListeners === null)
-			this.inspectionListeners = []
-		this.inspectionListeners.push(entry)
-		return () => {
-			if (this.inspectionListeners === null)
-				return
-			const index = this.inspectionListeners.indexOf(entry)
-			if (index !== -1)
-				this.inspectionListeners.splice(index, 1)
-		}
-	}
-
-	captureInitial(): void {
-		this.initialValue = this.value()
-		this.initialDiagnostics = this.committedDiagnostics
-		markCleanUnlessNaN(this.dirty, this.ordinal, this.initialValue)
-	}
-
-	restoreInitial(clearMark: boolean): void {
-		// Cleared first: a listener that writes this State while its restoration is published marks it again.
-		if (clearMark)
-			markCleanUnlessNaN(this.dirty, this.ordinal, this.initialValue)
-		const previous = this.value()
-		this.value(this.initialValue)
-		commitDiagnostics(this, this.initialDiagnostics)
-		if (this.initialValue !== previous)
-			publishChange(this, this.initialValue)
-	}
+/**
+ * Restores the captured initialization outcome of `s` without running `validate`. The caller owns the surrounding
+ * Runtime operation and batch. `clearMark` says whether this State is no longer a candidate for the next
+ * `resetState()`: only a restore that flushed completely may say so (see {@link restoreInitialState}).
+ */
+function restoreInitial(s: StateCell, clearMark: boolean): void {
+	// Cleared first: a listener that writes this State while its restoration is published marks it again.
+	if (clearMark)
+		markCleanUnlessNaN(s.dirty, s.ordinal, s.initialValue)
+	const previous = s.value()
+	s.value(s.initialValue)
+	commitDiagnostics(s, s.initialDiagnostics)
+	if (s.initialValue !== previous)
+		publishChange(s, s.initialValue)
 }
 
 function readInspectionSnapshot(s: StateCell): Readonly<{ value: unknown }> {
@@ -297,13 +257,16 @@ function commitDiagnostics(s: StateCell, next: readonly RuntimeStateDiagnostic[]
 }
 
 /**
+ * The authoritative candidate-acceptance path. Used by `RuntimeState.set`, state initialization and dependency
+ * `state-set` crossings alike.
+ *
  * The value write below is what makes the whole dependent Property graph recompute, and those
  * recomputes commit their own diagnostic snapshots from inside their evaluators. Wrapping the pipeline in
  * `runRuntimeWrite` is only what tells `writeDeferringFlush` when those evaluators are all back
  * out of the graph, so the propagations they deferred are released here: still inside the very `set()`
  * call that caused them, before its `ExecutionResult` reaches the caller.
  */
-function attemptSet(s: StateCell, candidate: unknown): ExecutionResult<unknown, RuntimeStateDiagnostic> {
+export function attemptSetState(s: StateCell, candidate: unknown): ExecutionResult<unknown, RuntimeStateDiagnostic> {
 	return runRuntimeWrite(attemptSetWithinOperation, s, candidate)
 }
 
@@ -376,13 +339,34 @@ function attemptSetUnmarked(s: StateCell, candidate: unknown): ExecutionResult<u
 }
 
 /**
- * Creates one State and appends it to the ledger. Besides its {@link StateCell} it allocates only its public
- * functions, closures over the cell alone.
+ * Creates one State and appends it to the ledger. Besides its {@link StatePrimitive} it allocates only its two
+ * signals and its public functions, closures over the State alone.
  */
 export function createStatePrimitive(context: RuntimeContext, params: CreateStatePrimitiveParams): StatePrimitive {
-	const cell = new StateCell(context, params)
+	const { ledger } = params
+	const cell: StateCell = {
+		context,
+		widgetId: params.widgetId,
+		key: params.key,
+		pluginType: params.pluginType,
+		definition: params.definition,
+		buildConfigFragment: params.buildConfigFragment,
+		onDiagnosticsCommitted: params.onDiagnosticsCommitted,
+		triggers: params.triggers,
+		dirty: ledger.dirty,
+		ordinal: ledger.states.length,
+		value: signal<unknown>(null),
+		diagnostics: signal<readonly RuntimeStateDiagnostic[]>(EMPTY_DIAGNOSTICS),
+		public: undefined!,
+		inspectionValue: null,
+		inspectionSnapshot: null,
+		inspectionListeners: null,
+		committedDiagnostics: EMPTY_DIAGNOSTICS,
+		initialValue: null,
+		initialDiagnostics: EMPTY_DIAGNOSTICS,
+	}
 	cell.public = createPublicState(cell)
-	params.ledger.states.push(cell)
+	ledger.states.push(cell)
 	return cell
 }
 
@@ -396,8 +380,8 @@ function createPublicState(s: StateCell): RuntimeState<unknown> {
 		set(value: unknown) {
 			s.context.assertActive()
 			return s.context.watchers === null
-				? attemptSet(s, value)
-				: s.context.watchers.run(attemptSet, s, value)
+				? attemptSetState(s, value)
+				: s.context.watchers.run(attemptSetState, s, value)
 		},
 		subscribe(listener) {
 			s.context.assertActive()

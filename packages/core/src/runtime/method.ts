@@ -25,40 +25,35 @@ import type { ExecutionResult } from '../execution-result'
 import type { RuntimeMethod } from '../internal/contract'
 import type { ErasedWidgetMethodDefinition } from '../plugin'
 import type { RuntimeContext } from './context'
-import type { BuildResultDiagnostic, ExecutionParams } from './execution'
+import type { BuildResultDiagnostic, Execution, ExecutionParams } from './execution'
 import { startBatch } from 'alien-signals'
 import { createTrackedSubscription, endBatchDeferringFlush, runRuntimeOperation } from './adapter'
 import { createOperationCollector } from './collector'
 import { callbackScope } from './context'
 import { buildDefaultMethodArgsDiagnostic, buildMethodArgsDiagnostic, buildMethodResultDiagnostic, freezeDiagnosticSnapshot } from './diagnostics'
-import { commitExecutionDiagnostics, execute, Execution } from './execution'
+import { commitExecutionDiagnostics, createExecution, execute } from './execution'
 import { assertSyncValue } from './sync'
-
-/** What a Runtime keeps of one Method (see {@link createMethodPrimitive}). */
-export interface MethodPrimitive {
-	/** Tracked raw diagnostic-snapshot read. Called as a method. */
-	getDiagnostics: () => readonly RuntimeMethodDiagnostic[]
-	public: RuntimeMethod<(...args: readonly unknown[]) => unknown>
-}
 
 export interface CreateMethodPrimitiveParams extends ExecutionParams {
 	readonly definition: ErasedWidgetMethodDefinition
 }
 
-/** A Method's {@link Execution}, with its argument validation and its public callable. */
-class MethodCell extends Execution<RuntimeMethodDiagnostic> implements MethodPrimitive {
-	declare readonly definition: ErasedWidgetMethodDefinition
-	'public'!: RuntimeMethod<(...args: readonly unknown[]) => unknown>
-}
+/**
+ * What a Runtime keeps of one Method (see {@link createMethodPrimitive}): its {@link Execution}, with its argument
+ * validation and its public callable. The rest of the Runtime reads its diagnostics through `diagnostics`.
+ */
+export interface MethodPrimitive extends Execution<RuntimeMethodDiagnostic, RuntimeMethod<(...args: readonly unknown[]) => unknown>, ErasedWidgetMethodDefinition> {}
+
+type MethodCell = MethodPrimitive
 
 const buildResultDiagnostic: BuildResultDiagnostic<RuntimeMethodDiagnostic> = (method, value, input) => buildMethodResultDiagnostic(method.widgetId, method.name, value, input)
 
 /**
- * Creates one Method. Besides its {@link MethodCell} it allocates only the function its invocations run inside their
- * Runtime operation and its public functions, all closures over the cell alone.
+ * Creates one Method. Besides its {@link Execution} it allocates only the function its invocations run inside their
+ * Runtime operation and its public functions, all closures over the Method alone.
  */
 export function createMethodPrimitive(context: RuntimeContext, params: CreateMethodPrimitiveParams): MethodPrimitive {
-	const cell = new MethodCell(context, params, 'method', buildResultDiagnostic)
+	const cell: MethodCell = createExecution<RuntimeMethodDiagnostic, MethodPrimitive['public'], ErasedWidgetMethodDefinition>(context, params, 'method', buildResultDiagnostic)
 	cell.public = createPublicMethod(cell)
 	return cell
 }

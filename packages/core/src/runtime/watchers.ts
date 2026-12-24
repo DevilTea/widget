@@ -309,7 +309,7 @@ export class WatcherScheduler {
 		const { operation } = leaf.reference
 		const entry = this.registry.get(leaf.targetNodeId)!
 		if (operation.type === 'state-get')
-			return entry.state.get(operation.key)!.get()
+			return entry.state.get(operation.key)!.value()
 		if (operation.type !== 'property-get')
 			throw new Error(`widget-core: internal error — a ${operation.type} dependency reached the triggers of a watcher.`)
 		try {

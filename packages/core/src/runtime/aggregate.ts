@@ -49,9 +49,9 @@ const widgetSnapshotCache = new WeakMap<PrimitiveRegistryEntry, CachedWidgetSnap
  */
 export function buildWidgetDiagnosticSnapshot(entry: PrimitiveRegistryEntry): readonly RuntimeWidgetDiagnostic[] {
 	const primitiveSnapshots = [
-		...Array.from(entry.state.values(), primitive => primitive.getDiagnostics()),
-		...Array.from(entry.properties.values(), primitive => primitive.getDiagnostics()),
-		...Array.from(entry.methods.values(), primitive => primitive.getDiagnostics()),
+		...Array.from(entry.state.values(), primitive => primitive.diagnostics()),
+		...Array.from(entry.properties.values(), primitive => primitive.diagnostics()),
+		...Array.from(entry.methods.values(), primitive => primitive.diagnostics()),
 		...(entry.watchers === null ? [] : Array.from(entry.watchers.values(), primitive => primitive.getDiagnostics())),
 	] as readonly (readonly RuntimeWidgetDiagnostic[])[]
 

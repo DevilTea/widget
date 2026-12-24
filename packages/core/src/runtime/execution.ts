@@ -48,19 +48,24 @@ export interface ExecutionParams {
  * Builds the diagnostic of one `addDiagnostic()` input of `execution`, given what `execute` returned. One function
  * per member kind, shared by every member of that kind.
  */
-export type BuildResultDiagnostic<Diagnostic> = (execution: Execution<Diagnostic>, value: unknown, input: RelativeValueDiagnosticInput) => Diagnostic
+export type BuildResultDiagnostic<Diagnostic> = (execution: Execution<Diagnostic, unknown>, value: unknown, input: RelativeValueDiagnosticInput) => Diagnostic
 
 /**
  * What a Method or a watcher keeps for its `execute` (see {@link createExecution}), in one object: what it was
- * created with (its creation params are not kept), its latest diagnostic snapshot and the context members built by
- * its first execution. The functions that work on it ({@link execute}, {@link commitExecutionDiagnostics}) are
- * module functions taking it as their first argument, so it allocates no function of its own. Also the `owner` a
- * subscription names in its notification-limit report.
+ * created with (its creation params are not kept), its latest diagnostic snapshot, the context members built by
+ * its first execution and, for a Method, its `public` callable. The functions that work on it ({@link execute},
+ * {@link commitExecutionDiagnostics}) are module functions taking it as their first argument, so it allocates no
+ * function of its own. It is also the callback owner of its `execute` (see `CallbackOwner`), the one its
+ * dependency callables and its `emit` callables are materialized for, and the `owner` a subscription names in its
+ * notification-limit report.
+ *
+ * A plain object literal rather than a class instance, like a Property (see `PropertyPrimitive`).
  */
-export class Execution<Diagnostic> implements CallbackOwner {
+export interface Execution<Diagnostic, Public = null, Definition extends ExecutionParams['definition'] = ExecutionParams['definition']> extends CallbackOwner {
+	readonly context: RuntimeContext
 	readonly widgetId: WidgetId
 	readonly name: WidgetMemberKey
-	readonly definition: ExecutionParams['definition']
+	readonly definition: Definition
 	readonly buildConfigFragment: () => Record<string, unknown>
 	readonly selfNode: unknown
 	readonly blueprintView: unknown
@@ -71,59 +76,56 @@ export class Execution<Diagnostic> implements CallbackOwner {
 	readonly eventDefinitions: ReadonlyMap<WidgetMemberKey, unknown> | null
 	readonly events: ReadonlyMap<WidgetMemberKey, EventPrimitive> | null
 	readonly onDiagnosticsCommitted: () => void
-	// The member's `execute` as a callback owner (see `CallbackOwner`): the record is its own owner, the one its
-	// dependency callables and its `emit` callables are materialized for.
+	readonly buildResultDiagnostic: BuildResultDiagnostic<Diagnostic>
 	readonly kind: 'method' | 'watcher'
-	sink: ActiveDiagnosticSink | null = null
 	readonly emits: readonly WidgetMemberKey[] | undefined
 	/** Tracked raw diagnostic-snapshot read: the signal itself, read by calling it without an argument. */
-	readonly diagnostics = signal<readonly Diagnostic[]>(EMPTY_DIAGNOSTICS)
+	readonly diagnostics: { (): readonly Diagnostic[], (value: readonly Diagnostic[]): void }
 	/** Untracked mirror of `diagnostics`' value: an unchanged snapshot skips the write. */
-	committedDiagnostics: readonly Diagnostic[] = EMPTY_DIAGNOSTICS
+	committedDiagnostics: readonly Diagnostic[]
 	/** The materialized `deps` of `execute`'s context: built by the first execution, the same object ever after. */
-	deps: unknown = undefined
+	deps: unknown
 	/** The `emit`-related members of `execute`'s context: built by the first execution, the same object ever after. */
-	emitFragment: Readonly<Record<string, unknown>> | undefined = undefined
-
-	constructor(
-		readonly context: RuntimeContext,
-		params: ExecutionParams,
-		executor: 'method' | 'watcher',
-		readonly buildResultDiagnostic: BuildResultDiagnostic<Diagnostic>,
-	) {
-		this.widgetId = params.widgetId
-		this.name = params.name
-		this.definition = params.definition
-		this.buildConfigFragment = params.buildConfigFragment
-		this.selfNode = params.selfNode
-		this.blueprintView = params.blueprintView
-		this.depsTree = params.depsTree
-		this.registry = params.registry
-		this.nodes = params.nodes
-		this.pluginType = params.pluginType
-		this.eventDefinitions = params.eventDefinitions
-		this.events = params.events
-		this.kind = executor
-		this.emits = params.definition.emits
-		this.onDiagnosticsCommitted = params.onDiagnosticsCommitted
-	}
-
-	/** Tracked raw diagnostic-snapshot read. */
-	getDiagnostics(): readonly Diagnostic[] {
-		return this.diagnostics()
-	}
+	emitFragment: Readonly<Record<string, unknown>> | undefined
+	/** A Method's public callable, set right after creation; `null` for a watcher. */
+	public: Public
 }
 
-export function createExecution<Diagnostic extends RuntimeMethodDiagnostic | RuntimeWatcherDiagnostic>(
+/** Creates the record of one Method or watcher; a Method sets its `public` callable right after. */
+export function createExecution<Diagnostic extends RuntimeMethodDiagnostic | RuntimeWatcherDiagnostic, Public = null, Definition extends ExecutionParams['definition'] = ExecutionParams['definition']>(
 	context: RuntimeContext,
-	params: ExecutionParams,
+	params: ExecutionParams & { readonly definition: Definition },
 	executor: 'method' | 'watcher',
 	buildResultDiagnostic: BuildResultDiagnostic<Diagnostic>,
-): Execution<Diagnostic> {
-	return new Execution<Diagnostic>(context, params, executor, buildResultDiagnostic)
+): Execution<Diagnostic, Public, Definition> {
+	return {
+		context,
+		widgetId: params.widgetId,
+		name: params.name,
+		definition: params.definition,
+		buildConfigFragment: params.buildConfigFragment,
+		selfNode: params.selfNode,
+		blueprintView: params.blueprintView,
+		depsTree: params.depsTree,
+		registry: params.registry,
+		nodes: params.nodes,
+		pluginType: params.pluginType,
+		eventDefinitions: params.eventDefinitions,
+		events: params.events,
+		onDiagnosticsCommitted: params.onDiagnosticsCommitted,
+		buildResultDiagnostic,
+		kind: executor,
+		sink: null,
+		emits: params.definition.emits,
+		diagnostics: signal<readonly Diagnostic[]>(EMPTY_DIAGNOSTICS),
+		committedDiagnostics: EMPTY_DIAGNOSTICS,
+		deps: undefined,
+		emitFragment: undefined,
+		public: null as Public,
+	}
 }
 
-export function commitExecutionDiagnostics<Diagnostic>(e: Execution<Diagnostic>, next: readonly Diagnostic[]): void {
+export function commitExecutionDiagnostics<Diagnostic>(e: Execution<Diagnostic, unknown>, next: readonly Diagnostic[]): void {
 	if (next === e.committedDiagnostics)
 		return
 	e.committedDiagnostics = next
@@ -134,7 +136,7 @@ export function commitExecutionDiagnostics<Diagnostic>(e: Execution<Diagnostic>,
 }
 
 /** Runs `execute` and commits its diagnostics. `args` is `null` for a watcher, whose context has none. */
-export function execute<Diagnostic>(e: Execution<Diagnostic>, args: readonly unknown[] | null): ExecutionResult<unknown, Diagnostic> {
+export function execute<Diagnostic>(e: Execution<Diagnostic, unknown>, args: readonly unknown[] | null): ExecutionResult<unknown, Diagnostic> {
 	const label = e.kind === 'method' ? 'Method' : 'Watcher'
 	e.deps ??= materializeDependencyTree(e.depsTree, {
 		consumer: e.kind,

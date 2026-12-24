@@ -288,37 +288,6 @@ function driveAbandonedRead(root: PropertyCell): PropertyOutcome {
 	}
 }
 
-/**
- * What a Runtime keeps of one Property (see {@link createPropertyPrimitive}): the internal surface the rest of the
- * Runtime reads it through, and its `public` surface.
- *
- * The retained-fact channel for the readonly `@deviltea/widget-core/inspection` subpath
- * (`getInspectionSnapshot`/`subscribeInspection`) is committed only after `resultComputed()` has returned — see
- * the boundary read below for why publishing from inside the computed getter body is wrong — and never by
- * wrapping `getResult()` in a second alien-signals effect. Listeners are notified once the outermost Runtime
- * operation has left (see {@link publishInspectionCompletion}).
- */
-export interface PropertyPrimitive {
-	/**
-	 * Tracked, lazy/cached read of the completed `ExecutionResult` snapshot, for every reader that is not a
-	 * Property's own dependency read (a boundary, see {@link segment}): never bounded by the engine stack.
-	 */
-	readonly getResult: () => ExecutionResult<unknown, RuntimePropertyDiagnostic>
-	/**
-	 * The same read for a Property's own dependency callable, from inside that Property's `compute`: nested in
-	 * the reader's evaluation, it throws the internal abandonment through `compute` when the evaluation it
-	 * reaches is abandoned (see `evaluate`). Called as a method.
-	 */
-	readFromProperty: () => ExecutionResult<unknown, RuntimePropertyDiagnostic>
-	/** Tracked raw diagnostic-snapshot read. Reading this never activates the computed. Called as a method. */
-	getDiagnostics: () => readonly RuntimePropertyDiagnostic[]
-	/** The retained inspection fact. Called as a method. */
-	getInspectionSnapshot: () => PropertyInspectionSnapshot
-	/** Registers an inspection listener; returns its unsubscribe. Called as a method. */
-	subscribeInspection: (listener: (snapshot: PropertyInspectionSnapshot) => void) => () => void
-	readonly public: RuntimeProperty<unknown>
-}
-
 export interface CreatePropertyPrimitiveParams {
 	readonly widgetId: WidgetId
 	readonly name: WidgetMemberKey
@@ -344,13 +313,26 @@ export interface CreatePropertyPrimitiveParams {
 interface ListenerEntry { readonly listener: (snapshot: PropertyInspectionSnapshot) => void, active: boolean }
 
 /**
- * Everything one Property keeps, in one object: what it was created with (its creation params are not kept), its
- * evaluation and inspection bookkeeping, and the Property as the driver loop sees it ({@link driveAbandonedRead}).
- * The helpers that work on it are module functions taking it as their first argument, and the methods other modules
- * call are on the prototype, so a Property allocates only the functions it hands out (see
- * {@link createPropertyPrimitive}). Also the `owner` a subscription names in its notification-limit report.
+ * Everything a Runtime keeps of one Property, in one object (see {@link createPropertyPrimitive}): what it was created
+ * with (its creation params are not kept), its evaluation and inspection bookkeeping, the Property as the driver loop
+ * sees it ({@link driveAbandonedRead}), and its `public` surface. The rest of the Runtime reads it through
+ * `getResult`, `readFromProperty`, `diagnostics` and the inspection functions ({@link readPropertyInspection},
+ * {@link subscribePropertyInspection}); the helpers that work on it are module functions taking it as their first
+ * argument. It is also the callback owner of its `compute` (see `CallbackOwner`) and the `owner` a subscription names
+ * in its notification-limit report.
+ *
+ * The retained-fact channel for the readonly `@deviltea/widget-core/inspection` subpath is committed only after
+ * `resultComputed()` has returned — see the boundary read below for why publishing from inside the computed getter
+ * body is wrong — and never by wrapping `getResult()` in a second alien-signals effect. Listeners are notified once
+ * the outermost Runtime operation has left (see {@link publishInspectionCompletion}).
+ *
+ * A plain object literal, not a class instance (measured on V8): a literal's hidden class stays alive with the
+ * literal's boilerplate, whereas the hidden classes a class instance goes through field by field are kept alive only
+ * by live instances. A collection that finds no Property alive then drops them, and the next Runtime rebuilds them and
+ * throws away the optimized code that embedded them (`runtime.create` measured it once per collection).
  */
-class PropertyCell implements PropertyPrimitive, CallbackOwner {
+export interface PropertyPrimitive extends CallbackOwner {
+	readonly context: RuntimeContext
 	readonly widgetId: WidgetId
 	readonly name: WidgetMemberKey
 	readonly pluginType: string
@@ -362,40 +344,50 @@ class PropertyCell implements PropertyPrimitive, CallbackOwner {
 	readonly registry: ReadonlyMap<number, PrimitiveRegistryEntry>
 	readonly nodes: readonly CompiledWidgetNode[]
 	readonly onDiagnosticsCommitted: () => void
-	// The Property's `compute` as a callback owner (see `CallbackOwner`): the cell is its own owner, the one its
-	// dependency callables are materialized for.
-	readonly kind = 'property'
-	sink: ActiveDiagnosticSink | null = null
-	readonly emits = undefined
-	readonly diagnostics = signal<readonly RuntimePropertyDiagnostic[]>(EMPTY_DIAGNOSTICS)
+	readonly kind: 'property'
+	readonly emits: undefined
+	/**
+	 * The same read as `getResult` for a Property's own dependency callable, from inside that Property's `compute`
+	 * (see {@link readFromProperty}). Called as a method: one module function shared by every Property.
+	 */
+	readonly readFromProperty: (this: PropertyPrimitive) => ExecutionResult<unknown, RuntimePropertyDiagnostic>
+	/**
+	 * The diagnostics signal: calling it without an argument is the tracked raw diagnostic-snapshot read, which never
+	 * activates the computed.
+	 */
+	readonly diagnostics: { (): readonly RuntimePropertyDiagnostic[], (value: readonly RuntimePropertyDiagnostic[]): void }
 
-	// The functions this Property hands out, set once by `createPropertyPrimitive` right after construction.
+	// The functions this Property hands out, set once by `createPropertyPrimitive`.
 	/** The computed's getter (see `evaluate`), kept for {@link replaceComputed}. */
-	evaluate!: (this: object) => PropertyOutcome
-	resultComputed!: () => PropertyOutcome
-	getResult!: () => ExecutionResult<unknown, RuntimePropertyDiagnostic>
-	'public'!: RuntimeProperty<unknown>
+	evaluate: (this: object) => PropertyOutcome
+	resultComputed: () => PropertyOutcome
+	/**
+	 * Tracked, lazy/cached read of the completed `ExecutionResult` snapshot, for every reader that is not a
+	 * Property's own dependency read (a boundary, see {@link segment}): never bounded by the engine stack.
+	 */
+	getResult: () => ExecutionResult<unknown, RuntimePropertyDiagnostic>
+	public: RuntimeProperty<unknown>
 	/** The function `subscribe()` runs inside its Runtime operation, created by the first subscription. */
-	subscribeWithinOperation: ((listener: (result: ExecutionResult<unknown, RuntimePropertyDiagnostic>) => void) => () => void) | null = null
+	subscribeWithinOperation: ((listener: (result: ExecutionResult<unknown, RuntimePropertyDiagnostic>) => void) => () => void) | null
 
 	/** Untracked mirror of `diagnostics`' value: an unchanged snapshot skips the write. */
-	committedDiagnostics: readonly RuntimePropertyDiagnostic[] = EMPTY_DIAGNOSTICS
+	committedDiagnostics: readonly RuntimePropertyDiagnostic[]
 	/**
 	 * Built on demand from `lastPublishedResult` while no inspection listener is attached; the same object is
 	 * returned until the next completed evaluation.
 	 */
-	inspectionSnapshot: PropertyInspectionSnapshot | null = NEVER_EVALUATED_SNAPSHOT
-	inspectionListeners: ListenerEntry[] | null = null
-	lastPublishedResult: ExecutionResult<unknown, RuntimePropertyDiagnostic> | null = null
+	inspectionSnapshot: PropertyInspectionSnapshot | null
+	inspectionListeners: ListenerEntry[] | null
+	lastPublishedResult: ExecutionResult<unknown, RuntimePropertyDiagnostic> | null
 
 	// Recovery bookkeeping for the outcomes that are not kept (see the boundary read): how many evaluations have
 	// started, and the per-Property signal a read writes to make the computed evaluate again. The signal is created
 	// by the first evaluation, so a Property that is never read costs nothing.
-	evaluations = 0
+	evaluations: number
 	/** The materialized `deps` of `compute`'s context: built by the first evaluation, the same object ever after. */
-	deps: unknown = undefined
-	retries = 0
-	retrySignal: { (): number, (value: number): void } | null = null
+	deps: unknown
+	retries: number
+	retrySignal: { (): number, (value: number): void } | null
 
 	/**
 	 * The current result computed is replaced (see {@link replaceComputed}) when it has no outcome, or when its cached
@@ -404,116 +396,103 @@ class PropertyCell implements PropertyPrimitive, CallbackOwner {
 	 * method of the node (`c.getter(...)` in alien-signals@3.2.1), and a replacement is always read at once, so the
 	 * first evaluation after a replacement records it.
 	 */
-	currentNode: object | null = null
+	currentNode: object | null
 	/** Whether the current computed's cached outcome is the abandoned one, i.e. what its last evaluation returned. */
-	cachedAbandoned = false
+	cachedAbandoned: boolean
 	/** How many evaluations of the current computed are in progress on the stack. */
-	inProgress = 0
+	inProgress: number
 	/**
 	 * Whether the current computed's dependency links, if it has any, are those of an evaluation that produced an
 	 * outcome other than the abandoned one. Reset by an evaluation that starts with no links (a first one, or one
 	 * after alien-signals tore the computed down): the links an abandoned evaluation leaves behind do not count. See
 	 * {@link hasCompletedLinks}.
 	 */
-	linksCompleted = false
+	linksCompleted: boolean
 
 	/** The drive (see {@link drives}) that last completed this Property as an abandonment target. */
-	completedBy = 0
+	completedBy: number
 	/** The drive whose pending stack holds this Property, or `0`. */
-	pendingIn = 0
+	pendingIn: number
+}
 
-	constructor(readonly context: RuntimeContext, params: CreatePropertyPrimitiveParams) {
-		this.widgetId = params.widgetId
-		this.name = params.name
-		this.pluginType = params.pluginType
-		this.definition = params.definition
-		this.buildConfigFragment = params.buildConfigFragment
-		this.selfNode = params.selfNode
-		this.blueprintView = params.blueprintView
-		this.depsTree = params.depsTree
-		this.registry = params.registry
-		this.nodes = params.nodes
-		this.onDiagnosticsCommitted = params.onDiagnosticsCommitted
-	}
+type PropertyCell = PropertyPrimitive
 
-	/**
-	 * The boundary read (`getResult`) for a Property's own dependency callable, nested in the reading Property's
-	 * evaluation on the same segment. An abandoned outcome is thrown as the internal {@link ABANDONMENT}, through
-	 * the reader's `compute`, to the reader's evaluation. A cached abandonment is evaluated again by the read itself
-	 * (the computed is dirty, see `keepAbandoned`), unless it would not be (see
-	 * {@link abandonedWithoutReevaluation}): it is then replaced first (see {@link replaceComputed}), rather than
-	 * abandoning the reader and being replaced only when the driver loop attempts it.
-	 *
-	 * A method, not a module function its callers would wrap: a deep first read nests through it, one frame per
-	 * nesting level.
-	 */
-	readFromProperty(): ExecutionResult<unknown, RuntimePropertyDiagnostic> {
-		if (this.cachedAbandoned && abandonedWithoutReevaluation(this))
-			replaceComputed(this)
-		let result: PropertyOutcome | undefined
-		if (hasCompletedLinks(this, this.currentNode)) {
-			const evaluationsBefore = this.evaluations
-			const read = this.resultComputed
-			result = runRuntimeOperation(read) as PropertyOutcome | undefined
-			if (result !== undefined) {
-				if (computeExceptionKey in result && this.evaluations === evaluationsBefore && isEngineStackOverflow(result[computeExceptionKey]))
-					result = runRuntimeOperation(reevaluate, this)
-				// Replaced while it evaluated (code it ran read this Property again, see `replaceComputed`): the
-				// reader links the fresh computed too, since the replaced one drops its dependency links.
-				else if (this.resultComputed !== read)
-					result = runRuntimeOperation(this.resultComputed) as PropertyOutcome
-				return finishReadFromProperty(this, result)
-			}
-			replaceComputed(this)
-		}
-		// Any other computed (one that has never completed, or that alien-signals tore down) is read with no
-		// active subscriber, and the reader is linked to it only once it has completed (the second, cached read
-		// below): when it is attempted again after an abandonment, it evaluates by nested reads, exactly like a
-		// first read, rather than by alien-signals walking a chain of readers that have never completed. Inline
-		// rather than a helper: this is the path a deep first read nests through.
-		const reader = setActiveSub(undefined)
-		try {
-			const evaluationsBefore = this.evaluations
-			result = runRuntimeOperation(this.resultComputed) as PropertyOutcome | undefined
-			if (result === undefined) {
-				replaceComputed(this)
-				result = runRuntimeOperation(this.resultComputed) as PropertyOutcome
-			}
-			else if (computeExceptionKey in result && this.evaluations === evaluationsBefore && isEngineStackOverflow(result[computeExceptionKey])) {
+/**
+ * The boundary read (`getResult`) for a Property's own dependency callable, nested in the reading Property's
+ * evaluation on the same segment. An abandoned outcome is thrown as the internal {@link ABANDONMENT}, through
+ * the reader's `compute`, to the reader's evaluation. A cached abandonment is evaluated again by the read itself
+ * (the computed is dirty, see `keepAbandoned`), unless it would not be (see
+ * {@link abandonedWithoutReevaluation}): it is then replaced first (see {@link replaceComputed}), rather than
+ * abandoning the reader and being replaced only when the driver loop attempts it.
+ *
+ * The callable calls it as a method of the Property (`readFromProperty`), not through a wrapper: a deep first read
+ * nests through it, one frame per nesting level, and as a method rather than a function taking the Property, so no
+ * argument slot either.
+ */
+function readFromProperty(this: PropertyCell): ExecutionResult<unknown, RuntimePropertyDiagnostic> {
+	if (this.cachedAbandoned && abandonedWithoutReevaluation(this))
+		replaceComputed(this)
+	let result: PropertyOutcome | undefined
+	if (hasCompletedLinks(this, this.currentNode)) {
+		const evaluationsBefore = this.evaluations
+		const read = this.resultComputed
+		result = runRuntimeOperation(read) as PropertyOutcome | undefined
+		if (result !== undefined) {
+			if (computeExceptionKey in result && this.evaluations === evaluationsBefore && isEngineStackOverflow(result[computeExceptionKey]))
 				result = runRuntimeOperation(reevaluate, this)
-			}
+			// Replaced while it evaluated (code it ran read this Property again, see `replaceComputed`): the
+			// reader links the fresh computed too, since the replaced one drops its dependency links.
+			else if (this.resultComputed !== read)
+				result = runRuntimeOperation(this.resultComputed) as PropertyOutcome
+			return finishReadFromProperty(this, result)
 		}
-		finally {
-			setActiveSub(reader)
-		}
-		// Links the reader. Cached, unless foreign code changed this Property since: then it is evaluated again
-		// here, as any tracked read would.
-		if (result !== ABANDONED_OUTCOME)
+		replaceComputed(this)
+	}
+	// Any other computed (one that has never completed, or that alien-signals tore down) is read with no
+	// active subscriber, and the reader is linked to it only once it has completed (the second, cached read
+	// below): when it is attempted again after an abandonment, it evaluates by nested reads, exactly like a
+	// first read, rather than by alien-signals walking a chain of readers that have never completed. Inline
+	// rather than a helper: this is the path a deep first read nests through.
+	const reader = setActiveSub(undefined)
+	try {
+		const evaluationsBefore = this.evaluations
+		result = runRuntimeOperation(this.resultComputed) as PropertyOutcome | undefined
+		if (result === undefined) {
+			replaceComputed(this)
 			result = runRuntimeOperation(this.resultComputed) as PropertyOutcome
-		return finishReadFromProperty(this, result)
-	}
-
-	getDiagnostics(): readonly RuntimePropertyDiagnostic[] {
-		return this.diagnostics()
-	}
-
-	getInspectionSnapshot(): PropertyInspectionSnapshot {
-		return readInspectionSnapshot(this)
-	}
-
-	subscribeInspection(listener: (snapshot: PropertyInspectionSnapshot) => void): () => void {
-		const entry: ListenerEntry = { listener, active: true }
-		if (this.inspectionListeners === null)
-			this.inspectionListeners = []
-		this.inspectionListeners.push(entry)
-		return () => {
-			entry.active = false
-			if (this.inspectionListeners === null)
-				return
-			const index = this.inspectionListeners.indexOf(entry)
-			if (index !== -1)
-				this.inspectionListeners.splice(index, 1)
 		}
+		else if (computeExceptionKey in result && this.evaluations === evaluationsBefore && isEngineStackOverflow(result[computeExceptionKey])) {
+			result = runRuntimeOperation(reevaluate, this)
+		}
+	}
+	finally {
+		setActiveSub(reader)
+	}
+	// Links the reader. Cached, unless foreign code changed this Property since: then it is evaluated again
+	// here, as any tracked read would.
+	if (result !== ABANDONED_OUTCOME)
+		result = runRuntimeOperation(this.resultComputed) as PropertyOutcome
+	return finishReadFromProperty(this, result)
+}
+
+/** The retained inspection fact of `p`. */
+export function readPropertyInspection(p: PropertyCell): PropertyInspectionSnapshot {
+	return readInspectionSnapshot(p)
+}
+
+/** Registers an inspection listener of `p`; returns its unsubscribe. */
+export function subscribePropertyInspection(p: PropertyCell, listener: (snapshot: PropertyInspectionSnapshot) => void): () => void {
+	const entry: ListenerEntry = { listener, active: true }
+	if (p.inspectionListeners === null)
+		p.inspectionListeners = []
+	p.inspectionListeners.push(entry)
+	return () => {
+		entry.active = false
+		if (p.inspectionListeners === null)
+			return
+		const index = p.inspectionListeners.indexOf(entry)
+		if (index !== -1)
+			p.inspectionListeners.splice(index, 1)
 	}
 }
 
@@ -522,7 +501,7 @@ function readInspectionSnapshot(p: PropertyCell): PropertyInspectionSnapshot {
 }
 
 /**
- * Commits the completion as the retained fact at once (`getInspectionSnapshot()` returns it from now on) and
+ * Commits the completion as the retained fact at once ({@link readPropertyInspection} returns it from now on) and
  * delivers it to the listeners registered now once no Runtime operation is in progress (see `deliverWhenIdle`), so
  * that a listener never runs while alien-signals is evaluating, checking or flushing (issue #198). Each completion
  * is delivered with its own snapshot, in completion order. A listener unsubscribed before the delivery is skipped,
@@ -765,13 +744,50 @@ function finishReadFromProperty(p: PropertyCell, result: PropertyOutcome): Execu
 }
 
 /**
- * Creates one Property. Besides its {@link PropertyCell} it allocates only the functions it hands out, all closures
+ * Creates one Property. Besides its {@link PropertyPrimitive} it allocates only the functions it hands out, all closures
  * over the cell alone: the computed's getter (`evaluate`, handed to alien-signals), the boundary read (`getResult`,
  * handed to subscriptions unbound) and the public surface; the function a subscription runs inside its Runtime
  * operation is created by the first `subscribe()`.
  */
 export function createPropertyPrimitive(context: RuntimeContext, params: CreatePropertyPrimitiveParams): PropertyPrimitive {
-	const cell = new PropertyCell(context, params)
+	const cell: PropertyCell = {
+		context,
+		widgetId: params.widgetId,
+		name: params.name,
+		pluginType: params.pluginType,
+		definition: params.definition,
+		buildConfigFragment: params.buildConfigFragment,
+		selfNode: params.selfNode,
+		blueprintView: params.blueprintView,
+		depsTree: params.depsTree,
+		registry: params.registry,
+		nodes: params.nodes,
+		onDiagnosticsCommitted: params.onDiagnosticsCommitted,
+		kind: 'property',
+		sink: null,
+		emits: undefined,
+		readFromProperty,
+		diagnostics: signal<readonly RuntimePropertyDiagnostic[]>(EMPTY_DIAGNOSTICS),
+		evaluate: undefined!,
+		resultComputed: undefined!,
+		getResult: undefined!,
+		public: undefined!,
+		subscribeWithinOperation: null,
+		committedDiagnostics: EMPTY_DIAGNOSTICS,
+		inspectionSnapshot: NEVER_EVALUATED_SNAPSHOT,
+		inspectionListeners: null,
+		lastPublishedResult: null,
+		evaluations: 0,
+		deps: undefined,
+		retries: 0,
+		retrySignal: null,
+		currentNode: null,
+		cachedAbandoned: false,
+		inProgress: 0,
+		linksCompleted: false,
+		completedBy: 0,
+		pendingIn: 0,
+	}
 	bindPropertyFunctions(cell)
 	return cell
 }

@@ -28,7 +28,7 @@ function harness(size: number) {
 	for (let index = 0; index < size; index++) {
 		registry.set(index, {
 			state: new Map([['v', {
-				get: () => {
+				value: () => {
 					if (throwAt === index) {
 						throwAt = -1
 						throw new Error(`cut at ${index}`)
