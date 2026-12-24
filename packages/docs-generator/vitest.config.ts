@@ -6,5 +6,7 @@ export default defineConfig({
 	plugins: [widgetDocs({ systems: { survey: { module: 'fixtures/survey-system.ts', export: 'surveySystem', tsconfig: 'tsconfig.json' } } })],
 	test: {
 		include: ['src/**/*.unit.test.ts'],
+		// Seeds and run counts of the property tests (fast-check), as in the root config.
+		setupFiles: ['../../scripts/vitest-fast-check-setup.ts'],
 	},
 })

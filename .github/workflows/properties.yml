@@ -2,7 +2,8 @@ name: Property tests (exploratory)
 
 # The property tests (fast-check) run in every `pnpm test:unit` with a fixed seed, so a pull request's result and its
 # coverage gate are reproducible. This job explores instead: a fresh random seed and ten times the runs, without
-# coverage. A failure prints the seed and the path; replay it with `FC_SEED=<seed> pnpm test:unit <file>`.
+# coverage. A failure prints the seed and the path; replay it with the same run count, which the runs of a seed depend
+# on past the 100th: `FC_SEED=<seed> FC_NUM_RUNS=<num-runs> pnpm test:unit <file>`.
 
 on:
   schedule:

@@ -46,6 +46,13 @@ export function recursiveTypeNames(ir: SystemIr): Set<string> {
 	return recursive
 }
 
+type EntryList = readonly { readonly key: string, readonly value: unknown }[]
+
+/** The flat form of a dictionary: `[{ key, value }]`, each key a string. */
+function isEntryList(value: unknown): value is EntryList {
+	return Array.isArray(value) && value.every(entry => isPlainObject(entry) && typeof entry.key === 'string' && Object.hasOwn(entry, 'value'))
+}
+
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -123,7 +130,8 @@ export function createValueEncoding(ir: SystemIr): ValueEncoding {
 			case 'array':
 				return Array.isArray(value)
 			case 'record':
-				return flat ? Array.isArray(value) : isPlainObject(value)
+				// Reached in the tree form only: in the flat form a dictionary is a union member, held by `{ entries }`.
+				return isPlainObject(value)
 			case 'object':
 				return isPlainObject(value) && resolved.properties.every((property) => {
 					if (!Object.hasOwn(value, property.name))
@@ -168,11 +176,12 @@ export function createValueEncoding(ir: SystemIr): ValueEncoding {
 		return candidates[indexed === -1 ? 0 : indexed]
 	}
 
-	function isWrappedEntries(value: unknown): value is { [UNION_ENTRIES_KEY]: unknown[] } {
+	/** `{ entries }` holding an entry list. Anything else is no dictionary, so a wrong wrapper stays as it was written. */
+	function isWrappedEntries(value: unknown): value is { [UNION_ENTRIES_KEY]: EntryList } {
 		if (!isPlainObject(value))
 			return false
 		const keys = Object.keys(value)
-		return keys.length === 1 && keys[0] === UNION_ENTRIES_KEY && Array.isArray(value[UNION_ENTRIES_KEY])
+		return keys.length === 1 && keys[0] === UNION_ENTRIES_KEY && isEntryList(value[UNION_ENTRIES_KEY])
 	}
 
 	function parseJsonText(value: unknown): unknown {
@@ -207,10 +216,10 @@ export function createValueEncoding(ir: SystemIr): ValueEncoding {
 					const parsed = parseJsonText(value)
 					return isPlainObject(parsed) ? value : parsed
 				}
-				if (!Array.isArray(value) || !value.every(entry => isPlainObject(entry) && typeof entry.key === 'string' && Object.hasOwn(entry, 'value')))
+				if (!isEntryList(value))
 					return value
 				const result: Record<string, unknown> = {}
-				for (const entry of value as { key: string, value: unknown }[])
+				for (const entry of value)
 					setOwn(result, entry.key, convert(entry.value, resolved.value, flat))
 				return result
 			}
@@ -222,7 +231,7 @@ export function createValueEncoding(ir: SystemIr): ValueEncoding {
 					return convert(value, member, flat)
 				// A dictionary among the members: its entry list is held by `{ entries }`.
 				return flat
-					? convert((value as { [UNION_ENTRIES_KEY]: unknown[] })[UNION_ENTRIES_KEY], member, flat)
+					? convert((value as { [UNION_ENTRIES_KEY]: EntryList })[UNION_ENTRIES_KEY], member, flat)
 					: { [UNION_ENTRIES_KEY]: convert(value, member, flat) }
 			}
 			case 'object': {

@@ -75,7 +75,8 @@ function containerOf(shape: Shape): 'array' | 'object' | null {
  * Shapes the extractor produces. `closed` leaves out what the LLM schema cannot state for a value that fits (known
  * limits): an index signature, and a union whose members the encoder tells apart only shallowly (two array members,
  * two object members, or JSON text beside either): it converts their values back unchanged, but a value that fits a
- * later member only deeper down is encoded as an earlier one, which the LLM schema then rejects.
+ * later member only deeper down is encoded as an earlier one, which the LLM schema then rejects. A union of object
+ * types told apart by a literal `kind` (a discriminated union, the common config union) is generated in both modes.
  */
 function shapeArbitrary(closed: boolean): fc.Arbitrary<Shape> {
 	const { shape } = fc.letrec<{ shape: Shape, member: Shape }>(tie => ({
@@ -103,6 +104,16 @@ function shapeArbitrary(closed: boolean): fc.Arbitrary<Shape> {
 						.filter(container => container !== null)
 					return !closed || (new Set(containers).size === containers.length && !(containers.length > 0 && members.some(isOpaque)))
 				})
+				.map((members): Shape => ({ kind: 'union', members })),
+			fc.uniqueArray(fc.constantFrom('x', 'y', 'z'), { minLength: 2, maxLength: 3 })
+				.chain(tags => fc.tuple(...tags.map(tag => fc.uniqueArray(
+					fc.record({ name: fc.constantFrom(...KEYS.filter(key => key !== 'kind')), optional: fc.boolean(), shape: tie('shape') }),
+					{ selector: entry => entry.name, maxLength: 2 },
+				)
+					.map((properties): Shape => ({
+						kind: 'object',
+						properties: [property('kind', { kind: 'literal', value: tag }), ...properties.map(entry => property(entry.name, entry.shape, entry.optional))],
+					})))))
 				.map((members): Shape => ({ kind: 'union', members })),
 		),
 		// The extractor flattens a union in a union.

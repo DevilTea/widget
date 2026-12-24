@@ -258,6 +258,20 @@ describe('dictionaries keep a wrong value wrong', () => {
 			.toStrictEqual({ entries: [{ key: 'a', value: 'b' }] })
 	})
 
+	it('keeps { entries } whole when it holds no entry list, so a model\'s wrong wrapper stays wrong', () => {
+		const list: Shape = { kind: 'array', items: text }
+		for (const members of [[list, dictionary], [dictionary, list], [dictionary, { kind: 'null' } satisfies Shape]]) {
+			const shape: Shape = { kind: 'union', members }
+			const { decode } = createValueEncoding(system([plugin('Probe', shape)]))
+			for (const wrong of [{ entries: ['a'] }, { entries: [{ key: 'a' }] }, { entries: [{ key: 1, value: 'b' }] }]) {
+				expect(decode(wrong, shape))
+					.toStrictEqual(wrong)
+			}
+			expect(decode({ entries: [{ key: 'a', value: 'b' }] }, shape))
+				.toStrictEqual({ a: 'b' })
+		}
+	})
+
 	it('states the { entries } object in the LLM schema, and the flat form fits it', () => {
 		const shape: Shape = { kind: 'object', properties: [property('labels', { kind: 'union', members: [{ kind: 'array', items: text }, dictionary] })] }
 		const ir = system([plugin('Probe', shape)])
