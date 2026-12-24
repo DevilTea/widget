@@ -49,6 +49,8 @@ class JsonScanError extends Error {
 	}
 }
 
+const LITERAL = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/y
+
 function parseJsonNode(text: string): JsonNode {
 	let index = 0
 
@@ -141,7 +143,9 @@ function parseJsonNode(text: string): JsonNode {
 			scanString()
 			return { kind: 'primitive', start, end: index, entries: [], items: [] }
 		}
-		const literal = /^(?:-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)/.exec(text.slice(index, index + 64))
+		// The JSON grammar of a number (no leading zero, digits after a dot), matched in place at any length.
+		LITERAL.lastIndex = index
+		const literal = LITERAL.exec(text)
 		if (literal === null)
 			fail()
 		index += literal[0].length
