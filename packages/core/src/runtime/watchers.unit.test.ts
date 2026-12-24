@@ -1,6 +1,7 @@
 /** When watchers run, in which order, and what the host and its subscribers see. */
 import type { AnyWidgetPlugin } from '../plugin'
 import type { WidgetChild, WidgetInterfaces } from '../types'
+import * as fc from 'fast-check'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createWidgetPlugin, createWidgetSystem, setIsolatedErrorHandler, undocumented, WidgetSystemRuntimeReentrancyError } from '../index'
 import { inspectRuntime } from '../inspection'
@@ -1010,16 +1011,31 @@ describe('a Runtime whose watchers do nothing', () => {
 			.createBlueprint({ id: 'root', type: 'group', slots: { items: [{ id: 'p', type: 'plain' }, { id: 'q', type: 'plain' }] } } as never) as any).createRuntime()
 	}
 
-	it('shows the host exactly what one without watchers shows', () => {
-		const record = (withWatcher: boolean): string[] => {
-			let seed = 7
-			const random = (below: number): number => {
-				seed = (seed * 48271) % 2147483647
-				return seed % below
-			}
+	// The generated steps cover every host operation the two Runtimes compare (a State write, also of a wrong value;
+	// a Method call that writes, emits, throws or fails validation; both resets; loadState with an unknown widget
+	// and key), on either widget, with an Event listener that writes another widget's State. Left out: dispose and
+	// a Runtime of more than these two widgets.
+	it('shows the host exactly what one without watchers shows', async () => {
+		const value = fc.integer({ min: 0, max: 3 })
+		const step = fc.record({
+			widget: fc.constantFrom('p', 'q'),
+			// What the listener of `added` writes to q's `b` when this step's Method call adds 2.
+			listenerWrites: fc.integer({ min: 0, max: 4 }),
+			operation: fc.oneof(
+				fc.record({ kind: fc.constant('setA'), value: fc.integer({ min: -1, max: 2 }) }),
+				fc.record({ kind: fc.constant('setB'), value: fc.oneof(fc.constant('text'), value) }),
+				fc.record({ kind: fc.constant('add'), value: fc.oneof(fc.constant('text'), value) }),
+				fc.record({ kind: fc.constant('resetWidget') }),
+				fc.record({ kind: fc.constant('loadState'), a: value, b: value }),
+				fc.record({ kind: fc.constant('resetState') }),
+			),
+		})
+		type Step = typeof step extends fc.Arbitrary<infer T> ? T : never
+		const record = (withWatcher: boolean, steps: readonly Step[]): string[] => {
 			const runtime = createPlain(withWatcher)
 			const log: string[] = []
 			const note = (...entry: unknown[]): void => void log.push(JSON.stringify(entry))
+			let listenerWrites = 0
 			// `on` evaluates a Property when the Runtime is created. That decides, as any read before subscribing does,
 			// whether the subscribers of the Property or of the State it reads are notified first.
 			for (const id of ['p', 'q'])
@@ -1033,30 +1049,31 @@ describe('a Runtime whose watchers do nothing', () => {
 				widget.events.added.subscribe((by: number) => {
 					note(id, 'added', by, widget.state.a.get())
 					if (by === 2)
-						runtime.getWidget('q').state.b.set(random(5))
+						runtime.getWidget('q').state.b.set(listenerWrites)
 				})
 			}
 			runtime.subscribeDiagnostics((diagnostics: unknown) => note('runtime', diagnostics))
-			for (let step = 0; step < 400; step++) {
-				const widget = runtime.getWidget(random(2) === 0 ? 'p' : 'q')
+			for (const { widget: id, listenerWrites: writes, operation } of steps) {
+				const widget = runtime.getWidget(id)
+				listenerWrites = writes
 				try {
-					switch (random(6)) {
-						case 0:
-							note(widget.state.a.set(random(4) - 1))
+					switch (operation.kind) {
+						case 'setA':
+							note(widget.state.a.set(operation.value))
 							break
-						case 1:
-							note(widget.state.b.set(random(4) === 0 ? 'text' : random(4)))
+						case 'setB':
+							note(widget.state.b.set(operation.value))
 							break
-						case 2:
-							note(widget.methods.add(random(5) === 0 ? 'text' : random(4)))
+						case 'add':
+							note(widget.methods.add(operation.value))
 							break
-						case 3:
+						case 'resetWidget':
 							widget.resetState()
 							break
-						case 4:
-							note(runtime.loadState({ p: { a: random(4), b: random(4) }, q: { a: -1, ghost: 1 } }))
+						case 'loadState':
+							note(runtime.loadState({ p: { a: operation.a, b: operation.b }, q: { a: -1, ghost: 1 } }))
 							break
-						default:
+						case 'resetState':
 							runtime.resetState()
 					}
 				}
@@ -1067,10 +1084,9 @@ describe('a Runtime whose watchers do nothing', () => {
 			}
 			return log
 		}
-		const plain = record(false)
-		expect(plain.length)
-			.toBeGreaterThan(800)
-		expect(record(true))
-			.toEqual(plain)
+		await fc.assert(fc.asyncProperty(fc.array(step, { maxLength: 60 }), async (steps) => {
+			expect(record(true, steps))
+				.toEqual(record(false, steps))
+		}))
 	})
 })
