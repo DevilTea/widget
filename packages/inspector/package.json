@@ -81,6 +81,7 @@
 		"@deviltea/widget-core": "workspace:*",
 		"happy-dom": "catalog:",
 		"tsdown": "catalog:",
+		"vite": "catalog:",
 		"vitest": "catalog:"
 	}
 }

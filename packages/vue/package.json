@@ -63,6 +63,7 @@
 		"@vue/test-utils": "catalog:",
 		"happy-dom": "catalog:",
 		"tsdown": "catalog:",
+		"vite": "catalog:",
 		"vitest": "catalog:",
 		"vue": "catalog:",
 		"vue-tsc": "catalog:"
