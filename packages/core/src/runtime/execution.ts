@@ -46,100 +46,148 @@ export interface ExecutionParams {
 	readonly onDiagnosticsCommitted: () => void
 }
 
-export interface Execution<Diagnostic> {
+/**
+ * Builds the diagnostic of one `addDiagnostic()` input of `execution`, given what `execute` returned. One function
+ * per member kind, shared by every member of that kind.
+ */
+export type BuildResultDiagnostic<Diagnostic> = (execution: Execution<Diagnostic>, value: unknown, input: RelativeValueDiagnosticInput) => Diagnostic
+
+/**
+ * What a Method or a watcher keeps for its `execute` (see {@link createExecution}), in one object: what it was
+ * created with (its creation params are not kept), its latest diagnostic snapshot and the context members built by
+ * its first execution. The functions that work on it ({@link execute}, {@link commitExecutionDiagnostics}) are
+ * module functions taking it as their first argument, so it allocates no function of its own. Also the `owner` a
+ * subscription names in its notification-limit report.
+ */
+export class Execution<Diagnostic> {
+	readonly widgetId: WidgetId
+	readonly name: WidgetMemberKey
+	readonly definition: ExecutionParams['definition']
+	readonly buildConfigFragment: () => Record<string, unknown>
+	readonly selfNode: unknown
+	readonly blueprintView: unknown
+	readonly depsTree: CompiledDependencyTree
+	readonly registry: ReadonlyMap<number, PrimitiveRegistryEntry>
+	readonly nodes: readonly CompiledWidgetNode[]
+	readonly pluginType: string
+	readonly eventDefinitions: ReadonlyMap<WidgetMemberKey, unknown> | null
+	readonly events: ReadonlyMap<WidgetMemberKey, EventPrimitive> | null
+	readonly owner: CallbackOwner
+	readonly onDiagnosticsCommitted: () => void
+	/** Tracked raw diagnostic-snapshot read: the signal itself, read by calling it without an argument. */
+	readonly diagnostics = signal<readonly Diagnostic[]>(EMPTY_DIAGNOSTICS)
+	/** Untracked mirror of `diagnostics`' value: an unchanged snapshot skips the write. */
+	committedDiagnostics: readonly Diagnostic[] = EMPTY_DIAGNOSTICS
+	/** The materialized `deps` of `execute`'s context: built by the first execution, the same object ever after. */
+	deps: unknown = undefined
+	/** The `emit`-related members of `execute`'s context: built by the first execution, the same object ever after. */
+	emitFragment: Readonly<Record<string, unknown>> | undefined = undefined
+
+	constructor(
+		readonly context: RuntimeContext,
+		params: ExecutionParams,
+		readonly executor: 'method' | 'watcher',
+		readonly buildResultDiagnostic: BuildResultDiagnostic<Diagnostic>,
+	) {
+		this.widgetId = params.widgetId
+		this.name = params.name
+		this.definition = params.definition
+		this.buildConfigFragment = params.buildConfigFragment
+		this.selfNode = params.selfNode
+		this.blueprintView = params.blueprintView
+		this.depsTree = params.depsTree
+		this.registry = params.registry
+		this.nodes = params.nodes
+		this.pluginType = params.pluginType
+		this.eventDefinitions = params.eventDefinitions
+		this.events = params.events
+		this.owner = params.owner
+		this.onDiagnosticsCommitted = params.onDiagnosticsCommitted
+	}
+
 	/** Tracked raw diagnostic-snapshot read. */
-	readonly getDiagnostics: () => readonly Diagnostic[]
-	readonly commitDiagnostics: (next: readonly Diagnostic[]) => void
-	/** Runs `execute` and commits its diagnostics. `args` is `null` for a watcher, whose context has none. */
-	readonly execute: (args: readonly unknown[] | null) => ExecutionResult<unknown, Diagnostic>
+	getDiagnostics(): readonly Diagnostic[] {
+		return this.diagnostics()
+	}
 }
 
 export function createExecution<Diagnostic extends RuntimeMethodDiagnostic | RuntimeWatcherDiagnostic>(
 	context: RuntimeContext,
 	params: ExecutionParams,
 	executor: 'method' | 'watcher',
-	/** Builds the diagnostic of one `addDiagnostic()` input, given what `execute` returned. */
-	buildResultDiagnostic: (value: unknown, input: RelativeValueDiagnosticInput) => Diagnostic,
+	buildResultDiagnostic: BuildResultDiagnostic<Diagnostic>,
 ): Execution<Diagnostic> {
-	const label = executor === 'method' ? 'Method' : 'Watcher'
-	const diagnosticsSignal = signal<readonly Diagnostic[]>(EMPTY_DIAGNOSTICS)
+	return new Execution<Diagnostic>(context, params, executor, buildResultDiagnostic)
+}
 
-	// Untracked mirror of `diagnosticsSignal`'s value: an unchanged snapshot skips the write.
-	let committedDiagnostics: readonly Diagnostic[] = EMPTY_DIAGNOSTICS
-	function commitDiagnostics(next: readonly Diagnostic[]): void {
-		if (next === committedDiagnostics)
-			return
-		committedDiagnostics = next
-		writeDeferringFlush(() => {
-			diagnosticsSignal(next)
-			params.onDiagnosticsCommitted()
-		})
+export function commitExecutionDiagnostics<Diagnostic>(e: Execution<Diagnostic>, next: readonly Diagnostic[]): void {
+	if (next === e.committedDiagnostics)
+		return
+	e.committedDiagnostics = next
+	writeDeferringFlush(() => {
+		e.diagnostics(next)
+		e.onDiagnosticsCommitted()
+	})
+}
+
+/** Runs `execute` and commits its diagnostics. `args` is `null` for a watcher, whose context has none. */
+export function execute<Diagnostic>(e: Execution<Diagnostic>, args: readonly unknown[] | null): ExecutionResult<unknown, Diagnostic> {
+	const label = e.executor === 'method' ? 'Method' : 'Watcher'
+	e.deps ??= materializeDependencyTree(e.depsTree, {
+		consumer: e.executor,
+		ownerWidgetId: e.widgetId,
+		ownerName: e.name,
+		registry: e.registry,
+		nodes: e.nodes,
+		context: e.context,
+		owner: e.owner,
+	})
+	e.emitFragment ??= createMethodEmitFragment(e.context, e.owner, e.pluginType, e.eventDefinitions, e.events, e.definition.emits)
+	const execCollector = createOperationCollector<RelativeValueDiagnosticInput, Diagnostic>(e.pluginType, label, e.name, 'execute')
+	const sink: ActiveDiagnosticSink = {
+		addFinalizedDiagnostic: (diagnostic, dedupe) => execCollector.addFinalizedDiagnostic(diagnostic as Diagnostic, dedupe),
 	}
 
-	// The materialized `deps` of `execute`'s context: built by the first execution, the same object ever after.
-	let deps: unknown
-	// The `emit`-related members of `execute`'s context: built by the first execution, the same object ever after.
-	let emitFragment: Readonly<Record<string, unknown>> | undefined
-
-	function execute(args: readonly unknown[] | null): ExecutionResult<unknown, Diagnostic> {
-		deps ??= materializeDependencyTree(params.depsTree, {
-			consumer: executor,
-			ownerWidgetId: params.widgetId,
-			ownerName: params.name,
-			registry: params.registry,
-			nodes: params.nodes,
-			context,
-			owner: params.owner,
-		})
-		emitFragment ??= createMethodEmitFragment(context, params.owner, params.pluginType, params.eventDefinitions, params.events, params.definition.emits)
-		const execCollector = createOperationCollector<RelativeValueDiagnosticInput, Diagnostic>(params.pluginType, label, params.name, 'execute')
-		const sink: ActiveDiagnosticSink = {
-			addFinalizedDiagnostic: (diagnostic, dedupe) => execCollector.addFinalizedDiagnostic(diagnostic as Diagnostic, dedupe),
-		}
-
-		const executeCtx: Record<string, unknown> = {
-			widget: params.selfNode,
-			blueprint: params.blueprintView,
-			deps,
-			...emitFragment,
-			...params.buildConfigFragment(),
-			addDiagnostic: execCollector.addDiagnostic,
-			hasAnyDiagnostic: execCollector.hasAnyDiagnostic,
-		}
-		if (args !== null)
-			executeCtx.args = args
-
-		// This member becomes the innermost running callback for the duration of `execute` (see
-		// `callbackScope`): only its own dependency callables and its own `emit` are usable, and
-		// they report into `sink`. Plain-assignment save/restore, so it survives an exhausted stack.
-		const { owner } = params
-		const previousOwner = callbackScope.owner
-		const previousSink = owner.sink
-		callbackScope.owner = owner
-		owner.sink = sink
-		let value: unknown
-		try {
-			value = params.definition.execute(executeCtx)
-		}
-		finally {
-			callbackScope.owner = previousOwner
-			owner.sink = previousSink
-			execCollector.close()
-		}
-		assertSyncValue(value, label, params.name, 'execute')
-
-		const diagnostics = execCollector.finalize(input => buildResultDiagnostic(value, input))
-		commitDiagnostics(toDiagnosticSnapshot(diagnostics))
-
-		// Freezing is a consistency measure, not a fix for a persistence hazard: every run builds a fresh
-		// wrapper. Only Method and Property results are frozen: `RuntimeState.set()` and dependency-callable
-		// results are equally fresh per call and never retained by Core, so mutating one cannot corrupt Runtime
-		// state, and freezing them was measured at roughly a fifth of a dependency-heavy invocation's cost.
-		const result: ExecutionResult<unknown, Diagnostic> = diagnostics.length > 0
-			? { ok: false, failure: { diagnostics: diagnostics as readonly [Diagnostic, ...Diagnostic[]] } }
-			: { ok: true, value }
-		return Object.freeze(result)
+	const executeCtx: Record<string, unknown> = {
+		widget: e.selfNode,
+		blueprint: e.blueprintView,
+		deps: e.deps,
+		...e.emitFragment,
+		...e.buildConfigFragment(),
+		addDiagnostic: execCollector.addDiagnostic,
+		hasAnyDiagnostic: execCollector.hasAnyDiagnostic,
 	}
+	if (args !== null)
+		executeCtx.args = args
 
-	return { getDiagnostics: () => diagnosticsSignal(), commitDiagnostics, execute }
+	// This member becomes the innermost running callback for the duration of `execute` (see
+	// `callbackScope`): only its own dependency callables and its own `emit` are usable, and
+	// they report into `sink`. Plain-assignment save/restore, so it survives an exhausted stack.
+	const { owner } = e
+	const previousOwner = callbackScope.owner
+	const previousSink = owner.sink
+	callbackScope.owner = owner
+	owner.sink = sink
+	let value: unknown
+	try {
+		value = e.definition.execute(executeCtx)
+	}
+	finally {
+		callbackScope.owner = previousOwner
+		owner.sink = previousSink
+		execCollector.close()
+	}
+	assertSyncValue(value, label, e.name, 'execute')
+
+	const diagnostics = execCollector.finalize(input => e.buildResultDiagnostic(e, value, input))
+	commitExecutionDiagnostics(e, toDiagnosticSnapshot(diagnostics))
+
+	// Freezing is a consistency measure, not a fix for a persistence hazard: every run builds a fresh
+	// wrapper. Only Method and Property results are frozen: `RuntimeState.set()` and dependency-callable
+	// results are equally fresh per call and never retained by Core, so mutating one cannot corrupt Runtime
+	// state, and freezing them was measured at roughly a fifth of a dependency-heavy invocation's cost.
+	const result: ExecutionResult<unknown, Diagnostic> = diagnostics.length > 0
+		? { ok: false, failure: { diagnostics: diagnostics as readonly [Diagnostic, ...Diagnostic[]] } }
+		: { ok: true, value }
+	return Object.freeze(result)
 }

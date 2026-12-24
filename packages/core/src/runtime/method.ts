@@ -25,17 +25,18 @@ import type { ExecutionResult } from '../execution-result'
 import type { RuntimeMethod } from '../internal/contract'
 import type { ErasedWidgetMethodDefinition } from '../plugin'
 import type { RuntimeContext } from './context'
-import type { ExecutionParams } from './execution'
+import type { BuildResultDiagnostic, ExecutionParams } from './execution'
 import { startBatch } from 'alien-signals'
 import { createTrackedSubscription, endBatchDeferringFlush, runRuntimeOperation } from './adapter'
 import { createOperationCollector } from './collector'
 import { callbackScope } from './context'
 import { buildDefaultMethodArgsDiagnostic, buildMethodArgsDiagnostic, buildMethodResultDiagnostic, freezeDiagnosticSnapshot } from './diagnostics'
-import { createExecution } from './execution'
+import { commitExecutionDiagnostics, execute, Execution } from './execution'
 import { assertSyncValue } from './sync'
 
+/** What a Runtime keeps of one Method (see {@link createMethodPrimitive}). */
 export interface MethodPrimitive {
-	/** Tracked raw diagnostic-snapshot read. */
+	/** Tracked raw diagnostic-snapshot read. Called as a method. */
 	getDiagnostics: () => readonly RuntimeMethodDiagnostic[]
 	public: RuntimeMethod<(...args: readonly unknown[]) => unknown>
 }
@@ -44,15 +45,32 @@ export interface CreateMethodPrimitiveParams extends ExecutionParams {
 	readonly definition: ErasedWidgetMethodDefinition
 }
 
-export function createMethodPrimitive(context: RuntimeContext, params: CreateMethodPrimitiveParams): MethodPrimitive {
-	const execution = createExecution<RuntimeMethodDiagnostic>(context, params, 'method', (value, input) => buildMethodResultDiagnostic(params.widgetId, params.name, value, input))
+/** A Method's {@link Execution}, with its argument validation and its public callable. */
+class MethodCell extends Execution<RuntimeMethodDiagnostic> implements MethodPrimitive {
+	declare readonly definition: ErasedWidgetMethodDefinition
+	'public'!: RuntimeMethod<(...args: readonly unknown[]) => unknown>
+}
 
+const buildResultDiagnostic: BuildResultDiagnostic<RuntimeMethodDiagnostic> = (method, value, input) => buildMethodResultDiagnostic(method.widgetId, method.name, value, input)
+
+/**
+ * Creates one Method. Besides its {@link MethodCell} it allocates only the function its invocations run inside their
+ * Runtime operation and its public functions, all closures over the cell alone.
+ */
+export function createMethodPrimitive(context: RuntimeContext, params: CreateMethodPrimitiveParams): MethodPrimitive {
+	const cell = new MethodCell(context, params, 'method', buildResultDiagnostic)
+	cell.public = createPublicMethod(cell)
+	return cell
+}
+
+/** The public callable of `m`. `m` is a parameter: no TDZ check in its functions. */
+function createPublicMethod(m: MethodCell): RuntimeMethod<(...args: readonly unknown[]) => unknown> {
 	function invokeWithinOperation(args: readonly unknown[]): ExecutionResult<unknown, RuntimeMethodDiagnostic> {
 		startBatch()
 		try {
-			const argsCollector = createOperationCollector<RelativeValueDiagnosticInput, RuntimeMethodDiagnostic>(params.pluginType, 'Method', params.name, 'validateArgs')
+			const argsCollector = createOperationCollector<RelativeValueDiagnosticInput, RuntimeMethodDiagnostic>(m.pluginType, 'Method', m.name, 'validateArgs')
 			const argsCtx = {
-				...params.buildConfigFragment(),
+				...m.buildConfigFragment(),
 				addDiagnostic: argsCollector.addDiagnostic,
 				hasAnyDiagnostic: argsCollector.hasAnyDiagnostic,
 			}
@@ -64,8 +82,8 @@ export function createMethodPrimitive(context: RuntimeContext, params: CreateMet
 			const previousArgsOwner = callbackScope.owner
 			callbackScope.owner = null
 			try {
-				validArgs = params.definition.validateArgs(args, argsCtx)
-				assertSyncValue(validArgs, 'Method', params.name, 'validateArgs')
+				validArgs = m.definition.validateArgs(args, argsCtx)
+				assertSyncValue(validArgs, 'Method', m.name, 'validateArgs')
 				hasArgsDiagnostic = argsCollector.hasAnyDiagnostic()
 			}
 			finally {
@@ -74,19 +92,19 @@ export function createMethodPrimitive(context: RuntimeContext, params: CreateMet
 			}
 
 			if (!validArgs || hasArgsDiagnostic) {
-				const finalized = argsCollector.finalize(input => buildMethodArgsDiagnostic(params.widgetId, params.name, args, input))
+				const finalized = argsCollector.finalize(input => buildMethodArgsDiagnostic(m.widgetId, m.name, args, input))
 				// `finalize()` already returns a deep-frozen array; the generic-fallback branch builds
 				// a fresh array here and needs the same immutable-snapshot treatment (diagnostic #10
 				// diagnostic-snapshot contract).
-				const diagnostics = finalized.length > 0 ? finalized : freezeDiagnosticSnapshot([buildDefaultMethodArgsDiagnostic(params.widgetId, params.name, args)])
-				execution.commitDiagnostics(diagnostics)
+				const diagnostics = finalized.length > 0 ? finalized : freezeDiagnosticSnapshot([buildDefaultMethodArgsDiagnostic(m.widgetId, m.name, args)])
+				commitExecutionDiagnostics(m, diagnostics)
 				// `invoke()` doesn't cache its return value, so mutating it can't corrupt a later call
 				// the way Property's cached computed result could — freezing the wrapper here is a
 				// consistency/defense-in-depth measure, not a fix for a persistence hazard.
 				return Object.freeze({ ok: false, failure: { diagnostics: diagnostics as readonly [RuntimeMethodDiagnostic, ...RuntimeMethodDiagnostic[]] } })
 			}
 
-			return execution.execute(args)
+			return execute(m, args)
 		}
 		finally {
 			endBatchDeferringFlush()
@@ -95,25 +113,22 @@ export function createMethodPrimitive(context: RuntimeContext, params: CreateMet
 
 	// The rest parameter is the one fresh `args` array of the invocation: it is handed on as is.
 	const callable = ((...args: readonly unknown[]) => {
-		context.assertActive()
-		return context.watchers === null
+		m.context.assertActive()
+		return m.context.watchers === null
 			? runRuntimeOperation(invokeWithinOperation, args)
-			: context.watchers.run(invokeWithinOperation, args)
+			: m.context.watchers.run(invokeWithinOperation, args)
 	}) as RuntimeMethod<(...args: readonly unknown[]) => unknown>
 
 	Object.assign(callable, {
 		getDiagnostics() {
-			context.assertActive()
-			return execution.getDiagnostics()
+			m.context.assertActive()
+			return m.diagnostics()
 		},
 		subscribeDiagnostics(listener: (diagnostics: readonly RuntimeMethodDiagnostic[]) => void) {
-			context.assertActive()
-			return createTrackedSubscription(context, execution.getDiagnostics, listener, 'the diagnostics of Method', params)
+			m.context.assertActive()
+			return createTrackedSubscription(m.context, m.diagnostics, listener, 'the diagnostics of Method', m)
 		},
 	})
 
-	return {
-		getDiagnostics: execution.getDiagnostics,
-		public: callable,
-	}
+	return callable
 }

@@ -16,12 +16,12 @@ import type { RuntimeWatcherDiagnostic } from '../diagnostic'
 import type { CompiledDependency, CompiledWatcherMember, InternalNodeId } from '../internal/contract'
 import type { RuntimeContext } from './context'
 import type { PrimitiveRegistryEntry } from './deps'
-import type { ExecutionParams } from './execution'
+import type { BuildResultDiagnostic, ExecutionParams } from './execution'
 import { setActiveSub, startBatch } from 'alien-signals'
 import { endBatchDeferringFlush, isRuntimeIdle, reportIsolatedException, reportTrackedReadException, runRuntimeOperation } from './adapter'
 import { callbackScope } from './context'
 import { buildWatcherResultDiagnostic } from './diagnostics'
-import { createExecution } from './execution'
+import { createExecution, execute } from './execution'
 
 /**
  * How many passes one operation makes. One is enough unless host code writes State during a pass, which only a
@@ -44,12 +44,15 @@ export interface WatcherPrimitive {
 	readonly run: () => void
 }
 
+const buildResultDiagnostic: BuildResultDiagnostic<RuntimeWatcherDiagnostic> = (watcher, _value, input) => buildWatcherResultDiagnostic(watcher.widgetId, watcher.name, input)
+
 export function createWatcherPrimitive(context: RuntimeContext, compiled: CompiledWatcherMember, params: ExecutionParams): WatcherPrimitive {
-	const execution = createExecution<RuntimeWatcherDiagnostic>(context, params, 'watcher', (_value, input) => buildWatcherResultDiagnostic(params.widgetId, params.name, input))
+	const execution = createExecution<RuntimeWatcherDiagnostic>(context, params, 'watcher', buildResultDiagnostic)
 	return {
 		compiled,
-		getDiagnostics: execution.getDiagnostics,
-		run: () => void execution.execute(null),
+		// The signal itself, read by calling it without an argument.
+		getDiagnostics: execution.diagnostics,
+		run: () => void execute(execution, null),
 	}
 }
 
