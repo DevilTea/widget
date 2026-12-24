@@ -332,8 +332,6 @@ export interface CreatePropertyPrimitiveParams {
 	readonly depsTree: CompiledDependencyTree
 	readonly registry: ReadonlyMap<number, PrimitiveRegistryEntry>
 	readonly nodes: readonly CompiledWidgetNode[]
-	/** The owner the dependency callables are materialized for. */
-	readonly owner: CallbackOwner
 	/** Called with every committed diagnostic-snapshot change (the Runtime aggregate's commit hook). */
 	readonly onDiagnosticsCommitted: () => void
 }
@@ -352,7 +350,7 @@ interface ListenerEntry { readonly listener: (snapshot: PropertyInspectionSnapsh
  * call are on the prototype, so a Property allocates only the functions it hands out (see
  * {@link createPropertyPrimitive}). Also the `owner` a subscription names in its notification-limit report.
  */
-class PropertyCell implements PropertyPrimitive {
+class PropertyCell implements PropertyPrimitive, CallbackOwner {
 	readonly widgetId: WidgetId
 	readonly name: WidgetMemberKey
 	readonly pluginType: string
@@ -363,8 +361,12 @@ class PropertyCell implements PropertyPrimitive {
 	readonly depsTree: CompiledDependencyTree
 	readonly registry: ReadonlyMap<number, PrimitiveRegistryEntry>
 	readonly nodes: readonly CompiledWidgetNode[]
-	readonly owner: CallbackOwner
 	readonly onDiagnosticsCommitted: () => void
+	// The Property's `compute` as a callback owner (see `CallbackOwner`): the cell is its own owner, the one its
+	// dependency callables are materialized for.
+	readonly kind = 'property'
+	sink: ActiveDiagnosticSink | null = null
+	readonly emits = undefined
 	readonly diagnostics = signal<readonly RuntimePropertyDiagnostic[]>(EMPTY_DIAGNOSTICS)
 
 	// The functions this Property hands out, set once by `createPropertyPrimitive` right after construction.
@@ -431,7 +433,6 @@ class PropertyCell implements PropertyPrimitive {
 		this.depsTree = params.depsTree
 		this.registry = params.registry
 		this.nodes = params.nodes
-		this.owner = params.owner
 		this.onDiagnosticsCommitted = params.onDiagnosticsCommitted
 	}
 
@@ -831,7 +832,7 @@ function bindPropertyFunctions(p: PropertyCell): void {
 				registry: p.registry,
 				nodes: p.nodes,
 				context: p.context,
-				owner: p.owner,
+				owner: p,
 			})
 			const collector = createOperationCollector<RelativeValueDiagnosticInput, RuntimePropertyDiagnostic>(p.pluginType, 'Property', p.name, 'compute')
 			const sink: ActiveDiagnosticSink = {
@@ -851,16 +852,16 @@ function bindPropertyFunctions(p: PropertyCell): void {
 			// `callbackScope`): only its own dependency callables are usable, and they report into `sink`.
 			// Saved and restored with plain assignments, so the restore survives an exhausted stack.
 			const previousOwner = callbackScope.owner
-			const previousSink = p.owner.sink
-			callbackScope.owner = p.owner
-			p.owner.sink = sink
+			const previousSink = p.sink
+			callbackScope.owner = p
+			p.sink = sink
 			let value: unknown
 			try {
 				value = p.definition.compute(ctx)
 			}
 			finally {
 				callbackScope.owner = previousOwner
-				p.owner.sink = previousSink
+				p.sink = previousSink
 				collector.close()
 			}
 			if (segment.abandonedAt !== null) {

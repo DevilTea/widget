@@ -27,7 +27,7 @@ import { readWidgetPluginDefinition } from '../plugin'
 import { endBatchDeferringFlush, runRuntimeWrite } from './adapter'
 import { createRuntimeAggregate } from './aggregate'
 import { buildBlueprintView } from './blueprint-view'
-import { callbackScope, createCallbackOwner, createRuntimeContext } from './context'
+import { callbackScope, createRuntimeContext } from './context'
 import { createEventPrimitive } from './event'
 import { runtimeInternals } from './internals'
 import { resolveStateValues } from './load-state'
@@ -186,8 +186,6 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 
 		for (const member of node.properties.values()) {
 			const { name } = member
-			const owner = createCallbackOwner('property', null, null)
-
 			const primitive = createPropertyPrimitive(context, {
 				widgetId: node.id,
 				name,
@@ -199,7 +197,6 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 				depsTree: member.deps,
 				registry,
 				nodes: compiled.nodes,
-				owner,
 				onDiagnosticsCommitted,
 			})
 			entry.properties.set(name, primitive)
@@ -207,8 +204,6 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 
 		for (const member of node.methods.values()) {
 			const { name } = member
-			const owner = createCallbackOwner('method', node.id, name, member.definition.emits)
-
 			const primitive = createMethodPrimitive(context, {
 				widgetId: node.id,
 				name,
@@ -222,7 +217,6 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 				pluginType: node.type,
 				eventDefinitions: definition.events,
 				events: definition.events === null ? null : entry.events,
-				owner,
 				onDiagnosticsCommitted,
 			})
 			entry.methods.set(name, primitive)
@@ -244,7 +238,6 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 					pluginType: node.type,
 					eventDefinitions: definition.events,
 					events: definition.events === null ? null : entry.events,
-					owner: createCallbackOwner('watcher', node.id, name, watcher.definition.emits),
 					onDiagnosticsCommitted,
 				}))
 			}

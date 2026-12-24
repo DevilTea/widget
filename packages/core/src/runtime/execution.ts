@@ -40,8 +40,6 @@ export interface ExecutionParams {
 	readonly pluginType: string
 	readonly eventDefinitions: ReadonlyMap<WidgetMemberKey, unknown> | null
 	readonly events: ReadonlyMap<WidgetMemberKey, EventPrimitive> | null
-	/** The owner the dependency callables and the `emit` callables are materialized for. */
-	readonly owner: CallbackOwner
 	/** Called with every committed diagnostic-snapshot change (the Runtime aggregate's commit hook). */
 	readonly onDiagnosticsCommitted: () => void
 }
@@ -59,7 +57,7 @@ export type BuildResultDiagnostic<Diagnostic> = (execution: Execution<Diagnostic
  * module functions taking it as their first argument, so it allocates no function of its own. Also the `owner` a
  * subscription names in its notification-limit report.
  */
-export class Execution<Diagnostic> {
+export class Execution<Diagnostic> implements CallbackOwner {
 	readonly widgetId: WidgetId
 	readonly name: WidgetMemberKey
 	readonly definition: ExecutionParams['definition']
@@ -72,8 +70,12 @@ export class Execution<Diagnostic> {
 	readonly pluginType: string
 	readonly eventDefinitions: ReadonlyMap<WidgetMemberKey, unknown> | null
 	readonly events: ReadonlyMap<WidgetMemberKey, EventPrimitive> | null
-	readonly owner: CallbackOwner
 	readonly onDiagnosticsCommitted: () => void
+	// The member's `execute` as a callback owner (see `CallbackOwner`): the record is its own owner, the one its
+	// dependency callables and its `emit` callables are materialized for.
+	readonly kind: 'method' | 'watcher'
+	sink: ActiveDiagnosticSink | null = null
+	readonly emits: readonly WidgetMemberKey[] | undefined
 	/** Tracked raw diagnostic-snapshot read: the signal itself, read by calling it without an argument. */
 	readonly diagnostics = signal<readonly Diagnostic[]>(EMPTY_DIAGNOSTICS)
 	/** Untracked mirror of `diagnostics`' value: an unchanged snapshot skips the write. */
@@ -86,7 +88,7 @@ export class Execution<Diagnostic> {
 	constructor(
 		readonly context: RuntimeContext,
 		params: ExecutionParams,
-		readonly executor: 'method' | 'watcher',
+		executor: 'method' | 'watcher',
 		readonly buildResultDiagnostic: BuildResultDiagnostic<Diagnostic>,
 	) {
 		this.widgetId = params.widgetId
@@ -101,7 +103,8 @@ export class Execution<Diagnostic> {
 		this.pluginType = params.pluginType
 		this.eventDefinitions = params.eventDefinitions
 		this.events = params.events
-		this.owner = params.owner
+		this.kind = executor
+		this.emits = params.definition.emits
 		this.onDiagnosticsCommitted = params.onDiagnosticsCommitted
 	}
 
@@ -132,17 +135,17 @@ export function commitExecutionDiagnostics<Diagnostic>(e: Execution<Diagnostic>,
 
 /** Runs `execute` and commits its diagnostics. `args` is `null` for a watcher, whose context has none. */
 export function execute<Diagnostic>(e: Execution<Diagnostic>, args: readonly unknown[] | null): ExecutionResult<unknown, Diagnostic> {
-	const label = e.executor === 'method' ? 'Method' : 'Watcher'
+	const label = e.kind === 'method' ? 'Method' : 'Watcher'
 	e.deps ??= materializeDependencyTree(e.depsTree, {
-		consumer: e.executor,
+		consumer: e.kind,
 		ownerWidgetId: e.widgetId,
 		ownerName: e.name,
 		registry: e.registry,
 		nodes: e.nodes,
 		context: e.context,
-		owner: e.owner,
+		owner: e,
 	})
-	e.emitFragment ??= createMethodEmitFragment(e.context, e.owner, e.pluginType, e.eventDefinitions, e.events, e.definition.emits)
+	e.emitFragment ??= createMethodEmitFragment(e.context, e, e.pluginType, e.eventDefinitions, e.events, e.definition.emits)
 	const execCollector = createOperationCollector<RelativeValueDiagnosticInput, Diagnostic>(e.pluginType, label, e.name, 'execute')
 	const sink: ActiveDiagnosticSink = {
 		addFinalizedDiagnostic: (diagnostic, dedupe) => execCollector.addFinalizedDiagnostic(diagnostic as Diagnostic, dedupe),
@@ -163,18 +166,17 @@ export function execute<Diagnostic>(e: Execution<Diagnostic>, args: readonly unk
 	// This member becomes the innermost running callback for the duration of `execute` (see
 	// `callbackScope`): only its own dependency callables and its own `emit` are usable, and
 	// they report into `sink`. Plain-assignment save/restore, so it survives an exhausted stack.
-	const { owner } = e
 	const previousOwner = callbackScope.owner
-	const previousSink = owner.sink
-	callbackScope.owner = owner
-	owner.sink = sink
+	const previousSink = e.sink
+	callbackScope.owner = e
+	e.sink = sink
 	let value: unknown
 	try {
 		value = e.definition.execute(executeCtx)
 	}
 	finally {
 		callbackScope.owner = previousOwner
-		owner.sink = previousSink
+		e.sink = previousSink
 		execCollector.close()
 	}
 	assertSyncValue(value, label, e.name, 'execute')
