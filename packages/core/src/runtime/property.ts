@@ -52,6 +52,7 @@ import { createOperationCollector } from './collector'
 import { callbackScope } from './context'
 import { materializeDependencyTree } from './deps'
 import { buildPropertyResultDiagnostic, toDiagnosticSnapshot } from './diagnostics'
+import { readPropertyInspection } from './member-inspection'
 import { assertSyncValue } from './sync'
 
 /**
@@ -308,8 +309,8 @@ interface ListenerEntry { readonly listener: (snapshot: PropertyInspectionSnapsh
  * Everything a Runtime keeps of one Property, in one object (see {@link createPropertyPrimitive}): what it was created
  * with (its creation params are not kept), its evaluation and inspection bookkeeping, the Property as the driver loop
  * sees it ({@link driveAbandonedRead}), and its `public` surface. The rest of the Runtime reads it through
- * `getResult`, `readFromProperty`, `diagnostics` and the inspection functions ({@link readPropertyInspection},
- * {@link subscribePropertyInspection}); the helpers that work on it are module functions taking it as their first
+ * `getResult`, `readFromProperty`, `diagnostics` and the inspection functions (`readPropertyInspection`,
+ * `subscribePropertyInspection`, in their own module); the helpers that work on it are module functions taking it as their first
  * argument. It is also the callback owner of its `compute` (see `CallbackOwner`) and the `owner` a subscription names
  * in its notification-limit report.
  *
@@ -467,31 +468,6 @@ function readFromProperty(this: PropertyCell): ExecutionResult<unknown, RuntimeP
 	return finishReadFromProperty(this, result)
 }
 
-/** The retained inspection fact of `p`. */
-export function readPropertyInspection(p: PropertyCell): PropertyInspectionSnapshot {
-	return readInspectionSnapshot(p)
-}
-
-/** Registers an inspection listener of `p`; returns its unsubscribe. */
-export function subscribePropertyInspection(p: PropertyCell, listener: (snapshot: PropertyInspectionSnapshot) => void): () => void {
-	const entry: ListenerEntry = { listener, active: true }
-	if (p.inspectionListeners === null)
-		p.inspectionListeners = []
-	p.inspectionListeners.push(entry)
-	return () => {
-		entry.active = false
-		if (p.inspectionListeners === null)
-			return
-		const index = p.inspectionListeners.indexOf(entry)
-		if (index !== -1)
-			p.inspectionListeners.splice(index, 1)
-	}
-}
-
-function readInspectionSnapshot(p: PropertyCell): PropertyInspectionSnapshot {
-	return p.inspectionSnapshot ??= Object.freeze({ status: 'completed', result: p.lastPublishedResult! })
-}
-
 /**
  * Commits the completion as the retained fact at once ({@link readPropertyInspection} returns it from now on) and
  * delivers it to the listeners registered now once no Runtime operation is in progress (see `deliverWhenIdle`), so
@@ -504,7 +480,7 @@ function publishInspectionCompletion(p: PropertyCell): void {
 	p.inspectionSnapshot = null
 	if (p.inspectionListeners === null || p.inspectionListeners.length === 0)
 		return
-	const snapshot = readInspectionSnapshot(p)
+	const snapshot = readPropertyInspection(p)
 	// The audience is fixed at completion: a listener that itself calls `subscribe()` must not have its new
 	// registration visited by *this* completion (future-changes-only / no-immediate-emission).
 	const listenersSnapshot = p.inspectionListeners.slice()

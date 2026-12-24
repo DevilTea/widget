@@ -18,6 +18,7 @@ import { createTrackedSubscription, invokeListenerIsolated, isRuntimeIdle, runRu
 import { createOperationCollector } from './collector'
 import { callbackScope } from './context'
 import { buildDefaultStateValidationDiagnostic, buildStateValidationDiagnostic, freezeDiagnosticSnapshot } from './diagnostics'
+import { readStateInspection } from './member-inspection'
 import { assertSyncValue } from './sync'
 
 export interface CreateStatePrimitiveParams {
@@ -134,7 +135,7 @@ interface ListenerEntry { readonly listener: (snapshot: Readonly<{ value: unknow
  * first argument. It is also the `owner` a subscription names in its notification-limit report.
  *
  * The retained-fact channel for the readonly `@deviltea/widget-core/inspection` subpath
- * ({@link readStateInspection}/{@link subscribeStateInspection}) is a frozen current-value envelope plus plain,
+ * (`readStateInspection`/`subscribeStateInspection`, in their own module) is a frozen current-value envelope plus plain,
  * lazily-allocated listeners. Retention starts at primitive creation (Runtime creation), independent of whether an
  * inspector ever attaches — a later-created inspector must not be amnesiac. Deliberately not built on
  * `effect()`/`createTrackedSubscription`: the envelope is published directly at `attemptSet`'s fact-commit point
@@ -177,26 +178,6 @@ export interface StatePrimitive {
 
 type StateCell = StatePrimitive
 
-/** The retained inspection fact of `s`. */
-export function readStateInspection(s: StateCell): Readonly<{ value: unknown }> {
-	return readInspectionSnapshot(s)
-}
-
-/** Registers an inspection listener of `s`; returns its unsubscribe. */
-export function subscribeStateInspection(s: StateCell, listener: (snapshot: Readonly<{ value: unknown }>) => void): () => void {
-	const entry: ListenerEntry = { listener }
-	if (s.inspectionListeners === null)
-		s.inspectionListeners = []
-	s.inspectionListeners.push(entry)
-	return () => {
-		if (s.inspectionListeners === null)
-			return
-		const index = s.inspectionListeners.indexOf(entry)
-		if (index !== -1)
-			s.inspectionListeners.splice(index, 1)
-	}
-}
-
 /** Records the current value and diagnostic snapshot of `s` as its initialization outcome. */
 export function captureInitialState(s: StateCell): void {
 	s.initialValue = s.value()
@@ -220,10 +201,6 @@ function restoreInitial(s: StateCell, clearMark: boolean): void {
 		publishChange(s, s.initialValue)
 }
 
-function readInspectionSnapshot(s: StateCell): Readonly<{ value: unknown }> {
-	return s.inspectionSnapshot ??= Object.freeze({ value: s.inspectionValue })
-}
-
 function publishInspectionSnapshot(s: StateCell, value: unknown): void {
 	s.inspectionValue = value
 	s.inspectionSnapshot = null
@@ -236,7 +213,7 @@ function publishInspectionSnapshot(s: StateCell, value: unknown): void {
 	// Each listener is handed the envelope that is current when it is called: an earlier listener may
 	// have changed the State again.
 	for (const entry of listenersSnapshot)
-		invokeListenerIsolated(entry.listener, readInspectionSnapshot(s))
+		invokeListenerIsolated(entry.listener, readStateInspection(s))
 }
 
 /** What follows a changed value, once its diagnostic snapshot is committed too. */

@@ -33,8 +33,7 @@ import type {
 	RuntimeWidgetInspection,
 } from './types'
 import { isCoreRuntime, readRuntimeInternals } from '../runtime/internals'
-import { readPropertyInspection, subscribePropertyInspection } from '../runtime/property'
-import { readStateInspection, subscribeStateInspection } from '../runtime/state'
+import { readPropertyInspection, readStateInspection, subscribePropertyInspection, subscribeStateInspection } from '../runtime/member-inspection'
 import { inspectBlueprint } from './blueprint'
 import { WidgetInspectionError } from './errors'
 
