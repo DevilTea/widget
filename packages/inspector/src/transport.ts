@@ -98,7 +98,7 @@ export function createInProcessInspectorTransportPair(): InProcessInspectorTrans
  * Messages are JSON-cloned before posting even though MessagePort supports the wider structured-clone
  * algorithm. The Inspector protocol intentionally keeps a JSON-safe baseline so iframe and future
  * extension transports cannot observe different wire semantics. With `encoding: 'json-text'` a message
- * is posted as its JSON text instead (see `MessagePortEncodingOptions`): the peer receives the same value,
+ * is posted as its JSON text instead (see `MessagePortEncodingOptions`): the peer receives the same JSON round trip,
  * faster for a large message, but only a peer from a release that has the encoding can read it. Either
  * way, a received JSON text is decoded.
  *

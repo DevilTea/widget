@@ -162,7 +162,8 @@ slower, and it also buffers the devtools events of every component, each holding
 so the whole vnode/DOM tree and Runtime, in a module-level array that only a `setTimeout` clears. The
 measurement loop never yields to timers, so with the development build every mounted tree stays reachable and
 the process runs out of memory. Inspector numbers include the in-process transport's
-JSON clone of every message.
+JSON clone of every message; the `port.*` variants of `inspector.snapshot` use a native MessageChannel instead
+(Node's structured clone, which is not a browser's).
 
 ### Comparing runs
 
