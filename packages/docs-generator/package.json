@@ -90,6 +90,7 @@
 		"@deviltea/tsconfig": "catalog:",
 		"@deviltea/widget-core": "workspace:*",
 		"@types/node": "catalog:",
+		"fast-check": "catalog:",
 		"tsdown": "catalog:",
 		"vite": "catalog:",
 		"vitest": "catalog:"

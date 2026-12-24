@@ -11,6 +11,9 @@ export default defineConfig({
 	test: {
 		// The retention tests observe garbage collection, which needs the collector exposed to the workers.
 		execArgv: ['--expose-gc'],
+		// Seeds and run counts of the property tests (fast-check), see the file. A project with setup files of its own
+		// lists it again: a project's `setupFiles` replaces this one.
+		setupFiles: ['./scripts/vitest-fast-check-setup.ts'],
 		// Three projects share everything above and below (plugins, `execArgv`, coverage, typecheck). Only the Lab's
 		// realm loads its Nuxt UI and widget docs plugins and offline-icons setup, so a Lab or Iconify break cannot fail the
 		// package tests or the docs-generator tests at setup.
@@ -41,7 +44,7 @@ export default defineConfig({
 					name: 'lab',
 					include: ['apps/lab/src/**/*.unit.test.ts'],
 					// Icons stay offline even where a test does not import `test-support-ui.ts`.
-					setupFiles: ['./apps/lab/src/test-setup.ts'],
+					setupFiles: ['./scripts/vitest-fast-check-setup.ts', './apps/lab/src/test-setup.ts'],
 				},
 			},
 		],
