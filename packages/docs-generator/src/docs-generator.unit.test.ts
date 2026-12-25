@@ -339,7 +339,9 @@ describe('types that say how strings and keys are used', () => {
 			writeFileSync(join(directory, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, module: 'esnext', moduleResolution: 'bundler', target: 'esnext', skipLibCheck: true, types: [], paths: { '@deviltea/widget-core': [resolve(root, 'packages/core/dist/index.d.mts')] } } }))
 			writeFileSync(join(directory, 'system.ts'), [
 				'import type { WidgetPlugin, WidgetSystem } from \'@deviltea/widget-core\'',
-				'interface Config { tone: \'info\' | \'warn\' | (string & {}), id: string & { readonly brand: \'Id\' }, size: number & {}, rows: Record<number, string> }',
+				// eslint-disable-next-line no-template-curly-in-string -- the text of a TypeScript template literal type
+				'interface Config { tone: \'info\' | \'warn\' | (string & {}), id: string & { readonly brand: \'Id\' }, size: number & {}, flag: boolean & {}, tags: string[] & { readonly brand: \'Tags\' }, rows: Record<number, string>, data: Record<`data-${string}`, number>, users: Record<string & { readonly brand: \'User\' }, boolean>, symbols: { [key: symbol]: string }, built: [Date, ReadonlyMap<string, number>, Set<string> | null, Uint8Array, TypeError, Clock, Date & { readonly brand: \'Day\' }], plain: { name: string, message: string } }',
+				'interface Clock extends Date { zone: string }',
 				'export declare const system: WidgetSystem<readonly [WidgetPlugin<\'Probe\', { config: { raw: Config, resolved: Config } }>]>',
 				'',
 			].join('\n'))
@@ -350,8 +352,20 @@ describe('types that say how strings and keys are used', () => {
 			}
 			expect(shapeOf('tone'))
 				.toEqual({ kind: 'union', members: [{ kind: 'literal', value: 'info' }, { kind: 'literal', value: 'warn' }, { kind: 'string' }] })
-			expect([shapeOf('id'), shapeOf('size'), shapeOf('rows')])
-				.toEqual([{ kind: 'string' }, { kind: 'number' }, { kind: 'record', value: { kind: 'string' } }])
+			expect([shapeOf('id'), shapeOf('size'), shapeOf('flag'), shapeOf('tags')])
+				.toEqual([{ kind: 'string' }, { kind: 'number' }, { kind: 'boolean' }, { kind: 'array', items: { kind: 'string' } }])
+			expect([shapeOf('rows'), shapeOf('data'), shapeOf('users')])
+				.toEqual([{ kind: 'record', value: { kind: 'string' } }, { kind: 'record', value: { kind: 'number' } }, { kind: 'record', value: { kind: 'boolean' } }])
+			// Core documents these by their description only: their members are methods.
+			expect(shapeOf('built'))
+				.toEqual({ kind: 'array', items: { kind: 'union', members: [{ kind: 'unknown' }, { kind: 'unknown' }, { kind: 'union', members: [{ kind: 'null' }, { kind: 'unknown' }] }, { kind: 'unknown' }, { kind: 'unknown' }, expect.anything(), { kind: 'unknown' }] } })
+			expect(probe.types.Clock!.shape)
+				.toEqual({ kind: 'unknown' })
+			expect(shapeOf('plain'))
+				.toMatchObject({ kind: 'object', properties: [{ name: 'name' }, { name: 'message' }] })
+			// No key of a JSON value is a symbol.
+			expect(shapeOf('symbols'))
+				.toEqual({ kind: 'object', properties: [] })
 		}
 		finally {
 			rmSync(directory, { recursive: true, force: true })

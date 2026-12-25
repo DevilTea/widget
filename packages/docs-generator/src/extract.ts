@@ -35,6 +35,34 @@ export interface ExtractOptions {
 const TYPE_FORMAT = ts.TypeFormatFlags.NoTruncation | ts.TypeFormatFlags.UseAliasDefinedOutsideCurrentScope
 const MAX_DEPTH = 16
 
+/** Objects whose members are methods: Core documents a value of one by its description only (`BuiltInLeaf` in its `docs.ts`). */
+const BUILT_IN_OBJECTS = new Set([
+	'Date',
+	'RegExp',
+	'Error',
+	'Map',
+	'ReadonlyMap',
+	'Set',
+	'ReadonlySet',
+	'WeakMap',
+	'WeakSet',
+	'Promise',
+	'PromiseLike',
+	'ArrayBuffer',
+	'DataView',
+	'Int8Array',
+	'Uint8Array',
+	'Uint8ClampedArray',
+	'Int16Array',
+	'Uint16Array',
+	'Int32Array',
+	'Uint32Array',
+	'Float32Array',
+	'Float64Array',
+	'BigInt64Array',
+	'BigUint64Array',
+])
+
 function readPaths(tsconfigPath: string): Record<string, string[]> {
 	const { config, error } = ts.readConfigFile(tsconfigPath, ts.sys.readFile)
 	if (error !== undefined)
@@ -243,6 +271,18 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 		return `${jsdoc === undefined ? '' : `${jsdoc}\n`}${declaration.getText(file)}`
 	}
 
+	/** Whether `type` is one of TypeScript's built-in objects, or a class or interface that extends one. */
+	function isBuiltInObject(type: ts.Type): boolean {
+		const symbol = type.getSymbol()
+		if (symbol === undefined || !(symbol.flags & (ts.SymbolFlags.Class | ts.SymbolFlags.Interface)))
+			return false
+		if (BUILT_IN_OBJECTS.has(symbol.name) && symbol.declarations?.some(declaration => program.isSourceFileDefaultLibrary(declaration.getSourceFile())))
+			return true
+		const target = (type as ts.TypeReference).target ?? type
+		return target.isClassOrInterface() && checker.getBaseTypes(target)
+			.some(isBuiltInObject)
+	}
+
 	function structuralShape(type: ts.Type, depth: number): Shape {
 		if (depth > MAX_DEPTH)
 			return { kind: 'unknown' }
@@ -281,18 +321,24 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 		if (checker.isArrayType(type))
 			return { kind: 'array', items: shapeOf(checker.getTypeArguments(type as ts.TypeReference)[0]!, depth + 1) }
 		if (type.isIntersection()) {
-			// `string & {}` (which keeps the literals beside it in the editor's completions), or a branded primitive: the
-			// value is the primitive.
-			const primitive = type.types.find(member => member.flags & (ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike))
-			if (primitive !== undefined)
-				return shapeOf(primitive, depth + 1)
+			// `string & {}` (which keeps the literals beside it in the editor's completions), or a branded primitive or
+			// array: the value is the primitive or the array.
+			const branded = type.types.find(member => member.flags & (ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike) || checker.isArrayType(member) || checker.isTupleType(member))
+			if (branded !== undefined)
+				return shapeOf(branded, depth + 1)
+			if (type.types.some(isBuiltInObject))
+				return { kind: 'unknown' }
 		}
+		if (isBuiltInObject(type))
+			return { kind: 'unknown' }
 		if (flags & (ts.TypeFlags.Object | ts.TypeFlags.Intersection)) {
 			if (type.getCallSignatures().length > 0)
 				return { kind: 'unknown' }
 			const properties = checker.getPropertiesOfType(type)
-			// The keys of a value are strings, also where the type says `Record<number, T>`.
-			const index = checker.getIndexInfoOfType(type, ts.IndexKind.String) ?? checker.getIndexInfoOfType(type, ts.IndexKind.Number)
+			// The keys of a value are strings, also where the type says a number, a template literal or a branded string.
+			const index = checker.getIndexInfoOfType(type, ts.IndexKind.String)
+				?? checker.getIndexInfosOfType(type)
+					.find(info => !(info.keyType.flags & ts.TypeFlags.ESSymbolLike))
 			if (properties.length === 0 && index !== undefined)
 				return { kind: 'record', value: shapeOf(index.type, depth + 1) }
 			const object: Shape = { kind: 'object', properties: properties.map(property => propertyOf(property, depth)) }
