@@ -14,7 +14,7 @@ import type { WidgetId, WidgetMemberKey } from '../types'
 import type { RuntimeContext } from './context'
 import { endBatch, signal, startBatch } from 'alien-signals'
 import { EMPTY_DIAGNOSTICS } from '../diagnostic'
-import { createTrackedSubscription, currentHostCall, invokeListenerIsolated, isRuntimeIdle, MAX_NOTIFICATIONS_PER_CALL, reportListenerLimit, runRuntimeWrite, writeDeferringFlush } from './adapter'
+import { createTrackedSubscription, hostCall, invokeListenerIsolated, isRuntimeIdle, MAX_NOTIFICATIONS_PER_CALL, reportListenerLimit, runRuntimeWrite, writeDeferringFlush } from './adapter'
 import { createOperationCollector } from './collector'
 import { callbackScope } from './context'
 import { buildDefaultStateValidationDiagnostic, buildStateValidationDiagnostic, freezeDiagnosticSnapshot } from './diagnostics'
@@ -130,12 +130,15 @@ interface ListenerEntry {
 	/** The host call {@link notifications} belongs to (see {@link mayNotifyAgain}). */
 	countedIn?: number
 	notifications?: number
+	/** Set when the listener reached the limit, until that is reported: its State, and the next such listener. */
+	limitedAt?: StateCell
+	nextLimited?: ListenerEntry | null
 }
 
 /** Whether a State inspection listener is running: what is published now was caused by one. */
 let notifyingInspection = false
-/** The State whose listener reached the limit, until the outermost publication reports it. */
-let limitedInspection: StateCell | null = null
+/** The listeners that reached the limit since the outermost publication began, the last one first. */
+let limitedListeners: ListenerEntry | null = null
 
 /**
  * Counts a notification that a State inspection listener caused, and returns whether `entry` may have it: at most
@@ -143,10 +146,12 @@ let limitedInspection: StateCell | null = null
  * the write, so two of them that write what they observe nest until the engine's stack overflows, which is isolated at
  * every level before the next listener is called: without a limit the calls double with every level. A write that no
  * inspection listener made is not counted, however often a Method writes in one call. The limit is reached at the bottom of
- * an exhausted stack, where a report would overflow too, so the outermost publication reports it.
+ * an exhausted stack, where a report would overflow too, so the outermost publication reports it (and the listeners are
+ * linked by assignments alone).
  */
 function mayNotifyAgain(s: StateCell, entry: ListenerEntry): boolean {
-	const call = currentHostCall()
+	hostCall.hasWork = true
+	const call = hostCall.number
 	if (entry.countedIn !== call) {
 		entry.countedIn = call
 		entry.notifications = 0
@@ -155,7 +160,9 @@ function mayNotifyAgain(s: StateCell, entry: ListenerEntry): boolean {
 		return false
 	if (++entry.notifications! <= MAX_NOTIFICATIONS_PER_CALL)
 		return true
-	limitedInspection = s
+	entry.limitedAt = s
+	entry.nextLimited = limitedListeners
+	limitedListeners = entry
 	return false
 }
 
@@ -233,6 +240,17 @@ function restoreInitial(s: StateCell, clearMark: boolean): void {
 		publishChange(s, s.initialValue)
 }
 
+function reportLimitedListeners(): void {
+	while (limitedListeners !== null) {
+		const entry = limitedListeners
+		const limited = entry.limitedAt!
+		limitedListeners = entry.nextLimited!
+		entry.limitedAt = undefined
+		entry.nextLimited = null
+		reportListenerLimit('the inspection of State', limited)
+	}
+}
+
 function publishInspectionSnapshot(s: StateCell, value: unknown): void {
 	s.inspectionValue = value
 	s.inspectionSnapshot = null
@@ -256,11 +274,8 @@ function publishInspectionSnapshot(s: StateCell, value: unknown): void {
 	finally {
 		notifyingInspection = caused
 	}
-	if (!caused && limitedInspection !== null) {
-		const limited = limitedInspection
-		limitedInspection = null
-		reportListenerLimit('the inspection of State', limited)
-	}
+	if (!caused)
+		reportLimitedListeners()
 }
 
 /** What follows a changed value, once its diagnostic snapshot is committed too. */

@@ -257,13 +257,6 @@ let queuedDeliveries: (() => void)[] = []
 let queuedGenerations: number[] = []
 /** The Property each delivery is about, or `null` for a report (see {@link MAX_CAUSED_DELIVERIES}). */
 let queuedSubjects: (object | null)[] = []
-/**
- * Whether the host call in progress has anything to finish when its outermost operation leaves (see
- * {@link finishHostCall}): deliveries in `queuedDeliveries`, or a subscription that counted a notification in it
- * (see {@link hostCalls}). One flag for both, so that the check every outermost operation makes when it leaves is
- * one load and one test while there is neither, the common case.
- */
-let hostCallWork = false
 /** Whether {@link deliverQueued} is running: operations its listeners start queue their deliveries behind. */
 let delivering = false
 /** The generation of the delivery running now; `0` outside {@link deliverQueued}. */
@@ -295,13 +288,13 @@ const MAX_DELIVERY_GENERATIONS = 100
 export const MAX_CAUSED_DELIVERIES = 100_000
 
 /**
- * Numbers the host's calls into the Runtime in which a subscription was notified. A subscription compares it with
+ * `number` numbers the host's calls into the Runtime in which a subscription was notified. A subscription compares it with
  * the number it last counted in to restart its count of notifications (see {@link MAX_NOTIFICATIONS_PER_CALL}).
  * Realm-wide, like {@link operationDepth}.
  *
  * It is advanced when such a call ends, not when a call starts, so that an operation in which nothing is
  * notified (a cached read, a write nobody observes) executes nothing for it: the first notification a
- * subscription counts in a call sets {@link hostCallWork}, and the outermost operation's exit, which tests that
+ * subscription counts in a call sets `hasWork`, and the outermost operation's exit, which tests that
  * flag already, advances the number in {@link finishHostCall}. A call ends when its outermost operation leaves
  * outside the queued-delivery drain, after the drain: the operations that the listeners of a queued delivery
  * start are outermost too, but they run before the host's call returns, on its behalf, so they keep its number.
@@ -310,18 +303,18 @@ export const MAX_CAUSED_DELIVERIES = 100_000
  * belongs to that call.
  * It starts at `1`, above every value a subscription stores before its first count (see
  * {@link createTrackedSubscription}).
+ *
+ * `hasWork` says whether the call in progress has anything to finish when its outermost operation leaves (see
+ * {@link finishHostCall}): deliveries in `queuedDeliveries`, or something that compared `number` and has to find
+ * another one in the next call (a subscription that counted a notification, a Property whose evaluation overflowed the
+ * engine stack). One flag for all, so that the check every outermost operation makes when it leaves is one load and one
+ * test while there is none, the common case. Fields rather than functions, for a reader that has no stack left for a call.
  */
-let hostCalls = 1
-
-/** The number of the host call in progress (see {@link hostCalls}), for work that is bounded per call: the call then ends it. */
-export function currentHostCall(): number {
-	hostCallWork = true
-	return hostCalls
-}
+export const hostCall = { hasWork: false, number: 1 }
 
 /**
  * How many times one subscription's listener is notified within one host call into the Runtime, the deliveries
- * that call queues included (see {@link hostCalls}). Listeners that keep changing what they observe (a
+ * that call queues included (see {@link hostCall}). Listeners that keep changing what they observe (a
  * self-normaliser that writes a fresh copy while something else reads the member, two listeners mirroring each
  * other's objects, a diverging pair) would otherwise make that call loop forever: the loop runs inside
  * alien-signals' flush, iteratively, so nothing else bounds it. Beyond the limit the listener is not called again
@@ -442,8 +435,17 @@ export function runRuntimeOperation<Result, Argument = undefined>(fn: (argument:
 				// In this `finally`, so the queued deliveries also run when `fn` or the release threw (an effect that
 				// does not belong to a Runtime can throw out of the release's flush); `finishHostCall` itself never
 				// throws, so that exception still reaches the caller.
-				if (hostCallWork && !delivering)
-					finishHostCall()
+				if (hostCall.hasWork && !delivering) {
+					try {
+						finishHostCall()
+					}
+					finally {
+						// Still set when there was no stack left to call it (not covered by a deterministic test): the next call
+						// is another one all the same.
+						if (hostCall.hasWork)
+							++hostCall.number
+					}
+				}
 			}
 		}
 		else {
@@ -473,8 +475,17 @@ export function runRuntimeOperationWith<Result, Argument, Argument2>(fn: (argume
 			}
 			finally {
 				--operationDepth
-				if (hostCallWork && !delivering)
-					finishHostCall()
+				if (hostCall.hasWork && !delivering) {
+					try {
+						finishHostCall()
+					}
+					finally {
+						// Still set when there was no stack left to call it (not covered by a deterministic test): the next call
+						// is another one all the same.
+						if (hostCall.hasWork)
+							++hostCall.number
+					}
+				}
 			}
 		}
 		else {
@@ -518,8 +529,17 @@ export function runRuntimeWrite<Result, Argument = undefined, Argument2 = undefi
 			}
 			finally {
 				--operationDepth
-				if (hostCallWork && !delivering)
-					finishHostCall()
+				if (hostCall.hasWork && !delivering) {
+					try {
+						finishHostCall()
+					}
+					finally {
+						// Still set when there was no stack left to call it (not covered by a deterministic test): the next call
+						// is another one all the same.
+						if (hostCall.hasWork)
+							++hostCall.number
+					}
+				}
 			}
 		}
 		else {
@@ -541,12 +561,12 @@ export function deliverWhenIdle(deliver: () => void, subject: object): void {
 	queuedDeliveries.push(deliver)
 	queuedSubjects.push(subject)
 	queuedGenerations.push(deliveryGeneration + 1)
-	hostCallWork = true
+	hostCall.hasWork = true
 }
 
 /**
  * Finishes the host call whose outermost operation is leaving: runs the deliveries it queued (see
- * {@link deliverQueued}), then advances {@link hostCalls}, so the notifications of those deliveries count in this
+ * {@link deliverQueued}), then advances {@link hostCall}, so the notifications of those deliveries count in this
  * call and the next call starts every count from zero. The advance is in a `finally` of plain statements, so it
  * happens even when the drain throws (only an exhausted engine stack can make it throw).
  */
@@ -556,8 +576,8 @@ function finishHostCall(): void {
 			deliverQueued()
 	}
 	finally {
-		hostCallWork = false
-		++hostCalls
+		hostCall.hasWork = false
+		++hostCall.number
 	}
 }
 
@@ -707,9 +727,9 @@ function handOverIsolatedException(error: unknown, readException: boolean): void
 	// A report the handler's handling caused stays in the round being delivered: the handler's feedback is
 	// bounded by `MAX_HANDLER_CAUSED_DEPTH` and `MAX_HANDLER_CAUSED_REPORTS`, not by `MAX_DELIVERY_GENERATIONS`.
 	queuedGenerations.push(depth === 0 ? deliveryGeneration + 1 : deliveryGeneration)
-	hostCallWork = true
+	hostCall.hasWork = true
 	// With no operation in progress the pass is a host call of its own: `finishHostCall` runs it and then
-	// advances `hostCalls`, so what the handler's own calls notify is counted apart from the host's other calls.
+	// advances `hostCall.number`, so what the handler's own calls notify is counted apart from the host's other calls.
 	if (operationDepth === 0 && !delivering)
 		finishHostCall()
 }
@@ -880,13 +900,13 @@ export function endBatchDeferringFlush(): void {
  * first run has finished, not inside it, where alien-signals would not run the effect again for a write a
  * listener makes (issue #198). The other subscriptions only read signals, and need no operation.
  *
- * Within one host call into the Runtime (see {@link hostCalls}) the listener is called at most
+ * Within one host call into the Runtime (see {@link hostCall}) the listener is called at most
  * {@link MAX_NOTIFICATIONS_PER_CALL} times; `subject` and `owner` name what the subscription observes in the
  * report of the limit, whose text is built only when the limit is reached. A notification adds three comparisons
  * and an increment (and three assignments in the first notification of a call). The subscription stores the two
  * references it is given and one number besides what it stored before: `countedIn` replaces the bootstrap flag
  * (`-1` until the bootstrap run, then the host call the count belongs to; `0` matches no call, since
- * {@link hostCalls} starts at `1`). Nothing is allocated unless the limit is reached.
+ * {@link hostCall} starts at `1`). Nothing is allocated unless the limit is reached.
  */
 export function createTrackedSubscription<Value>(
 	context: RuntimeContext,
@@ -916,10 +936,10 @@ export function createTrackedSubscription<Value>(
 		}
 		// Every flush Core starts runs inside a Runtime operation; outside one there is no call to bound.
 		if (operationDepth !== 0) {
-			if (countedIn !== hostCalls) {
-				countedIn = hostCalls
+			if (countedIn !== hostCall.number) {
+				countedIn = hostCall.number
 				notifications = 0
-				hostCallWork = true
+				hostCall.hasWork = true
 			}
 			if (++notifications > MAX_NOTIFICATIONS_PER_CALL) {
 				if (notifications === MAX_NOTIFICATIONS_PER_CALL + 1)
@@ -970,10 +990,10 @@ export function createDistinctTrackedSubscription<Value>(
 		if (value === delivered)
 			return
 		if (operationDepth !== 0) {
-			if (countedIn !== hostCalls) {
-				countedIn = hostCalls
+			if (countedIn !== hostCall.number) {
+				countedIn = hostCall.number
 				notifications = 0
-				hostCallWork = true
+				hostCall.hasWork = true
 			}
 			if (++notifications > MAX_NOTIFICATIONS_PER_CALL) {
 				if (notifications === MAX_NOTIFICATIONS_PER_CALL + 1)

@@ -574,7 +574,7 @@ describe('state inspection listeners that write the State they observe', () => {
 		const limits = reported.filter(error => String(error)
 			.includes('the inspection of State "n" of widget "l0"'))
 		expect(limits.length)
-			.toBe(listeners === 1 ? 0 : 1)
+			.toBe(listeners === 1 ? 0 : listeners)
 		// The last write of all may be the one that ran out of stack.
 		expect([next, next - 1])
 			.toContain(n.get())
