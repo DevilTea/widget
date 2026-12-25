@@ -1,7 +1,8 @@
 /**
- * Reuse of `registerDeps` results across the compiles of one `WidgetDocument` (Discussion #12, "`registerDeps`
- * may be reused across Blueprints (incremental compile)"): a member's earlier result is reused when its plugin,
- * its node's resolved config and every fact the call read are unchanged.
+ * Reuse of the `registerDeps` results of Properties and Methods across the compiles of one `WidgetDocument` (Discussion
+ * #12, "`registerDeps` may be reused across Blueprints (incremental compile)"): a member's earlier result is reused when
+ * its plugin, its node's resolved config and every fact the call read are unchanged. A watcher's is not: its `on` needs
+ * the expressions themselves, in containers it may edit, and copying them takes longer than the call.
  *
  * What a call can read, and how each is recorded:
  *
@@ -17,12 +18,10 @@
  *   committed patch replaces, so a call that reads it is never reused. `getChildren` and `getChildrenAt` answer from
  *   the subtree of their argument, which the call already reached through a recorded fact.
  *
- * A result is kept only when it is data: a refinement (`validate`), or an accessor of a watcher's result (whose raw
- * result is kept for `on`), is code the call left behind, which can read the context after the call, where nothing
- * records it, and which keeps the compile it came from alive (and through its reused results every compile before
- * it). A Property's or Method's result is kept as the compiled tree, which its getters were read into while the call
- * was recorded. A watcher's is kept as a copy of its containers, and `on` of a later compile gets a copy of that copy:
- * `on` may edit the `deps` it is given (pick with `splice`, `sort` in place), and a Proxy that passes for data is not kept.
+ * A result is kept only when it is data: a refinement (`validate`) is code the call left behind, which can read the
+ * context after the call, where nothing records it, and which keeps the compile it came from alive (and through its
+ * reused results every compile before it). It is kept as the compiled tree, which its getters were read into while the
+ * call was recorded.
  *
  * Source objects name nodes only while each node has its own object and its facade does not depend on its
  * position, so a compile in which a source object stands for two nodes, repeats an ancestor or is cut off by
@@ -34,7 +33,6 @@
 import type { InternalNodeId } from '../internal/contract'
 import type { WidgetId } from '../types'
 import type { WorkingNode } from './recovery'
-import { copyDepExpression, isDepExpression } from '../dep'
 import { MAX_JSON_DEPTH } from '../json'
 
 export const FACT_WIDGET = 1
@@ -54,11 +52,10 @@ export type CallFacts = unknown[]
 const MAX_FACT_SLOTS = 300
 
 /**
- * The records of one node, by member slot: the plugin's Properties, then its Methods, then its watchers, each in
- * declaration order. `facts[slot]` is `undefined` when the member has no record, and `null` when its call read
- * nothing through `blueprint`. `results[slot]` is the compiled dependency tree of a Property or Method, which the
- * Blueprint holds anyway and which keeps the shape and every leaf's reference and refinements, and for a watcher a copy
- * ({@link copyOfData}) of what `registerDeps` returned, since `on` picks from its expressions.
+ * The records of one node, by member slot: the plugin's Properties, then its Methods, each in declaration order.
+ * `facts[slot]` is `undefined` when the member has no record, and `null` when its call read nothing through `blueprint`.
+ * `results[slot]` is the member's compiled dependency tree, which the Blueprint holds anyway and which keeps the shape
+ * and every leaf's reference and refinements.
  */
 export interface NodeRecord {
 	/** The node of this source object in the compile that made the record. */
@@ -102,78 +99,6 @@ export function configsHold(previous: ReuseRecords, next: ReuseRecords): boolean
 			return false
 	}
 	return true
-}
-
-/**
- * A copy of a watcher's `registerDeps` result, or `null` when it is not data (see the comment at the top): new
- * expressions for the same members, none of which carries a refinement, in new containers of the same shape, each a
- * plain object or array of data properties. What the result holds in two places stays one object, and property
- * attributes are kept, so `on` cannot tell the copy from the original, and what it writes on one reaches no other. A Proxy trap that throws makes the result no data, so that the copy never
- * fails a compile that would succeed from scratch.
- */
-export function copyOfData(value: unknown): object | null {
-	try {
-		return copy(value, new Map())
-	}
-	catch {
-		return null
-	}
-}
-
-/** Another copy of a recorded one, for `on`. What it throws is the engine's: a host that is out of stack must see that. */
-export function copyOfRecorded(data: object): object {
-	return copy(data, new Map())!
-}
-
-/** A key that no container has. */
-const UNLISTED_KEY = '(a key that no registerDeps result has)'
-
-function copy(value: unknown, copies: Map<object, object>): object | null {
-	if (value === null || typeof value !== 'object')
-		return null
-	const copied = copies.get(value)
-	if (copied !== undefined)
-		return copied
-	if (isDepExpression(value)) {
-		const expression = copyDepExpression(value)
-		if (expression !== null)
-			copies.set(value, expression)
-		return expression
-	}
-	const prototype = Object.getPrototypeOf(value)
-	const isArray = Array.isArray(value)
-	if (prototype !== (isArray ? Array.prototype : Object.prototype) && prototype !== null)
-		return null
-	// A Proxy may answer keys that it does not list, which the copy would not.
-	if ((value as Record<string, unknown>)[UNLISTED_KEY] !== undefined)
-		return null
-	const result: object = isArray ? [] : {}
-	if (prototype === null)
-		Object.setPrototypeOf(result, null)
-	copies.set(value, result)
-	for (const key of Reflect.ownKeys(value)) {
-		const descriptor = Object.getOwnPropertyDescriptor(value, key)!
-		if (!isArray || key !== 'length') {
-			// A Proxy may answer a read with something else than its descriptor says.
-			if (!('value' in descriptor) || (value as Record<PropertyKey, unknown>)[key] !== descriptor.value)
-				return null
-			descriptor.value = copy(descriptor.value, copies)
-			if (descriptor.value === null)
-				return null
-			// The same as the definition below, which is several times slower.
-			if (descriptor.writable && descriptor.enumerable && descriptor.configurable && key !== '__proto__') {
-				(result as Record<PropertyKey, unknown>)[key] = descriptor.value
-				continue
-			}
-		}
-		else if (descriptor.writable && (result as unknown[]).length === descriptor.value) {
-			continue
-		}
-		Object.defineProperty(result, key, descriptor)
-	}
-	if (!Object.isExtensible(value))
-		Object.preventExtensions(result)
-	return result
 }
 
 function isObject(value: unknown): value is object {

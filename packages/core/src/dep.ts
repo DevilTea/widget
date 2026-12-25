@@ -330,8 +330,6 @@ export type DependencyRefinement = (input: unknown) => boolean
 export interface DepExpressionInternals {
 	readonly reference: BlueprintDependencyReference
 	readonly refinements: readonly DependencyRefinement[]
-	/** The expression's own `validate` as the builder made it; absent on one that is not readable. */
-	readonly validate?: ((refinement: DependencyRefinement) => AnyDepExpression) | undefined
 }
 
 export function isDepExpression(value: unknown): value is AnyDepExpression {
@@ -347,38 +345,15 @@ export function readDepExpression(expression: AnyDepExpression): DepExpressionIn
 
 const NO_REFINEMENTS: readonly DependencyRefinement[] = []
 
-/**
- * A new expression for what an unrefined one names, or `null` when the expression is not as the builder made it: what
- * `registerDeps` added to it or changed on it cannot be made again.
- */
-export function copyDepExpression(expression: AnyDepExpression): AnyDepExpression | null {
-	const internals = readDepExpression(expression)
-	const readable = internals.validate !== undefined
-	if (
-		internals.refinements.length !== 0
-		|| Reflect.ownKeys(expression).length !== (readable ? 2 : 1)
-		|| !Object.isExtensible(expression)
-		|| Object.getPrototypeOf(expression) !== Object.prototype
-	) {
-		return null
-	}
-	if (readable) {
-		const own = Object.getOwnPropertyDescriptor(expression, 'validate')
-		if (own === undefined || own.value !== internals.validate || !own.writable || !own.enumerable || !own.configurable)
-			return null
-	}
-	return createDepExpression(internals.reference, NO_REFINEMENTS, readable)
-}
-
 function createDepExpression(reference: BlueprintDependencyReference, refinements: readonly DependencyRefinement[], readable: boolean): AnyDepExpression {
-	const validate = readable
-		? (refinement: DependencyRefinement) => createDepExpression(reference, [...refinements, refinement], true)
-		: undefined
-	const internals: DepExpressionInternals = { reference, refinements, validate }
+	const internals: DepExpressionInternals = { reference, refinements }
 	// The computed brand key goes after `validate`: V8's interpreter builds a literal whose first key is
 	// computed one property at a time. `Reflect.ownKeys` order is unaffected (string keys precede symbols).
 	const expression = readable
-		? { validate, [depExpressionBrand]: internals }
+		? {
+				validate: (refinement: DependencyRefinement) => createDepExpression(reference, [...refinements, refinement], true),
+				[depExpressionBrand]: internals,
+			}
 		: { [depExpressionBrand]: internals }
 
 	return expression as unknown as AnyDepExpression

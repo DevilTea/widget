@@ -9,9 +9,9 @@
  * and `source`, and `config`. Each one names what it read in the keys of its result, so that a stale result shows in
  * the dependencies that inspection lists even when it registers the same targets: a key always holds a dependency,
  * since inspection lists only leaves. Some members leave code behind that reads the context after the call (a
- * refinement of a Property, a Method and a watcher, and a watcher result's getter), which a reuse must not keep. The
- * leaf's Property, Method and watcher have plain results, which a reuse keeps, and its watcher's `on` edits the `deps` it
- * is given in place.
+ * refinement of a Property and of a Method), which a reuse must not keep. The leaf's Property and Method have plain
+ * results, which a reuse keeps. The watchers' results are never reused: `on` of the leaf's edits the `deps` it is given
+ * in place, and the box's leave a getter and a refinement behind.
  */
 
 import type { WidgetSystemBlueprint } from './index'
@@ -32,7 +32,7 @@ function counted<T>(key: string, widget: { id: string }, result: T): T {
 }
 
 function callsOfLeaf(id: string): Record<string, number> {
-	return { [`twice:${id}`]: 1, [`raise:${id}`]: 1, [`mirror:${id}`]: 1 }
+	return { [`twice:${id}`]: 1, [`raise:${id}`]: 1 }
 }
 
 const leaf = (createWidgetPlugin('leaf')
@@ -56,9 +56,9 @@ const leaf = (createWidgetPlugin('leaf')
 	}))
 	.watchers((watchers: any) => watchers.mirror({
 		description,
-		registerDeps: ({ widget, dep }: any) => {
+		registerDeps: ({ dep }: any) => {
 			const reads = [dep.self.state.get('v'), dep.self.properties.get('twice')]
-			return counted('mirror', widget, { reads, set: dep.self.state.set('w'), same: reads })
+			return { reads, set: dep.self.state.set('w'), same: reads }
 		},
 		// Takes its trigger out of `deps`, and relies on `same` being the same array.
 		on: ({ deps }: any) => {
@@ -192,16 +192,16 @@ const box = (createWidgetPlugin('box')
 	.watchers((watchers: any) => watchers.lazy({
 		// A result whose getter reads `blueprint` when the compile reads it, after the call.
 		description,
-		registerDeps: ({ widget, blueprint, dep }: any) => {
+		registerDeps: ({ blueprint, dep }: any) => {
 			let trigger: unknown
-			return counted('lazy', widget, {
+			return {
 				get trigger() {
 					return trigger ??= blueprint.getWidget('b') === null
 						? dep.self.state.get('w')
 						: dep.widget('b')
 								.optional().state.get('v')
 				},
-			})
+			}
 		},
 		on: ({ deps }: any) => [deps.trigger],
 		execute: () => {},
@@ -209,30 +209,12 @@ const box = (createWidgetPlugin('box')
 		.refined({
 			// A watcher whose refinement reads `blueprint` when the Runtime reads the dependency.
 			description,
-			registerDeps: ({ widget, blueprint, dep }: any) => counted('refined', widget, { v: dep.self.state.get('v')
+			registerDeps: ({ blueprint, dep }: any) => ({ v: dep.self.state.get('v')
 				.validate(() => blueprint.getWidget('a') !== null), set: dep.self.state.set('u') }),
 			on: ({ deps }: any) => [deps.v],
 			execute: ({ deps }: any) => {
 				deps.set(deps.v().ok ? 1 : 2)
 			},
-		})
-		.classy({
-			// A watcher whose result is no plain object, which a reuse does not keep either.
-			description,
-			registerDeps: ({ widget, dep }: any) => counted('classy', widget, Object.assign(new (class Deps {})(), { v: dep.self.state.get('v') })),
-			on: ({ deps }: any) => [deps.v],
-			execute: () => {},
-		})
-		.proxied({
-			// A watcher whose result is a Proxy that throws where a compile from scratch never looks.
-			description,
-			registerDeps: ({ widget, dep }: any) => counted('proxied', widget, new Proxy({ v: dep.self.state.get('v') }, {
-				getPrototypeOf: () => {
-					throw new Error('not looked at by a compile from scratch')
-				},
-			})),
-			on: ({ deps }: any) => [deps.v],
-			execute: () => {},
 		})
 		.sync({
 			description,
@@ -505,7 +487,7 @@ describe('a WidgetDocument that reuses registerDeps results', () => {
 			.toBe(true)
 		// `a` kept its source object and its members read nothing outside it; `c` is a new object, and so is the root.
 		expect(Object.fromEntries(calls))
-			.toEqual({ ...callsOfLeaf('a'), ...callsOfLeaf('b'), ...callsOfLeaf('c'), 'viaSlot:r': 2, 'viaRefinement:r': 2, 'bump:r': 2, 'lazy:r': 2, 'refined:r': 2, 'classy:r': 2, 'proxied:r': 2 })
+			.toEqual({ ...callsOfLeaf('a'), ...callsOfLeaf('b'), ...callsOfLeaf('c'), 'viaSlot:r': 2, 'viaRefinement:r': 2, 'bump:r': 2 })
 	})
 
 	it('keeps a reused result over any number of patches, and still resolves it against the widgets of each', () => {
@@ -532,7 +514,7 @@ describe('a WidgetDocument that reuses registerDeps results', () => {
 			runtime.dispose()
 			// The compile from scratch above calls each once more.
 			expect(Object.fromEntries([...calls].filter(([key]) => key.endsWith(':a'))))
-				.toEqual({ 'twice:a': index + 2, 'raise:a': index + 2, 'mirror:a': index + 2 })
+				.toEqual({ 'twice:a': index + 2, 'raise:a': index + 2 })
 		}
 	})
 
@@ -586,7 +568,7 @@ describe('a WidgetDocument that reuses registerDeps results', () => {
 		}
 	})
 
-	it('calls registerDeps again for a result that holds a refinement, or a watcher result that is no data, even where a patch did not reach', () => {
+	it('calls registerDeps again for a result that holds a refinement, even where a patch did not reach', () => {
 		calls.clear()
 		const document = createWidgetDocument({
 			system,
@@ -594,10 +576,9 @@ describe('a WidgetDocument that reuses registerDeps results', () => {
 		})
 		expect(document.applyPatch([{ op: 'replace', path: '/slots/items/1/id', value: 'c' }]).ok)
 			.toBe(true)
-		// `p` kept its source object: its `viaSlot` is reused, while the refinements, the getter and the class
-		// instance and the Proxy run again. The getter's read (`b`) still holds, so only the rule tells it.
+		// `p` kept its source object: its `viaSlot` is reused, while the refinements run again.
 		expect(Object.fromEntries([...calls].filter(([key]) => key.endsWith(':p'))))
-			.toEqual({ 'viaSlot:p': 1, 'viaRefinement:p': 2, 'bump:p': 2, 'lazy:p': 2, 'refined:p': 2, 'classy:p': 2, 'proxied:p': 2 })
+			.toEqual({ 'viaSlot:p': 1, 'viaRefinement:p': 2, 'bump:p': 2 })
 		const blueprint = document.getSnapshot().blueprint
 		expect(blueprint.status)
 			.toBe('valid')

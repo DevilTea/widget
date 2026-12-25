@@ -24,7 +24,7 @@ import { compiledDependencyBrand, isCompiledDependency } from '../internal/contr
 import { readWidgetPluginDefinition } from '../plugin'
 import { assertSyncValue } from '../runtime/sync'
 import { dependencyDiagnostic, sharedWidgetLocation, widgetLocation } from './diagnostics'
-import { configsHold, copyOfData, copyOfRecorded, factsHold, indexNodesBySource } from './reuse'
+import { configsHold, factsHold, indexNodesBySource } from './reuse'
 
 /** What {@link resolveDependencies}'s `earlierResult` returns when no earlier result holds. */
 const NOT_REUSED: unique symbol = Symbol('not reused')
@@ -408,7 +408,7 @@ export function resolveDependencies(
 
 	/**
 	 * The earlier result of member `slot` (see `NodeRecord` in `reuse.ts`) when all its facts hold, kept with them for the next
-	 * compile (a Property or Method then replaces it with the tree it resolves from it); otherwise `NOT_REUSED`, and the
+	 * compile (the member then replaces it with the tree it resolves from it); otherwise `NOT_REUSED`, and the
 	 * call that follows is recorded.
 	 */
 	function earlierResult(node: WorkingNode, slot: number): unknown {
@@ -563,31 +563,21 @@ export function resolveDependencies(
 			continue
 
 		const hasConfig = definition.config !== null
-		let index = -1
 		for (const [name, watcherDefinition] of definition.watchers) {
-			index++
-			const slot = (definition.properties?.size ?? 0) + (definition.methods?.size ?? 0) + index
-			let rawDeps: unknown = next === null ? NOT_REUSED : earlierResult(node, slot)
-			const called = rawDeps === NOT_REUSED
-			if (!called) {
-				// `on` may edit what it gets, and the record is for the next compile.
-				rawDeps = copyOfRecorded(rawDeps as object)
-			}
-			else {
-				rawDeps = watcherDefinition.registerDeps(registerDepsContext(
-					node,
-					hasConfig,
-					compileFacade.facadeForNodeId(nodeId),
-					compileFacade.view,
-					createDependencyBuilder<never, 'method'>(),
-					slotReader(nodes, node, 'Watcher', name),
-				))
-				assertSyncValue(rawDeps, `Watcher "${name}"'s registerDeps`)
-			}
+			// Called for every Blueprint: `on` picks from the very expressions it returned, and it may edit their containers, so
+			// that a reuse would have to copy them, which takes longer than the call.
+			const rawDeps: unknown = watcherDefinition.registerDeps(registerDepsContext(
+				node,
+				hasConfig,
+				compileFacade.facadeForNodeId(nodeId),
+				compileFacade.view,
+				createDependencyBuilder<never, 'method'>(),
+				slotReader(nodes, node, 'Watcher', name),
+			))
+			assertSyncValue(rawDeps, `Watcher "${name}"'s registerDeps`)
 
 			const member: BlueprintDependencyMember = { type: 'watcher', name }
 			const leafByExpression = new Map<AnyDepExpression, CompiledDependency>()
-			reordered = false
 			const deps = walkDeps(rawDeps, (expression) => {
 				// An expression that is registered in two places is one leaf: `on` cannot tell the places apart.
 				let leaf = leafByExpression.get(expression)
@@ -597,11 +587,6 @@ export function resolveDependencies(
 				}
 				return leaf
 			})
-			// Copied before `on`, which may edit it, and recorded up to here: a Proxy's traps may still read the context.
-			if (called && next !== null) {
-				const data = reordered ? null : copyOfData(rawDeps)
-				keep(node, slot, data, data !== null)
-			}
 			const on = pickTriggers(name, watcherDefinition.on({ deps: rawDeps }), leafByExpression)
 			node.watchers.set(name, { nodeId, name, definition: watcherDefinition, deps, on })
 		}
