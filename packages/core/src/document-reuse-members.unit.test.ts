@@ -262,3 +262,140 @@ describe('a result whose containers are not plain', () => {
 		}
 	})
 })
+
+describe('what a later compile gets', () => {
+	const ordered = (target: object, keys: string[]) => new Proxy(target, { ownKeys: () => keys })
+	const messagesOf = (blueprint: any): string[] => blueprint.diagnostics.map((item: any) => item.message)
+
+	function documentOf(add: (plugin: any) => any) {
+		const plugin = add((createWidgetPlugin('w')
+			.description(description)
+			.interfaces<any>() as any)
+			.state((s: any) => s.a({ ...number, default: () => 1 })
+				.b({ ...number, default: () => 1 })
+				.runs({ ...number, default: () => 0 })))
+			.done()
+		const root = (createWidgetPlugin('root')
+			.description(description)
+			.interfaces<any>() as any).slots({ items: { description } })
+			.done()
+		const system = createWidgetSystem({ plugins: [root, plugin] } as never) as any
+		const document = createWidgetDocument({ system, source: { id: 'r', type: 'root', slots: { items: [{ id: 'x', type: 'w' }] } } })
+		let meta = 0
+		return {
+			scratch: () => system.createBlueprint((document.getSnapshot() as any).blueprint.source) as any,
+			patched: () => {
+				expect(document.applyPatch([{ op: 'add', path: '/meta', value: ++meta }]).ok)
+					.toBe(true)
+				return (document.getSnapshot() as any).blueprint
+			},
+		}
+	}
+	function watching(registerDeps: (context: any) => unknown, on: (context: any) => unknown) {
+		const calls = { registerDeps: 0 }
+		const document = documentOf(plugin => plugin.watchers((w: any) => w.w({
+			description,
+			registerDeps: (context: any) => {
+				calls.registerDeps++
+				return registerDeps(context)
+			},
+			on,
+			execute: ({ deps }: any) => deps.set(deps.runs().value + 1),
+		})))
+		return { ...document, calls }
+	}
+	/** How often the watcher ran after a write of `a` and one of `b`. */
+	const runsOf = (blueprint: any): unknown => {
+		const widget = blueprint.createRuntime()
+			.getWidget('x')
+		widget.state.a.set(5)
+		widget.state.b.set(5)
+		return widget.state.runs.get()
+	}
+	const own = (dep: any) => ({ runs: dep.self.state.get('runs'), set: dep.self.state.set('runs') })
+
+	it('lists the diagnostics of a Method and of a watcher in the order of a compile from scratch', () => {
+		const make = ({ dep }: any) => ordered({ b: dep.self.state.get('a'), 10: dep.widget('no 10').state.get('a'), 9: dep.widget('no 9').state.get('a') }, ['b', '10', '9'])
+		for (const { patched, scratch } of [
+			documentOf(plugin => plugin.methods((m: any) => m.m({ description, validateArgs: () => true, registerDeps: make, execute: () => 0 }))),
+			watching(make, ({ deps }) => [deps.b]),
+		]) {
+			const messages = messagesOf(patched())
+			expect(messages)
+				.toHaveLength(2)
+			expect(messages)
+				.toEqual(messagesOf(scratch()))
+		}
+	})
+
+	it('gives `on` expressions without what the `on` of an earlier compile wrote on them', () => {
+		const { patched, scratch, calls } = watching(
+			({ dep }) => {
+				const a = dep.self.state.get('a')
+				return { first: a, list: [a, dep.self.state.get('b')], ...own(dep) }
+			},
+			({ deps }) => {
+				deps.first.picked = true
+				expect(deps.list[0])
+					.toBe(deps.first)
+				const rest = deps.list.filter((read: any) => !('picked' in read))
+				for (const read of rest)
+					read.picked = true
+				return [deps.first, ...rest]
+			},
+		)
+		for (let revision = 0; revision < 3; revision++) {
+			expect(runsOf(patched()))
+				.toBe(2)
+		}
+		expect(calls.registerDeps)
+			.toBe(1)
+		expect(runsOf(scratch()))
+			.toBe(2)
+	})
+
+	it('gives `on` what `registerDeps` itself wrote on an expression', () => {
+		const { patched } = watching(
+			({ dep }) => ({ list: [Object.assign(dep.self.state.get('a'), { trigger: true }), dep.self.state.get('b')], ...own(dep) }),
+			({ deps }) => deps.list.filter((read: any) => read.trigger),
+		)
+		const frozen = watching(
+			({ dep }) => ({ list: [Object.freeze(dep.self.state.get('a')), dep.self.state.get('b')], ...own(dep) }),
+			({ deps }) => deps.list.filter((read: any) => Object.isFrozen(read)),
+		)
+		for (let revision = 0; revision < 3; revision++) {
+			expect(runsOf(patched()))
+				.toBe(1)
+			expect(runsOf(frozen.patched()))
+				.toBe(1)
+		}
+	})
+
+	it('gives `on` a Proxy that answers keys it does not list', () => {
+		const { patched } = watching(
+			({ dep }) => new Proxy({ all: dep.self.state.get('a'), ...own(dep) } as Record<string, unknown>, { get: (target, key) => target[key as string] ?? target.all }),
+			({ deps }) => [deps.anything],
+		)
+		for (let revision = 0; revision < 3; revision++) {
+			expect(runsOf(patched()))
+				.toBe(1)
+		}
+	})
+
+	it('keeps the length of an array that ends in a hole', () => {
+		const { patched, scratch } = documentOf(plugin => plugin.properties((p: any) => p.p({
+			description,
+			registerDeps: ({ dep }: any) => {
+				const list = [dep.self.state.get('a')]
+				list.length = 3
+				return list
+			},
+			compute: ({ deps }: any) => [deps.length, 1 in deps],
+		})))
+		for (const blueprint of [patched(), patched(), scratch()]) {
+			expect(blueprint.createRuntime()
+				.getWidget('x').properties.p.get())
+				.toEqual({ ok: true, value: [3, false] })
+		}
+	})
+})

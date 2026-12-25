@@ -343,6 +343,18 @@ export function readDepExpression(expression: AnyDepExpression): DepExpressionIn
 	return expression[depExpressionBrand] as unknown as DepExpressionInternals
 }
 
+/**
+ * A new expression for what an unrefined one names, or `null` when the expression is not as the builder made it: what
+ * `registerDeps` added to it cannot be made again.
+ */
+export function copyDepExpression(expression: AnyDepExpression): AnyDepExpression | null {
+	const internals = readDepExpression(expression)
+	const readable = Object.hasOwn(expression, 'validate')
+	return internals.refinements.length === 0 && Reflect.ownKeys(expression).length === (readable ? 2 : 1) && Object.isExtensible(expression)
+		? createDepExpression(internals, readable)
+		: null
+}
+
 function createDepExpression(internals: DepExpressionInternals, readable: boolean): AnyDepExpression {
 	// The computed brand key goes after `validate`: V8's interpreter builds a literal whose first key is
 	// computed one property at a time. `Reflect.ownKeys` order is unaffected (string keys precede symbols).

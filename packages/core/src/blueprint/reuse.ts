@@ -34,7 +34,7 @@
 import type { InternalNodeId } from '../internal/contract'
 import type { WidgetId } from '../types'
 import type { WorkingNode } from './recovery'
-import { isDepExpression, readDepExpression } from '../dep'
+import { copyDepExpression, isDepExpression } from '../dep'
 import { MAX_JSON_DEPTH } from '../json'
 
 export const FACT_WIDGET = 1
@@ -52,7 +52,7 @@ export type CallFacts = unknown[]
  * declaration order. `facts[slot]` is `undefined` when the member has no record, and `null` when its call read
  * nothing through `blueprint`. `results[slot]` is the compiled dependency tree of a Property or Method, which the
  * Blueprint holds anyway and which keeps the shape and every leaf's reference and refinements, and for a watcher a copy
- * ({@link copyOfData}) of what `registerDeps` returned, since `on` picks from those very expressions.
+ * ({@link copyOfData}) of what `registerDeps` returned, since `on` picks from its expressions.
  */
 export interface NodeRecord {
 	/** The node of this source object in the compile that made the record. */
@@ -99,10 +99,10 @@ export function configsHold(previous: ReuseRecords, next: ReuseRecords): boolean
 }
 
 /**
- * A copy of a watcher's `registerDeps` result, or `null` when it is not data (see the comment at the top): the same
- * expressions, none of which carries a refinement, in new containers of the same shape, each a plain object or array
- * of data properties. Containers the result holds in two places stay one container, and property attributes are kept, so
- * `on` cannot tell the copy from the original. A Proxy trap that throws makes the result no data, so that the copy never
+ * A copy of a watcher's `registerDeps` result, or `null` when it is not data (see the comment at the top): new
+ * expressions for the same members, none of which carries a refinement, in new containers of the same shape, each a
+ * plain object or array of data properties. What the result holds in two places stays one object, and property
+ * attributes are kept, so `on` cannot tell the copy from the original, and what it writes on one reaches no other. A Proxy trap that throws makes the result no data, so that the copy never
  * fails a compile that would succeed from scratch.
  */
 export function copyOfData(value: unknown): object | null {
@@ -119,17 +119,27 @@ export function copyOfRecorded(data: object): object {
 	return copy(data, new Map())!
 }
 
+/** A key that no container has. */
+const UNLISTED_KEY = '(a key that no registerDeps result has)'
+
 function copy(value: unknown, copies: Map<object, object>): object | null {
-	if (isDepExpression(value))
-		return readDepExpression(value).refinements.length === 0 ? value : null
 	if (value === null || typeof value !== 'object')
 		return null
 	const copied = copies.get(value)
 	if (copied !== undefined)
 		return copied
+	if (isDepExpression(value)) {
+		const expression = copyDepExpression(value)
+		if (expression !== null)
+			copies.set(value, expression)
+		return expression
+	}
 	const prototype = Object.getPrototypeOf(value)
 	const isArray = Array.isArray(value)
 	if (prototype !== (isArray ? Array.prototype : Object.prototype) && prototype !== null)
+		return null
+	// A Proxy may answer keys that it does not list, which the copy would not.
+	if ((value as Record<string, unknown>)[UNLISTED_KEY] !== undefined)
 		return null
 	const result: object = isArray ? [] : {}
 	if (prototype === null)

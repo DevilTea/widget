@@ -178,8 +178,17 @@ function walkDeps(value: unknown, resolveLeaf: (leaf: AnyDepExpression) => Compi
 function rewalkDeps(tree: CompiledDependencyTree, resolveReference: (leaf: CompiledDependency) => CompiledDependency): CompiledDependencyTree {
 	if (isCompiledDependency(tree))
 		return resolveReference(tree)
-	if (Array.isArray(tree))
-		return Object.freeze(tree.map(item => rewalkDeps(item, resolveReference))) as CompiledDependencyTree
+	if (Array.isArray(tree)) {
+		// A loop, as in `walkDeps`: `map` takes more stack per level, and a result that compiled once must compile again.
+		const { length } = tree
+		const result: CompiledDependencyTree[] = []
+		for (let index = 0; index < length; index++) {
+			if (index in tree)
+				result[index] = rewalkDeps(tree[index]!, resolveReference)
+		}
+		result.length = length
+		return Object.freeze(result) as CompiledDependencyTree
+	}
 	const result: Record<string, CompiledDependencyTree> = Object.create(null)
 	for (const key of Object.keys(tree))
 		result[key] = rewalkDeps((tree as Record<string, CompiledDependencyTree>)[key]!, resolveReference)
