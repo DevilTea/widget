@@ -423,8 +423,9 @@ describe('createDocsCache', () => {
 			['edited, a tsconfig', directory => writeFileSync(join(directory, 'tsconfig.json'), readFileSync(join(directory, 'tsconfig.json'), 'utf8')
 				.replace('"strict":true', '"strict":true,"noUnusedLocals":true'))],
 			['edited, a tsconfig it extends', directory => writeFileSync(join(directory, 'base.json'), '{ "compilerOptions": { "noUnusedLocals": true } }')],
+			['created, a tsconfig it extends', directory => writeFileSync(join(directory, 'later.json'), '{ "compilerOptions": { "noUnusedLocals": true } }')],
 			['edited, a package.json', directory => writeFileSync(join(directory, 'package.json'), '{ "type": "commonjs" }')],
-		])('is read again when it was %s right after the program was built', async (_name, change) => {
+		])('is read again when it was %s right after the program was built', async (name, change) => {
 			const { directory, system } = writableSystem()
 			mkdirSync(join(directory, 'src'))
 			writeFileSync(join(directory, 'size.d.mts'), 'export type Size = number\n')
@@ -432,7 +433,7 @@ describe('createDocsCache', () => {
 			writeFileSync(join(directory, 'package.json'), '{ "type": "module" }')
 			writeFileSync(join(directory, 'tsconfig.json'), readFileSync(join(directory, 'tsconfig.json'), 'utf8')
 
-				.replace('{', `{"extends":${JSON.stringify(join(directory, 'base.json'))},`)
+				.replace('{', `{"extends":${JSON.stringify(join(directory, name.startsWith('created') ? 'later.json' : 'base.json'))},`)
 				.replaceAll(/"bundler"|"esnext"/g, '"nodenext"')
 				.replace('"target":"nodenext"', '"target":"esnext"'))
 			writeFileSync(join(directory, 'src/system.ts'), `${readFileSync(system.module, 'utf8')
@@ -503,6 +504,93 @@ describe('createDocsCache', () => {
 		expect([first.files.includes(join(directory, edited)), first.missing, (await load()).hit])
 			.toEqual([true, [], true])
 		writeFileSync(join(directory, edited), text)
+		expect((await load()).hit)
+			.toBe(false)
+	}, 120_000)
+
+	it.each<[string, { imported: string, options?: object, files: Record<string, string>, edited: string }]>([
+		['imported with a query', {
+			imported: './text.json?raw',
+			files: { 'types.d.ts': 'declare module \'*?raw\' {\n\tconst text: string\n\texport default text\n}\n', 'text.json': '"first"' },
+			edited: 'text.json',
+		}],
+		['imported by an ES module of Node', {
+			imported: './text.json',
+			options: { module: 'nodenext', moduleResolution: 'nodenext', resolveJsonModule: false },
+			files: { 'types.d.ts': 'declare module \'*.json\' {\n\tconst text: string\n\texport default text\n}\n', 'text.json': '"first"' },
+			edited: 'text.json',
+		}],
+		['behind an alias that a declaration names', {
+			imported: '#text',
+			files: { 'types.d.ts': 'declare module \'#text\' {\n\tconst text: string\n\texport default text\n}\n', 'package.json': '{ "type": "module", "imports": { "#text": "./text.js" } }', 'text.js': 'export default "first"\n' },
+			edited: 'text.js',
+		}],
+		['behind an alias that a pattern names', {
+			imported: '#text',
+			files: { 'types.d.ts': 'declare module \'#*\' {\n\tconst text: string\n\texport default text\n}\n', 'package.json': '{ "type": "module", "imports": { "#text": "./text.md" } }', 'text.md': 'first' },
+			edited: 'text.md',
+		}],
+		['behind an alias that a pattern names, imported by an ES module of Node', {
+			imported: '#text',
+			options: { module: 'nodenext', moduleResolution: 'nodenext' },
+			files: { 'types.d.ts': 'declare module \'#*\' {\n\tconst text: string\n\texport default text\n}\n', 'package.json': '{ "type": "module", "imports": { "#text": "./text.md" } }', 'text.md': 'first' },
+			edited: 'text.md',
+		}],
+		['imported by untyped JavaScript, by a condition for ES modules', {
+			imported: './text.js',
+			options: { module: 'nodenext', moduleResolution: 'nodenext' },
+			files: {
+				'package.json': '{ "type": "module", "imports": { "#deep": { "import": "./deep.js", "require": "./other.cjs" } } }',
+				'text.js': 'export { default } from "#deep"\n',
+				'other.cjs': 'module.exports = "other"\n',
+				'deep.js': 'export default "first"\n',
+			},
+			edited: 'deep.js',
+		}],
+		['without an extension, imported by an ES module of Node', {
+			imported: './TEXT',
+			options: { module: 'nodenext', moduleResolution: 'nodenext' },
+			files: { 'types.d.ts': 'declare module \'*TEXT\' {\n\tconst text: string\n\texport default text\n}\n', 'TEXT': 'first' },
+			edited: 'TEXT',
+		}],
+		['without an extension, behind an alias', {
+			imported: 'files/TEXT',
+			options: { paths: { 'files/*': ['./*'], '@deviltea/widget-core': [resolve(repositoryRoot, 'packages/core/dist/index.d.mts')] } },
+			files: { 'types.d.ts': 'declare module \'*TEXT\' {\n\tconst text: string\n\texport default text\n}\n', 'TEXT': 'first' },
+			edited: 'TEXT',
+		}],
+		['of the JavaScript beside a declaration', {
+			imported: './text.js',
+			files: { 'text.d.ts': 'declare const text: string\nexport default text\n', 'text.js': 'export { default } from "./deep.js"\nimport "./optional.js"\n', 'deep.js': 'export default "first"\n' },
+			edited: 'deep.js',
+		}],
+		['of the JavaScript of a package that keeps its types apart', {
+			imported: '#package',
+			files: {
+				'package.json': '{ "type": "module", "imports": { "#package": { "types": "./types/index.d.ts", "import": "./dist/index.js" } } }',
+				'types/index.d.ts': 'declare const text: string\nexport default text\n',
+				'dist/index.js': 'export { default } from "./deep.js"\n',
+				'dist/deep.js': 'export default "first"\n',
+			},
+			edited: 'dist/deep.js',
+		}],
+	])('generates again when a file changes, %s', async (_name, { imported, options, files, edited }) => {
+		const { directory, system } = writableSystem()
+		const config = JSON.parse(readFileSync(join(directory, 'tsconfig.json'), 'utf8')) as { compilerOptions: object }
+		writeFileSync(join(directory, 'tsconfig.json'), JSON.stringify({ compilerOptions: { ...config.compilerOptions, ...options } }))
+		writeFileSync(join(directory, 'package.json'), '{ "type": "module" }')
+		for (const [file, content] of Object.entries(files)) {
+			mkdirSync(dirname(join(directory, file)), { recursive: true })
+			writeFileSync(join(directory, file), content)
+		}
+		writeFileSync(system.module, `${'types.d.ts' in files ? '/// <reference path="./types.d.ts" />\n' : ''}${readFileSync(system.module, 'utf8')
+			.replace('./labels', './labels.js')}export { default as text } from '${imported}'\n`)
+		const load = () => createDocsCache({ cacheDir: join(directory, 'cache'), root: directory, runtime: false })
+			.load('badge', system)
+		const first = await load()
+		expect([first.files.includes(join(directory, edited)), first.missing, (await load()).hit])
+			.toEqual([true, [], true])
+		writeFileSync(join(directory, edited), files[edited]!.replace('first', 'second'))
 		expect((await load()).hit)
 			.toBe(false)
 	}, 120_000)
@@ -965,6 +1053,7 @@ describe('the watchers of widgetDocs in a dev server', () => {
 				.toEqual(['first'])
 			const files = Object.fromEntries(['tsconfig.json', 'labels.ts', 'system.ts', 'size/index.ts', 'first/index.ts'].map(name => [name, readFileSync(join(directory, name), 'utf8')]))
 			rmSync(directory, { recursive: true })
+			await settle()
 			mkdirSync(join(directory, 'size'), { recursive: true })
 			mkdirSync(join(directory, 'first'))
 			for (const [name, text] of Object.entries(files))
@@ -985,6 +1074,78 @@ describe('the watchers of widgetDocs in a dev server', () => {
 		expect(invalidated)
 			.not
 			.toHaveBeenCalled()
+	}, 120_000)
+
+	it('leave the other files of a directory outside the root to Vite', async () => {
+		const { directory, server, fields, invalidated } = await serveOutside()
+		const other = join(directory, 'other.ts')
+		writeFileSync(other, 'export default "old"\n')
+		const seen = new Set<string>()
+		server.watcher.on('all', (event, file) => seen.add(`${event} ${relative(directory, file)}`))
+		try {
+			await fields()
+			// What another plugin, or an import of the application, does.
+			server.watcher.add(directory)
+			await settle()
+			invalidated.mockClear()
+			writeFileSync(other, 'export default "new"\n')
+			writeFileSync(join(directory, 'added.ts'), '')
+			await vi.waitFor(() => expect([...seen])
+				.toEqual(expect.arrayContaining(['change other.ts', 'add added.ts'])), { timeout: 10_000, interval: 100 })
+			expect(invalidated)
+				.not
+				.toHaveBeenCalled()
+		}
+		finally {
+			await server.close()
+		}
+	}, 120_000)
+
+	it('see a tsconfig created that another one extends', async () => {
+		const { directory, server, fields, invalidated } = await serveOutside()
+		writeFileSync(join(directory, 'tsconfig.json'), readFileSync(join(directory, 'tsconfig.json'), 'utf8')
+			.replace('{', '{"extends":"./later.json",'))
+		try {
+			await fields()
+			await settle()
+			invalidated.mockClear()
+			writeFileSync(join(directory, 'later.json'), '{}')
+			await vi.waitFor(() => expect(invalidated)
+				.toHaveBeenCalled(), { timeout: 10_000, interval: 100 })
+		}
+		finally {
+			await server.close()
+		}
+	}, 120_000)
+
+	it.each(['did not exist', 'was deleted and made again'])('see a file created in a directory that %s', async (history) => {
+		const { directory, server, fields } = await serveOutside()
+		const config = join(directory, 'tsconfig.json')
+		const { compilerOptions } = JSON.parse(readFileSync(config, 'utf8')) as { compilerOptions: { paths: object } }
+		writeFileSync(config, JSON.stringify({ compilerOptions: { ...compilerOptions, paths: { ...compilerOptions.paths, 'sizes/*': ['./over/deep/*', './*'] } } }))
+		writeFileSync(join(directory, 'system.ts'), readFileSync(join(directory, 'system.ts'), 'utf8')
+			.replace('./size', 'sizes/size'))
+		try {
+			if (history === 'was deleted and made again')
+				mkdirSync(join(directory, 'over/deep'), { recursive: true })
+			expect(await fields())
+				.toEqual(['first'])
+			if (history === 'was deleted and made again') {
+				rmSync(join(directory, 'over'), { recursive: true })
+				await settle()
+				mkdirSync(join(directory, 'over/deep'), { recursive: true })
+				await settle()
+				expect(await fields())
+					.toEqual(['first'])
+			}
+			mkdirSync(join(directory, 'over/deep'), { recursive: true })
+			writeFileSync(join(directory, 'over/deep/size.ts'), 'export interface Size {\n\tsecond?: string\n}\n')
+			await vi.waitFor(async () => expect(await fields())
+				.toEqual(['second']), { timeout: 20_000, interval: 100 })
+		}
+		finally {
+			await server.close()
+		}
 	}, 120_000)
 
 	it('are not opened again by a load that ends after the server was closed', async () => {

@@ -281,11 +281,24 @@ function failedLookupsOf(result: object): string[] {
 		.filter(location => !isNodeModules(location))
 }
 
+/**
+ * The first file that one of `names` stands for, each a path as an import writes it, also with a query (`./text.md?raw`),
+ * or a location where TypeScript looked for its types: `text.md.ts` and `text.d.md.ts` for `text.md`.
+ */
+function fileAsWritten(names: readonly string[]): string | undefined {
+	return names.flatMap(name => [name, name.replace(/\.ts$/, ''), name.replace(/\.d(\.[^./\\]+)\.ts$/, '$1')])
+		.flatMap(name => [name, name.replace(/[?#][^/\\]*$/, '')])
+		.find(isFile)
+}
+
 interface Imports {
 	missing: string[]
 	absent: string[]
-	/** The files outside `node_modules` that are imported and that the program has no source of, with what they import. */
-	untyped: string[]
+	/**
+	 * The files outside `node_modules` that the program has no source of and that its files import, with what these
+	 * import: files without types, and the JavaScript that a declaration file describes.
+	 */
+	others: string[]
 	/** Whether an import now finds a file that was written while the program was built. */
 	changed: boolean
 }
@@ -296,41 +309,51 @@ interface Imports {
  * unresolved bare import that only looked under `node_modules` is not listed: an install that adds the package changes
  * the lockfile or the installed state. A `/// <reference path>` is an import here.
  *
- * In the order TypeScript looks (`cfg.ts` before `cfg.d.ts`): of several paths in one directory that do not exist, Vite's
- * watcher notices the creation of the first one only. So the `package.json` files come last: a bare import looks for one
- * in the directory of every module.
+ * In the order TypeScript looks (`cfg.ts` before `cfg.d.ts`): of several paths in one directory that do not exist, the
+ * watcher of a watched build notices the creation of the first one only. So the `package.json` files come last: a bare
+ * import looks for one in the directory of every module.
  */
 function readImports(program: ts.Program, compilerOptions: ts.CompilerOptions, builtAfter: number): Imports {
 	let changed = false
-	const untyped = new Set<string>()
-	/** An import that is resolved finds `location`. */
+	const others = new Set<string>()
+	/** An import finds `location`: a file the program read or, when it has no types or is what runs, another one. */
 	const find = (location: string): void => {
 		const file = resolve(location)
-		if (program.getSourceFile(location) !== undefined || isNodeModules(file))
+		if (isNodeModules(file))
 			return
-		// A file that was written while the program was built, which looked before, or one it has no types for.
-		if ((statOf(file)?.ctimeMs ?? 0) >= builtAfter)
+		if (program.getSourceFile(location) === undefined)
+			others.add(file)
+		const runtimeFile = runtimeFileOf(file)
+		if (runtimeFile !== null && isFile(runtimeFile))
+			others.add(runtimeFile)
+	}
+	/** Like {@link find}, for what TypeScript found: it is not what the program did when it was written since, which looked before. */
+	const findTyped = (location: string): void => {
+		if (program.getSourceFile(location) === undefined && !isNodeModules(resolve(location)) && (statOf(location)?.ctimeMs ?? 0) >= builtAfter)
 			changed = true
-		untyped.add(file)
+		find(location)
 	}
 	const ambient = new Set(program.getTypeChecker()
 		.getAmbientModules()
 		.map(symbol => symbol.name.replace(/^"|"$/g, '')))
 	const cache = ts.createModuleResolutionCache(program.getCurrentDirectory(), name => name, compilerOptions)
+	// Resolves to what runs instead of to its types. Not in the public typings; editors use it to go to a definition's source.
+	const runtimeOptions: ts.CompilerOptions = { ...compilerOptions, noDtsResolution: true, allowJs: true, resolveJsonModule: true }
+	const runtimeCache = ts.createModuleResolutionCache(program.getCurrentDirectory(), name => name, runtimeOptions)
 	const missing = new Set<string>()
 	const absent = new Set<string>()
 	const patterns = [...ambient].filter(name => name.includes('*'))
 		.map(name => name.split('*') as [string, string])
-	const visit = (file: string, text: string, mode: ts.ResolutionMode): void => {
+	const visit = (file: string, text: string, mode: ts.ResolutionMode, unresolved: Set<string>): void => {
 		const { importedFiles, referencedFiles, typeReferenceDirectives } = ts.preProcessFile(text, true, true)
 		for (const { fileName: reference } of referencedFiles) {
 			const path = resolve(dirname(file), reference)
 			const locations = /\.[cm]?[jt]sx?$/.test(path) ? [path] : ['.ts', '.tsx', '.d.ts'].map(extension => path + extension)
 			const found = locations.findIndex(isFile)
 			if (found !== -1)
-				find(locations[found]!)
+				findTyped(locations[found]!)
 			for (const location of found === -1 ? locations : locations.slice(0, found))
-				(found === -1 ? missing : absent).add(location)
+				(found === -1 ? unresolved : absent).add(location)
 		}
 		// A relative one (`/// <reference types="./globals" />`): any other names a package.
 		for (const { fileName: reference } of typeReferenceDirectives) {
@@ -339,47 +362,52 @@ function readImports(program: ts.Program, compilerOptions: ts.CompilerOptions, b
 			const result = ts.resolveTypeReferenceDirective(reference, file, compilerOptions, ts.sys)
 			const found = result.resolvedTypeReferenceDirective?.resolvedFileName
 			if (found !== undefined)
-				find(found)
+				findTyped(found)
 			for (const location of failedLookupsOf(result))
-				(found === undefined ? missing : absent).add(location)
+				(found === undefined ? unresolved : absent).add(location)
 		}
 		for (const { fileName: specifier } of importedFiles) {
-			if (ambient.has(specifier))
-				continue
+			const isPath = specifier.startsWith('.') || specifier.startsWith('/')
 			const result = ts.resolveModuleName(specifier, file, compilerOptions, ts.sys, cache, undefined, mode)
 			const failed = failedLookupsOf(result)
-			const isPath = specifier.startsWith('.') || specifier.startsWith('/')
-			// A file TypeScript has no types for (`text.json` without `resolveJsonModule`): it looked for `text.json.ts`.
-			const asWritten = failed.filter(location => location.endsWith('.ts'))
-				.map(location => location.slice(0, -'.ts'.length))
-				.find(isFile)
-			const found = result.resolvedModule?.resolvedFileName ?? asWritten
-			if (found !== undefined)
-				find(found)
+			const typed = result.resolvedModule?.resolvedFileName
+			const run = ts.resolveModuleName(specifier, file, runtimeOptions, ts.sys, runtimeCache, undefined, mode).resolvedModule?.resolvedFileName
+				?? fileAsWritten(isPath ? [resolve(dirname(file), specifier)] : failed)
+			if (typed !== undefined)
+				findTyped(typed)
+			if (run !== undefined)
+				find(run)
+			// `declare module 'name'` comes before any file.
+			if (ambient.has(specifier))
+				continue
 			// `declare module '*.css'` types an import that has no file; one that is created comes first.
-			const isResolved = found !== undefined
+			const isResolved = typed !== undefined || run !== undefined
 				|| patterns.some(([start, end]) => specifier.length >= start.length + end.length && specifier.startsWith(start) && specifier.endsWith(end))
 			if (!isResolved && failed.length === 0 && isPath)
 				failed.push(resolve(dirname(file), specifier))
 			// A bare import looks for a `package.json` above the module, for a package that imports itself by its name.
 			for (const location of failed)
-				(isResolved || (!isPath && isManifest(location)) ? absent : missing).add(location)
+				(isResolved || (!isPath && isManifest(location)) ? absent : unresolved).add(location)
 		}
 	}
 	for (const sourceFile of program.getSourceFiles()) {
 		const file = resolve(sourceFile.fileName)
-		if (!isNodeModules(file) && !program.isSourceFileDefaultLibrary(sourceFile))
-			visit(file, sourceFile.text, sourceFile.impliedNodeFormat)
+		if (!isNodeModules(file) && !program.isSourceFileDefaultLibrary(sourceFile)) {
+			// Also one whose import is resolved here in another way than by the program.
+			find(file)
+			visit(file, sourceFile.text, sourceFile.impliedNodeFormat, missing)
+		}
 	}
-	// JavaScript the program has no source of imports more; the set grows while it is walked.
-	for (const file of untyped) {
-		if (/\.[cm]?jsx?$/.test(file))
-			visit(file, ts.sys.readFile(file) ?? '', ts.getImpliedNodeFormatForFile(file, cache.getPackageJsonInfoCache(), ts.sys, compilerOptions))
+	// These import more; the set grows while it is walked. What JavaScript imports may be missing for good (an optional
+	// module), so that does not prevent caching.
+	for (const file of others) {
+		if (/\.[cm]?[jt]sx?$/.test(file))
+			visit(file, ts.sys.readFile(file) ?? '', ts.getImpliedNodeFormatForFile(file, cache.getPackageJsonInfoCache(), ts.sys, compilerOptions), absent)
 	}
 	const inOrder = (locations: ReadonlySet<string>): string[] => {
 		return [...[...locations].filter(location => !isManifest(location)), ...[...locations].filter(isManifest)]
 	}
-	return { missing: inOrder(missing), absent: inOrder(absent), untyped: [...untyped], changed }
+	return { missing: inOrder(missing), absent: inOrder(absent), others: [...others], changed }
 }
 
 /** Where a `tsconfig.json` nearer to `modulePath` than `tsconfigPath` would be found first. */
@@ -423,7 +451,7 @@ interface Inputs {
 }
 
 /** The input files of a program that was just built, for which TypeScript `read` these files besides the sources. */
-function readInputs(program: ts.Program, config: ProgramConfig, untyped: readonly string[], read: ReadonlyMap<string, string | undefined>): Inputs {
+function readInputs(program: ts.Program, config: ProgramConfig, others: readonly string[], read: ReadonlyMap<string, string | undefined>): Inputs {
 	const contents = new Map<string, string>()
 	const stamps = new Map<string, string>()
 	let changed = false
@@ -431,10 +459,9 @@ function readInputs(program: ts.Program, config: ProgramConfig, untyped: readonl
 		// Before the content: a write in between makes the stamp an old one.
 		stamps.set(file, stampOf(file))
 		try {
-			// Read like the program did, which knows more encodings.
-			const before = source ?? read.get(file)
-			if (before !== undefined)
-				changed ||= before !== ts.sys.readFile(file)
+			// Read like the program did, which knows more encodings, and may have found no file yet.
+			if (source !== undefined || read.has(file))
+				changed ||= (source ?? read.get(file)) !== ts.sys.readFile(file)
 			contents.set(file, source ?? readText(file))
 		}
 		catch {
@@ -448,16 +475,9 @@ function readInputs(program: ts.Program, config: ProgramConfig, untyped: readonl
 		if (!isNodeModules(file))
 			add(file, sourceFile.text)
 	}
-	for (const file of [...untyped, ...config.configFiles]) {
+	for (const file of [...others, ...config.configFiles]) {
 		if (!isNodeModules(file))
 			add(file)
-	}
-	// The run-time JavaScript of a declaration file the program read (a workspace package's `dist`): the runtime
-	// cross-check imports it.
-	for (const file of [...contents.keys()]) {
-		const runtimeFile = runtimeFileOf(file)
-		if (runtimeFile !== null && !contents.has(runtimeFile) && existsSync(runtimeFile))
-			add(runtimeFile)
 	}
 	// The `package.json` that decides how each file is resolved and loaded (`exports`, `type`, `imports`).
 	const packageJsons = new Map<string, string | null>()
@@ -558,10 +578,10 @@ export function createDocsCache(options: DocsCacheOptions): DocsCache {
 		const config = readProgramConfig(extractOptions, readFile)
 		const program = createExtractionProgramWith(extractOptions, config, sourceFiles, readFile)
 		// Looked up before the module is imported, which may take long: a file created since the program was built is one it did not read.
-		const { missing, absent, untyped, changed: found } = readImports(program, config.compilerOptions, startedAt)
+		const { missing, absent, others, changed: found } = readImports(program, config.compilerOptions, startedAt)
 		if (system.tsconfig === undefined)
 			absent.push(...nearerConfigFiles(modulePath, config.tsconfigPath))
-		const { contents, stamps, changed: edited } = readInputs(program, config, untyped, read)
+		const { contents, stamps, changed: edited } = readInputs(program, config, others, read)
 		const changed = edited || found || absent.some(isFile)
 		for (const location of [...missing, ...absent])
 			stamps.set(location, stampOf(location))
