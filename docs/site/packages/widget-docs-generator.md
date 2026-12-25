@@ -142,12 +142,13 @@ export function describeWidget(type: string): string {
   plugin, its config, slots and Events, and the config schema. It is meant for an application that bundles the docs.
   Declare it with `@deviltea/widget-docs-generator/virtual-widget-docs-slim` instead (a project references one of the
   two declarations, since both type `virtual:widget-docs/*`).
-- **Dev, build and Vitest.** The plugin works in all three. In dev, an edit to an input of a System (see **Cache**) invalidates its
-  virtual module, and its importers update. The creation of a file that changes what one of its imports finds invalidates
-  the module too, without an update: reload the page.
+- **Dev, build and Vitest.** The plugin works in all three. In dev, an edit to an input file of a System (see **Cache**)
+  invalidates its virtual module, and its importers update. Deleting an input, moving its directory, or creating a file
+  that changes what an import finds invalidates the module too, without an update: reload the page. After an install,
+  restart the server: the lockfile and the installed state are only read when the docs are generated.
 - **Cache.** Generated docs are cached under `node_modules/.cache/widget-docs/`. A hit builds no TypeScript program and
-  imports nothing. The key covers the System's sources and every file they import outside `node_modules`, the
-  tsconfig files, the lockfile and installed state, and the generator itself. It does not cover what a module reads when
+  imports nothing. The key covers the System's sources and every file they import or load outside `node_modules` (a linked
+  workspace package is outside), the tsconfig files, the lockfile and installed state, and the generator itself. It does not cover what a module reads when
   it runs, such as a description from a text file or an environment variable. Delete the directory to clear it;
   `WIDGET_DOCS_CACHE=off` bypasses it.
 - **Regeneration.** After an edit, the dev server parses only the files whose text changed: it keeps the parsed
@@ -290,7 +291,7 @@ wrote `widget-plugin-authoring`; it no longer does.
 - A recursive type without a name of its own (such as Core's `JsonValue`) is untyped in the full profile and JSON text
   in the flat form.
 - A tuple keeps only the union of its element types; the excerpt of an interface that `extends` another does not
-  include the base; a type nested deeper than 16 levels becomes untyped.
+  include the base; a type nested deeper than 16 levels inside one named type becomes untyped.
 - In a union of a string and an untyped or recursive type, both are strings in the flat form. When the string comes
   first, the JSON text a model writes for the other stays a string; `treeToFlat` writes such a value as it is, which
   converts back but does not fit the LLM schema. When the string comes second, a string that is itself JSON text of a
