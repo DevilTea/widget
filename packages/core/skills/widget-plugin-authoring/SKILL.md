@@ -204,7 +204,8 @@ runtime.dispose()
   member and field docs for every field, so nothing is left undocumented by accident.
 - `.config({ description, raw, resolved, validate, resolve })`: `validate` always runs and reports problems with
   `ctx.addDiagnostic({ message, path, reason, details })`; `resolve` turns the raw config into the resolved one (and is
-  called with `null` when validation failed). Validation fails when `validate` returns `false` or reports any
+  called with `null` when validation failed). `resolve` must depend only on the raw config: a compile takes an unchanged
+  raw config to have the same resolved one. Validation fails when `validate` returns `false` or reports any
   diagnostic, even if it then returns `true`: a diagnostic is never a warning. A rejected config is the Blueprint
   diagnostic `invalid-widget-config`.
 - `.slots({ name: { description, validateStructure? } })`: one complete map, every declared slot present.

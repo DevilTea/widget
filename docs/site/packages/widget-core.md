@@ -1607,8 +1607,9 @@ and it must have no side effects.
   earlier result instead of calling `registerDeps` again. It does so only when
   the member's plugin, the node's resolved config and every fact the call read
   through `widget`, `blueprint` and `slot` are unchanged since that call. The
-  config's `resolve` is pure, so an unchanged raw config counts as an unchanged
-  resolved config; Core does not compare the resolved values.
+  config's `resolve` is pure, so an unchanged raw config that `validate` still
+  accepts (or still rejects) counts as an unchanged resolved config; Core does
+  not compare the resolved values.
 - So do not count the calls, and do not keep state from one call to the next.
   `registerDeps` is called at least once for every member of a Blueprint that is
   compiled without an earlier one, such as the first compile of a source.

@@ -7,7 +7,10 @@
  *
  * - Its own node through `widget`, `slot` and `config`, and every node of that node's subtree through the facade's
  *   `source` and `slots`. A facade's content is a function of the node's source subtree and the System (`resolve`
- *   is pure normalization), so the record keys on the node's source object. A `SourcePatch` is copy-on-write: an
+ *   is pure normalization) but for `validate`, which nothing requires to be pure (it may ask a registry the host fills
+ *   later) and which decides whether a config is resolved or replaced by `null`. So the record keys on the node's
+ *   source object, and a compile in which a config of an unchanged source has another outcome reuses nothing
+ *   ({@link configsHold}). A `SourcePatch` is copy-on-write: an
  *   unchanged subtree keeps its object, and a changed one gets a new object on every node of its path to the root.
  * - What `blueprint` answers: `getWidget`, `getParent` and `getLocation` reach nodes outside the subtree, so each
  *   answer is a recorded fact, its nodes named by their source objects. `root` is the whole tree, whose object every
@@ -54,6 +57,8 @@ export type CallFacts = unknown[]
 export interface NodeRecord {
 	/** The node of this source object in the compile that made the record. */
 	readonly nodeId: InternalNodeId
+	/** Its raw config where `validate` accepted it, else `null`. */
+	readonly rawConfig: unknown
 	readonly results: unknown[]
 	readonly facts: (CallFacts | null | undefined)[]
 }
@@ -78,9 +83,19 @@ export function indexNodesBySource(nodes: readonly WorkingNode[]): ReuseRecords 
 			continue
 		if (bySource.has(source))
 			return null
-		bySource.set(source, { nodeId: node.nodeId, results: [], facts: [] })
+		bySource.set(source, { nodeId: node.nodeId, rawConfig: node.rawConfig, results: [], facts: [] })
 	}
 	return bySource
+}
+
+/** Whether `validate` accepts and rejects the configs of the nodes both compiles have as it did in the previous one. */
+export function configsHold(previous: ReuseRecords, next: ReuseRecords): boolean {
+	for (const [source, record] of next) {
+		const earlier = previous.get(source)
+		if (earlier !== undefined && !Object.is(earlier.rawConfig, record.rawConfig))
+			return false
+	}
+	return true
 }
 
 /**
@@ -97,6 +112,11 @@ export function copyOfData(value: unknown): object | null {
 	catch {
 		return null
 	}
+}
+
+/** Another copy of a recorded one, for `on`. What it throws is the engine's: a host that is out of stack must see that. */
+export function copyOfRecorded(data: object): object {
+	return copy(data, new Map())!
 }
 
 function copy(value: unknown, copies: Map<object, object>): object | null {

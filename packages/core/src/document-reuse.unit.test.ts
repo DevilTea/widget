@@ -473,6 +473,56 @@ describe('a WidgetDocument that reuses registerDeps results', () => {
 		}
 	})
 
+	it('compiles like from scratch when `validate` answers otherwise about a config that a patch left as it was', () => {
+		// `validate` need not be pure: here it asks a registry that the host fills later. `far` reads the config of a
+		// widget outside its subtree.
+		const known = new Set<string>()
+		const picky = (createWidgetPlugin('picky')
+			.description(description)
+			.interfaces<any>() as any)
+			.config({
+				description,
+				raw: { fields: { of: { description } } },
+				resolved: { fields: { of: { description } } },
+				validate: (input: any) => input === null || known.has(input.of),
+				resolve: (raw: any) => ({ of: raw?.of ?? 'fallback' }),
+			})
+			.state((state: any) => state.v(number))
+			.properties((properties: any) => properties
+				.shown({
+					description,
+					registerDeps: ({ dep, config }: any) => ({ v: dep.widget(config.of).state.get('v') }),
+					compute: () => 0,
+				})
+				.far({
+					description,
+					registerDeps: ({ blueprint, dep }: any) => ({ [`p ${JSON.stringify(blueprint.getWidget('p').rawConfig)}`]: dep.widget('real').state.get('v') }),
+					compute: () => 0,
+				}))
+			.done()
+		const pickySystem = createWidgetSystem({ plugins: [box, leaf, picky] } as never) as any
+		const document = createWidgetDocument({
+			system: pickySystem,
+			source: { id: 'r', type: 'box', slots: { items: [
+				{ id: 'p', type: 'picky', config: { of: 'real' } },
+				{ id: 'q', type: 'picky' },
+				{ id: 'fallback', type: 'leaf' },
+				{ id: 'real', type: 'leaf' },
+				{ id: 'x', type: 'leaf' },
+			] } },
+		})
+		for (const change of [() => known.add('real'), () => known.delete('real'), () => known.add('real')]) {
+			change()
+			expect(document.applyPatch([{ op: 'add', path: '/slots/items/4/meta', value: [known.size] }]).ok)
+				.toBe(true)
+			const blueprint = document.getSnapshot().blueprint
+			expect(blueprint.status)
+				.toBe(known.has('real') ? 'valid' : 'invalid')
+			expect(observe(blueprint))
+				.toEqual(observe(pickySystem.createBlueprint(blueprint.source)))
+		}
+	})
+
 	it('calls registerDeps again for a result that holds a refinement, or a watcher result that is no data, even where a patch did not reach', () => {
 		calls.clear()
 		const document = createWidgetDocument({

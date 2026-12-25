@@ -24,7 +24,7 @@ import { compiledDependencyBrand, isCompiledDependency } from '../internal/contr
 import { readWidgetPluginDefinition } from '../plugin'
 import { assertSyncValue } from '../runtime/sync'
 import { dependencyDiagnostic, sharedWidgetLocation, widgetLocation } from './diagnostics'
-import { copyOfData, factsHold, indexNodesBySource } from './reuse'
+import { configsHold, copyOfData, copyOfRecorded, factsHold, indexNodesBySource } from './reuse'
 
 /** What {@link resolveDependencies}'s `earlierResult` returns when no earlier result holds. */
 const NOT_REUSED: unique symbol = Symbol('not reused')
@@ -367,7 +367,8 @@ export function resolveDependencies(
 
 	// Reuse of earlier `registerDeps` results (`reuse.ts`): `next` is `null` when this compile neither records nor reuses.
 	const next: ReuseRecords | null = reuse === undefined ? null : indexNodesBySource(nodes)
-	const previous = next === null ? null : reuse!.previous
+	const earlierRecords = next === null ? null : reuse!.previous
+	const previous = earlierRecords !== null && configsHold(earlierRecords, next!) ? earlierRecords : null
 	if (reuse !== undefined)
 		reuse.next = next
 	const recorder = compileFacade.recorder
@@ -535,7 +536,7 @@ export function resolveDependencies(
 			const called = rawDeps === NOT_REUSED
 			if (!called) {
 				// `on` may edit what it gets, and the record is for the next compile.
-				rawDeps = copyOfData(rawDeps)
+				rawDeps = copyOfRecorded(rawDeps as object)
 			}
 			else {
 				rawDeps = watcherDefinition.registerDeps(registerDepsContext(
