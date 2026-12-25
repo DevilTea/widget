@@ -546,7 +546,7 @@ describe('an exception thrown out of the outermost operation\'s release', () => 
 })
 
 describe('state inspection listeners that write the State they observe', () => {
-	it.each([1, 2, 3])('are stopped, however many observe it (%i)', (listeners) => {
+	it.each([1, 2, 3])('are stopped, however many observe it (%i)', async (listeners) => {
 		const chain = createChain(1)
 		const n = chain.link(0).state.n
 		const observed = chain.inspectState(0)
@@ -569,6 +569,12 @@ describe('state inspection listeners that write the State they observe', () => {
 		// One notification of the host's own write each, and at most the limit of those that listeners caused.
 		expect(calls)
 			.toBeLessThanOrEqual(listeners * (MAX_NOTIFICATIONS_PER_CALL + 1))
+		await new Promise(resolve => setTimeout(resolve))
+		// One listener nests until the stack ends, which ends it; several go on until the limit does, and that is reported.
+		const limits = reported.filter(error => String(error)
+			.includes('the inspection of State "n" of widget "l0"'))
+		expect(limits.length)
+			.toBe(listeners === 1 ? 0 : 1)
 		// The last write of all may be the one that ran out of stack.
 		expect([next, next - 1])
 			.toContain(n.get())

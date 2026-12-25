@@ -134,13 +134,16 @@ interface ListenerEntry {
 
 /** Whether a State inspection listener is running: what is published now was caused by one. */
 let notifyingInspection = false
+/** The State whose listener reached the limit, until the outermost publication reports it. */
+let limitedInspection: StateCell | null = null
 
 /**
  * Counts a notification that a State inspection listener caused, and returns whether `entry` may have it: at most
  * {@link MAX_NOTIFICATIONS_PER_CALL} within one host call, like a subscription's. These listeners run synchronously at
  * the write, so two of them that write what they observe nest until the engine's stack overflows, which is isolated at
  * every level before the next listener is called: without a limit the calls double with every level. A write that no
- * inspection listener made is not counted, however often a Method writes in one call.
+ * inspection listener made is not counted, however often a Method writes in one call. The limit is reached at the bottom of
+ * an exhausted stack, where a report would overflow too, so the outermost publication reports it.
  */
 function mayNotifyAgain(s: StateCell, entry: ListenerEntry): boolean {
 	const call = currentHostCall()
@@ -152,7 +155,7 @@ function mayNotifyAgain(s: StateCell, entry: ListenerEntry): boolean {
 		return false
 	if (++entry.notifications! <= MAX_NOTIFICATIONS_PER_CALL)
 		return true
-	reportListenerLimit('the inspection of State', s)
+	limitedInspection = s
 	return false
 }
 
@@ -252,6 +255,11 @@ function publishInspectionSnapshot(s: StateCell, value: unknown): void {
 	}
 	finally {
 		notifyingInspection = caused
+	}
+	if (!caused && limitedInspection !== null) {
+		const limited = limitedInspection
+		limitedInspection = null
+		reportListenerLimit('the inspection of State', limited)
 	}
 }
 
