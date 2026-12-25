@@ -1631,7 +1631,11 @@ and it must have no side effects.
   - a call whose result holds a refinement (`validate`), which can read the
     context after the call;
   - every call, while one object stands for two widgets in the source, or a
-    widget sits deeper than the JSON depth limit, and on the patch after.
+    widget sits deeper than the JSON depth limit, and on the patch after;
+  - every call, when `validate` accepts a config that the patch did not touch and
+    that it rejected before, or the reverse, or when the source of a widget that
+    the patch did not touch answers new objects for its children, as some Proxies
+    do.
 
   `system.createBlueprint`, `createBlueprintFromJson` and
   `blueprint.recompile` always call it.
@@ -2489,7 +2493,9 @@ notification:
   again for its own write, so its argument can be stale after it writes. It is
   called again when anything reads that member later in the same outermost
   call: another subscriber of it, a subscribed Property that depends on it, or a
-  plain `get()` from any listener. When the read comes after that call has
+  plain `get()` from any other listener. It is not when it read the member itself
+  after its write, which a second `set()` of a State it observes does too: then
+  only a later change of the member calls it. When the read comes after that call has
   returned (a `get()` by the host), the listener is called during a later call,
   on this Runtime or another: today a Method call, a `loadState()`, a `resetState()`, a write
   that notifies a subscriber, or a write that changes that member's diagnostics
