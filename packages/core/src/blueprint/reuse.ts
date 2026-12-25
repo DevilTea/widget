@@ -14,9 +14,12 @@
  *   committed patch replaces, so a call that reads it is never reused. `getChildren` and `getChildrenAt` answer from
  *   the subtree of their argument, which the call already reached through a recorded fact.
  *
- * A result is kept only when it is data: a refinement (`validate`) or an accessor is code the call left behind, which
- * can read the context after the call, where nothing records it, and which keeps the compile it came from alive (and
- * through its reused results every compile before it).
+ * A result is kept only when it is data: a refinement (`validate`), or an accessor of a watcher's result (whose raw
+ * result is kept for `on`), is code the call left behind, which can read the context after the call, where nothing
+ * records it, and which keeps the compile it came from alive (and through its reused results every compile before
+ * it). A Property's or Method's result is kept as the compiled tree, which its getters were read into while the call
+ * was recorded. A Proxy can pass for data; it keeps at most one earlier compile per watcher alive, since a watcher's
+ * raw result is kept only in the records, never in a Blueprint.
  *
  * Source objects name nodes only while each node has its own object and its facade does not depend on its
  * position, so a compile in which a source object stands for two nodes, repeats an ancestor or is cut off by
@@ -82,9 +85,19 @@ export function indexNodesBySource(nodes: readonly WorkingNode[]): ReuseRecords 
 
 /**
  * Whether a watcher's `registerDeps` result is data (see the comment at the top): its expressions carry no refinement,
- * and every container around them is a plain object or array of data properties.
+ * and every container around them is a plain object or array of data properties. A Proxy trap that throws makes it
+ * no data, so that the check never fails a compile that would succeed from scratch.
  */
 export function isPlainResult(value: unknown): boolean {
+	try {
+		return isData(value)
+	}
+	catch {
+		return false
+	}
+}
+
+function isData(value: unknown): boolean {
 	if (isDepExpression(value))
 		return readDepExpression(value).refinements.length === 0
 	if (value === null || typeof value !== 'object')
@@ -97,7 +110,7 @@ export function isPlainResult(value: unknown): boolean {
 		if (isArray && key === 'length')
 			continue
 		const descriptor = Object.getOwnPropertyDescriptor(value, key)!
-		if (!('value' in descriptor) || !isPlainResult(descriptor.value))
+		if (!('value' in descriptor) || !isData(descriptor.value))
 			return false
 	}
 	return true

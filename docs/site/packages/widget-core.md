@@ -1620,10 +1620,11 @@ and it must have no side effects.
   again. These run again on every patch:
   - a call that read `blueprint.root`, or named a widget by something other
     than its source object (an id that is no string, a child that is no object);
-  - a call whose result holds a refinement (`validate`) or a getter, which can
-    read the context after the call;
+  - a call whose result holds a refinement (`validate`), and a watcher whose
+    result holds a getter or a container that is no plain object or array: that
+    code can read the context after the call;
   - every call, while one object stands for two widgets in the source, or a
-    widget sits deeper than the JSON depth limit.
+    widget sits deeper than the JSON depth limit, and on the patch after.
 
   `system.createBlueprint`, `createBlueprintFromJson` and
   `blueprint.recompile` always call it.
