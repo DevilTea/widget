@@ -2,7 +2,7 @@ import type { HmrContext, Plugin, ViteDevServer } from 'vite'
 import type { DocsSystem, RuntimeFacts, WidgetDocs, WidgetDocsSlim } from './index'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { inspectPlugin } from '@deviltea/widget-core/inspection'
@@ -277,11 +277,18 @@ describe('createDocsCache', () => {
 		const load = () => createDocsCache({ cacheDir: join(directory, 'cache'), root: directory, runtime: false })
 			.load('badge', system)
 		expect((await load()).missing)
-			.toEqual([join(directory, 'globals.d.ts')])
-		writeFileSync(join(directory, 'globals.d.ts'), 'interface Globals { a: 1 }\n')
+			.toEqual(expect.arrayContaining([join(directory, 'globals.d.ts'), join(directory, 'globals/index.d.ts')]))
+		mkdirSync(join(directory, 'globals'))
+		writeFileSync(join(directory, 'globals/index.d.ts'), 'interface Globals { a: 1 }\n')
 		const found = await load()
-		expect([found.hit, found.missing, found.files.includes(join(directory, 'globals.d.ts'))])
+		expect([found.hit, found.missing, found.files.includes(join(directory, 'globals/index.d.ts'))])
 			.toEqual([false, [], true])
+		expect((await load()).hit)
+			.toBe(true)
+		// Comes before the directory.
+		writeFileSync(join(directory, 'globals.d.ts'), 'interface Globals { a: 2 }\n')
+		expect((await load()).hit)
+			.toBe(false)
 		expect((await load()).hit)
 			.toBe(true)
 	}, 120_000)
@@ -413,12 +420,23 @@ describe('createDocsCache', () => {
 			['edited', directory => writeFileSync(join(directory, 'labels.ts'), 'export interface Label {\n\tlater: string\n}\n')],
 			['found by an import', directory => writeFileSync(join(directory, 'size.mts'), 'export type Size = string\n')],
 			['found by an import, a tsconfig', directory => writeFileSync(join(directory, 'src/tsconfig.json'), readFileSync(join(directory, 'tsconfig.json')))],
+			['edited, a tsconfig', directory => writeFileSync(join(directory, 'tsconfig.json'), readFileSync(join(directory, 'tsconfig.json'), 'utf8')
+				.replace('"strict":true', '"strict":true,"noUnusedLocals":true'))],
+			['edited, a tsconfig it extends', directory => writeFileSync(join(directory, 'base.json'), '{ "compilerOptions": { "noUnusedLocals": true } }')],
+			['edited, a package.json', directory => writeFileSync(join(directory, 'package.json'), '{ "type": "commonjs" }')],
 		])('is read again when it was %s right after the program was built', async (_name, change) => {
 			const { directory, system } = writableSystem()
 			mkdirSync(join(directory, 'src'))
 			writeFileSync(join(directory, 'size.d.mts'), 'export type Size = number\n')
+			writeFileSync(join(directory, 'base.json'), '{ "compilerOptions": {} }')
+			writeFileSync(join(directory, 'package.json'), '{ "type": "module" }')
+			writeFileSync(join(directory, 'tsconfig.json'), readFileSync(join(directory, 'tsconfig.json'), 'utf8')
+
+				.replace('{', `{"extends":${JSON.stringify(join(directory, 'base.json'))},`)
+				.replaceAll(/"bundler"|"esnext"/g, '"nodenext"')
+				.replace('"target":"nodenext"', '"target":"esnext"'))
 			writeFileSync(join(directory, 'src/system.ts'), `${readFileSync(system.module, 'utf8')
-				.replace('./labels', '../labels')}export type { Size } from '../size.mjs'\n`)
+				.replace('./labels', '../labels.js')}export type { Size } from '../size.mjs'\n`)
 			let programs = 0
 			const load = () => createDocsCache({
 				cacheDir: join(directory, 'cache'),
@@ -466,6 +484,47 @@ describe('createDocsCache', () => {
 				.toEqual([2, 1])
 		}, 120_000)
 	})
+
+	it.each<[string, Record<string, string>, string, string]>([
+		['a pattern', { 'types.d.ts': 'declare module \'*.json\' {\n\tconst text: string\n\texport default text\n}\n', 'text.json': '"first"' }, 'text.json', '"second"'],
+		['nothing', { 'text.txt': 'first' }, 'text.txt', 'second'],
+		['nothing, JavaScript', { 'text.js': 'export default "first"\n' }, 'text.js', 'export default "second"\n'],
+		['nothing, behind JavaScript', { 'text.js': 'export { default } from "./deep.js"\n', 'deep.js': 'export default "first"\n' }, 'deep.js', 'export default "second"\n'],
+	])('generates again when an imported file changes that %s types', async (_name, files, edited, text) => {
+		const { directory, system } = writableSystem()
+		for (const [file, content] of Object.entries(files))
+			writeFileSync(join(directory, file), content)
+		const imported = Object.keys(files)
+			.find(file => file.startsWith('text'))!
+		writeFileSync(system.module, `${'types.d.ts' in files ? '/// <reference path="./types.d.ts" />\n' : ''}${readFileSync(system.module, 'utf8')}export { default as text } from './${imported}'\n`)
+		const load = () => createDocsCache({ cacheDir: join(directory, 'cache'), root: directory, runtime: false })
+			.load('badge', system)
+		const first = await load()
+		expect([first.files.includes(join(directory, edited)), first.missing, (await load()).hit])
+			.toEqual([true, [], true])
+		writeFileSync(join(directory, edited), text)
+		expect((await load()).hit)
+			.toBe(false)
+	}, 120_000)
+
+	it('caches a System with an import of a package that is not installed, or by a condition for ES modules', async () => {
+		const { directory, system } = writableSystem()
+		writeFileSync(join(directory, 'only.d.ts'), 'export type Only = 1\n')
+		// The file of the other condition does not exist.
+		writeFileSync(join(directory, 'package.json'), '{ "type": "module", "imports": { "#only": { "import": "./only.d.ts", "require": "./other.d.ts" } } }')
+		writeFileSync(join(directory, 'tsconfig.json'), readFileSync(join(directory, 'tsconfig.json'), 'utf8')
+			.replaceAll(/"bundler"|"esnext"/g, '"nodenext"')
+			.replace('"target":"nodenext"', '"target":"esnext"'))
+		mkdirSync(join(directory, 'src'))
+		writeFileSync(join(directory, 'src/system.ts'), `${readFileSync(system.module, 'utf8')
+			.replace('./labels', '../labels.js')}export type { Only } from '#only'\nexport type { Other } from 'not-installed'\n`)
+		const load = () => createDocsCache({ cacheDir: join(directory, 'cache'), root: directory, runtime: false })
+			.load('badge', { ...system, module: join(directory, 'src/system.ts') })
+		expect((await load()).missing)
+			.toEqual([])
+		expect((await load()).hit)
+			.toBe(true)
+	}, 120_000)
 
 	it('caches a System with an import that only an ambient pattern types', async () => {
 		const { directory, system } = writableSystem()
@@ -828,6 +887,46 @@ describe('widgetDocs in a dev server with its real watcher', () => {
 })
 
 describe('the watchers of widgetDocs in a dev server', () => {
+	it('leave the other files of the project to Vite when the docs are loaded before its first scan', async () => {
+		const { directory: root, system } = writableSystem()
+		const directory = join(root, 'src/features/widgets')
+		mkdirSync(join(directory, 'parts'), { recursive: true })
+		mkdirSync(join(directory, 'labels'))
+		writeFileSync(join(directory, 'system.ts'), readFileSync(system.module, 'utf8'))
+		// TypeScript looks for `labels.ts` first, which does not exist.
+		writeFileSync(join(directory, 'labels/index.ts'), readFileSync(join(root, 'labels.ts'), 'utf8'))
+		const files = ['src/features/other.ts', 'src/features/widgets/view.ts', 'src/features/widgets/parts/button.ts']
+		for (const file of files)
+			writeFileSync(join(root, file), 'export default "old"\n')
+		const badge = { ...system, module: join(directory, 'system.ts') }
+		const cacheDir = join(root, 'cache')
+		// A hit, so that the load ends before the scan does.
+		await createDocsCache({ cacheDir, root, runtime: false })
+			.load('badge', badge)
+		const server = await createServer({
+			configFile: false,
+			root,
+			logLevel: 'silent',
+			appType: 'custom',
+			server: { middlewareMode: true, hmr: false, ws: false },
+			plugins: [widgetDocs({ systems: { badge }, cacheDir, runtime: false })],
+		})
+		try {
+			await server.ssrLoadModule('virtual:widget-docs/badge')
+			const seen = new Set<string>()
+			server.watcher.on('all', (event, file) => seen.add(`${event} ${relative(root, file)}`))
+			await new Promise(resolveTimer => setTimeout(resolveTimer, 1000))
+			for (const file of files)
+				writeFileSync(join(root, file), 'export default "new"\n')
+			writeFileSync(join(directory, 'added.ts'), '')
+			await vi.waitFor(() => expect([...seen])
+				.toEqual(expect.arrayContaining([...files.map(file => `change ${file}`), 'add src/features/widgets/added.ts'])), { timeout: 10_000, interval: 100 })
+		}
+		finally {
+			await server.close()
+		}
+	}, 120_000)
+
 	/**
 	 * A System outside Vite's root whose `./size` is `size/index.ts` until a `size.ts` is created. Vite's own watcher does
 	 * not see that: `first.ts` is the first file of the directory that does not exist.

@@ -63,8 +63,8 @@ const BUILT_IN_OBJECTS = new Set([
 	'BigUint64Array',
 ])
 
-function readPaths(tsconfigPath: string): Record<string, string[]> {
-	const { config, error } = ts.readConfigFile(tsconfigPath, ts.sys.readFile)
+function readPaths(tsconfigPath: string, readFile: ReadFile): Record<string, string[]> {
+	const { config, error } = ts.readConfigFile(tsconfigPath, readFile)
 	if (error !== undefined)
 		throw new Error(`Cannot read ${tsconfigPath}: ${ts.flattenDiagnosticMessageText(error.messageText, '\n')}`)
 	const paths = (config as { compilerOptions?: { paths?: Record<string, string[]> } }).compilerOptions?.paths ?? {}
@@ -72,6 +72,8 @@ function readPaths(tsconfigPath: string): Record<string, string[]> {
 	return Object.fromEntries(Object.entries(paths)
 		.map(([key, targets]) => [key, targets.map(target => resolve(base, target))]))
 }
+
+type ReadFile = (path: string) => string | undefined
 
 export interface ProgramConfig {
 	compilerOptions: ts.CompilerOptions
@@ -91,7 +93,7 @@ export interface ProgramConfig {
  * `tsconfig.app.json`.
  */
 
-export function readProgramConfig(options: Pick<ExtractOptions, 'modulePath' | 'tsconfigPath' | 'sourceTsconfigPath'>): ProgramConfig {
+export function readProgramConfig(options: Pick<ExtractOptions, 'modulePath' | 'tsconfigPath' | 'sourceTsconfigPath'>, readFile: ReadFile = ts.sys.readFile): ProgramConfig {
 	const modulePath = resolve(options.modulePath)
 	const tsconfigPath = options.tsconfigPath !== undefined
 		? resolve(options.tsconfigPath)
@@ -99,7 +101,7 @@ export function readProgramConfig(options: Pick<ExtractOptions, 'modulePath' | '
 	let compilerOptions: ts.CompilerOptions = { strict: true, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, target: ts.ScriptTarget.ESNext }
 	const configFiles: string[] = []
 	if (tsconfigPath !== undefined) {
-		const parsed = ts.getParsedCommandLineOfConfigFile(tsconfigPath, {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic: () => {} })
+		const parsed = ts.getParsedCommandLineOfConfigFile(tsconfigPath, {}, { ...ts.sys, readFile, onUnRecoverableConfigFileDiagnostic: () => {} })
 		if (parsed === undefined)
 			throw new Error(`Cannot parse ${tsconfigPath}.`)
 		compilerOptions = parsed.options
@@ -112,7 +114,7 @@ export function readProgramConfig(options: Pick<ExtractOptions, 'modulePath' | '
 	if (options.sourceTsconfigPath !== undefined) {
 		const sourceTsconfigPath = resolve(options.sourceTsconfigPath)
 		configFiles.push(sourceTsconfigPath)
-		compilerOptions = { ...compilerOptions, paths: { ...compilerOptions.paths, ...readPaths(sourceTsconfigPath) } }
+		compilerOptions = { ...compilerOptions, paths: { ...compilerOptions.paths, ...readPaths(sourceTsconfigPath, readFile) } }
 	}
 	return { compilerOptions, configFiles: [...new Set(configFiles.map(file => resolve(file)))], tsconfigPath }
 }
@@ -126,8 +128,11 @@ export function readProgramConfig(options: Pick<ExtractOptions, 'modulePath' | '
  * the package's API.
  */
 export interface SourceFileCache {
-	/** A compiler host for `compilerOptions` that returns the kept parse of a file whose text is unchanged. */
-	hostFor: (compilerOptions: ts.CompilerOptions) => ts.CompilerHost
+	/**
+	 * A compiler host for `compilerOptions` that returns the kept parse of a file whose text is unchanged. TypeScript reads
+	 * the other files (each `package.json`) through `readFile`.
+	 */
+	hostFor: (compilerOptions: ts.CompilerOptions, readFile?: ReadFile) => ts.CompilerHost
 	/** Keeps the parses of the files of `program` only. */
 	retain: (program: ts.Program) => void
 }
@@ -136,7 +141,7 @@ export function createSourceFileCache(): SourceFileCache {
 	let optionsKey: string | undefined
 	let parses = new Map<string, ts.SourceFile>()
 	return {
-		hostFor(compilerOptions) {
+		hostFor(compilerOptions, readFile = ts.sys.readFile) {
 			// `configFile` is the parsed tsconfig (a syntax tree with parent links); its content is in the other options.
 			const key = JSON.stringify(compilerOptions, (name, value: unknown) => name === 'configFile' ? undefined : value)
 			if (key !== optionsKey) {
@@ -146,6 +151,7 @@ export function createSourceFileCache(): SourceFileCache {
 			const base = ts.createCompilerHost(compilerOptions)
 			return {
 				...base,
+				readFile,
 				getSourceFile(fileName, languageVersionOrOptions, onError, shouldCreateNewSourceFile) {
 					const parseKey = typeof languageVersionOrOptions === 'object'
 						? `${fileName}\0${languageVersionOrOptions.languageVersion}:${languageVersionOrOptions.impliedNodeFormat}:${languageVersionOrOptions.jsDocParsingMode}`
@@ -181,13 +187,13 @@ export function createExtractionProgram(options: ExtractOptions, config: Program
  * {@link createExtractionProgram} for the docs cache: with `sourceFiles`, the program reuses the parses of the files that
  * did not change since the last program built with it.
  */
-export function createExtractionProgramWith(options: ExtractOptions, config: ProgramConfig, sourceFiles: SourceFileCache | undefined): ts.Program {
+export function createExtractionProgramWith(options: ExtractOptions, config: ProgramConfig, sourceFiles: SourceFileCache | undefined, readFile?: ReadFile): ts.Program {
 	const create = options.createProgram ?? ts.createProgram
 	const compilerOptions = { ...config.compilerOptions, noEmit: true }
 	const program = create({
 		rootNames: [resolve(options.modulePath)],
 		options: compilerOptions,
-		...(sourceFiles === undefined ? {} : { host: sourceFiles.hostFor(compilerOptions) }),
+		...(sourceFiles === undefined ? {} : { host: sourceFiles.hostFor(compilerOptions, readFile) }),
 	})
 	sourceFiles?.retain(program)
 	return program

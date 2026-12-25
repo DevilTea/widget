@@ -23,7 +23,7 @@ import type { FSWatcher } from 'node:fs'
 import type { HmrContext, Logger, ModuleNode, Plugin, ViteDevServer } from 'vite'
 import type { DocsCache, DocsCacheOptions, DocsResult } from './docs-cache'
 import { watch } from 'node:fs'
-import { dirname, join, relative, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import process from 'node:process'
 import { formatCheck } from './check'
 import { slimDocs } from './docs'
@@ -79,6 +79,13 @@ function closeAll(watchers: readonly FSWatcher[] = []): void {
 		watcher.close()
 }
 
+/** Whether `path` is `directory` or below it. */
+function isWithin(directory: string, path: string): boolean {
+	const between = relative(directory, path)
+	// Absolute between two drives of Windows.
+	return !between.startsWith('..') && !isAbsolute(between)
+}
+
 /** Whether `devServer` was closed: it closes its watcher first. */
 function isClosed(devServer: ViteDevServer): boolean {
 	return (devServer.watcher as { closed?: boolean }).closed === true
@@ -90,7 +97,7 @@ export function widgetDocs(options: WidgetDocsOptions): Plugin {
 	let cache: DocsCache | undefined
 	let serving = false
 	let building = false
-	/** Vite's dev watcher; the input files of a System are added to it when the System is loaded. */
+	/** The dev server; the input files of a System outside its root are added to its watcher when the System is loaded. */
 	let server: ViteDevServer | undefined
 	/** System name to the input files, and the locations where a new file would change them, of its last generation (absolute, as TypeScript and Vite spell them). */
 	const inputs = new Map<string, ReadonlySet<string>>()
@@ -117,10 +124,8 @@ export function widgetDocs(options: WidgetDocsOptions): Plugin {
 	function watchDirectories(name: string, devServer: ViteDevServer, files: readonly string[]): void {
 		const watchers: FSWatcher[] = []
 		for (const directory of new Set(files.map(file => dirname(file)))) {
-			if (!relative(root, directory)
-				.startsWith('..')) {
+			if (isWithin(root, directory))
 				continue
-			}
 			try {
 				const watcher = watch(directory, { persistent: false }, (_event, file) => {
 					if (file !== null)
@@ -163,7 +168,9 @@ export function widgetDocs(options: WidgetDocsOptions): Plugin {
 				inputs.set(name, new Set(watched))
 				// Adding a file to a watcher that was closed meanwhile opens it again, and nothing closes it then.
 				if (devServer !== undefined && !isClosed(devServer)) {
-					devServer.watcher.add(watched)
+					// Vite watches its root itself. A path that does not exist, added there before its first scan came by, would
+					// make it skip the directory: no later change of any other file in it would be noticed.
+					devServer.watcher.add(watched.filter(file => !isWithin(root, file)))
 					if (serving)
 						watchDirectories(name, devServer, [...result.missing, ...result.absent])
 				}
