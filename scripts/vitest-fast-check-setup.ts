@@ -7,7 +7,8 @@
  * - `FC_NUM_RUNS`: runs per property, a positive integer (fast-check's default, 100, when unset). A property sets no
  *   `numRuns` of its own, so this scales all of them.
  *
- * The timeout of a test grows with `FC_NUM_RUNS`: a property that takes its time a thousand times over must not end as a
+ * The timeout of a test is 20 s for the default 100 runs, not Vitest's 5 s: a property that takes one second alone can take
+ * more than five on a busy machine with coverage on. It grows with `FC_NUM_RUNS`: a property that takes its time a thousand times over must not end as a
  * timeout, which prints no seed. A test that sets a timeout of its own keeps it.
  *
  * A failure prints its `seed` and `path`. Replay it with the same `FC_SEED` and `FC_NUM_RUNS` as the run that found it:
@@ -35,7 +36,6 @@ fc.configureGlobal({
 	...(numRuns === undefined ? {} : { numRuns }),
 })
 
-/** Vitest's default timeout, for fast-check's default of 100 runs. */
-const DEFAULT_TIMEOUT = 5000
-if (numRuns !== undefined && numRuns > 100)
-	vi.setConfig({ testTimeout: DEFAULT_TIMEOUT * numRuns / 100 })
+/** For fast-check's default of 100 runs. */
+const DEFAULT_TIMEOUT = 20_000
+vi.setConfig({ testTimeout: DEFAULT_TIMEOUT * Math.max(numRuns ?? 100, 100) / 100 })

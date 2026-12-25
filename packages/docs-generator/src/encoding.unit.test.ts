@@ -401,3 +401,35 @@ describe('dictionaries keep a wrong value wrong', () => {
 			.toStrictEqual({ b: null })
 	})
 })
+
+const two: Shape = { kind: 'object', properties: [property('text', text, true), property('note', text, true)] }
+
+it.each([
+	['a dictionary that shares one key with an object type', [two, dictionary], { text: 'a', en: 'b' }, { entries: [{ key: 'text', value: 'a' }, { key: 'en', value: 'b' }] }],
+	['one key of an object type with several, before a dictionary', [dictionary, two], { text: 'a' }, { text: 'a' }],
+] as [string, Shape[], unknown, unknown][])('%s', (_name, members, value, flat) => {
+	const shape: Shape = { kind: 'object', properties: [property('field', { kind: 'union', members })] }
+	const ir = system([plugin('Probe', shape)])
+	const document = createFlatConverter(ir)
+		.treeToFlat({ id: 'a', type: 'Probe', config: { field: value } } as never)
+	expect(document.nodes[0]!.config)
+		.toStrictEqual({ field: flat })
+	expect(validateSchema(emitLlmSchema(ir), document))
+		.toEqual([])
+})
+it('decode never throws for, and keeps, what a model writes instead of an entry list', () => {
+	const { decode } = createValueEncoding(system([plugin('Probe', dictionary)]))
+	for (const wrong of [{ a: 'b' }, 5, null, true, [{ key: 'a' }], [null], [5], '{"a":"b"}']) {
+		expect(decode(wrong, dictionary))
+			.toStrictEqual(wrong)
+	}
+	const union: Shape = { kind: 'union', members: [dictionary, { kind: 'null' }] }
+	for (const wrong of [{ entries: 5 }, { entries: null }, { entries: [null] }, { entries: { a: 'b' } }]) {
+		expect(decode(wrong, union))
+			.toStrictEqual(wrong)
+	}
+})
+it('the { entries } object of the LLM schema is closed', () => {
+	const ir = system([plugin('Probe', { kind: 'object', properties: [property('field', { kind: 'union', members: [dictionary, { kind: 'null' }] })] })])
+	expect(validateSchema(emitLlmSchema(ir), { nodes: [{ id: 'a', type: 'Probe', config: { field: { entries: [], other: 1 } } }] })).not.toEqual([])
+})

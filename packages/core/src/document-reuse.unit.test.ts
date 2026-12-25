@@ -281,6 +281,8 @@ function observeRuntime(blueprint: any): unknown {
 }
 
 const IDS = ['a', 'b', 'c', 'd', 'e'] as const
+/** The first ids of a document whose widgets have an id each, in an order that puts the special `a` and `b` anywhere. */
+const NAMES = ['r', 'c', 'a', 'd', 'b', 'e'] as const
 const id = fc.constantFrom(...IDS)
 const type = fc.constantFrom('box', 'box', 'leaf', 'missing')
 
@@ -317,17 +319,50 @@ function readAt(source: SourceNode, path: string): SourceNode {
 		.reduce((value: any, segment) => value[segment], source)
 }
 
-type Edit = typeof edit extends fc.Arbitrary<infer T> ? T : never
+/** `valid`: the edit must keep a valid document valid (see {@link namedEdit}). */
+type Edit = (typeof edit extends fc.Arbitrary<infer T> ? T : never) & { valid?: boolean }
+
+/**
+ * `source` with an id of its own for every widget, no unknown type, no child that is no widget and no reference that may
+ * dangle: a document whose compile is valid, so that its Runtime is compared too. `next` numbers the widgets.
+ */
+function named(source: SourceNode, next: { value: number }): SourceNode {
+	const id = NAMES[next.value] ?? `w${next.value}`
+	next.value++
+	return {
+		id,
+		type: source.type === 'missing' ? 'leaf' : source.type,
+		...(source.config === undefined || source.type !== 'box' ? {} : { config: source.config }),
+		...(source.slots === undefined || source.type !== 'box'
+			? {}
+			: { slots: { items: source.slots.items.filter(child => typeof child === 'object')
+					.map(child => named(child, next)) } }),
+	}
+}
+
+/** `step` as an edit that keeps such a document valid, for the most part. */
+function namedEdit(step: Edit, next: { value: number }): Edit {
+	const kind = step.kind === 'copy' ? 'add' : step.kind === 'ref' ? 'target' : step.kind
+	return { ...step, valid: true, kind, id: (kind === 'id' ? named({}, next).id : step.id) as Edit['id'], type: step.type === 'missing' ? 'leaf' : step.type, child: named(step.child, next) }
+}
 
 function concrete(source: SourceNode, step: Edit): unknown[] {
-	const paths = widgetPaths(source)
+	const all = widgetPaths(source)
+	// A leaf takes neither a config nor children.
+	const paths = step.valid === true && (step.kind === 'target' || step.kind === 'add' || step.kind === 'type') ? all.filter(path => readAt(source, path).type === 'box') : all
+	if (paths.length === 0)
+		return []
 	const path = paths[step.pick % paths.length]!
-	const other = paths[step.other % paths.length]!
+	const other = all[step.other % all.length]!
 	const into = (target: string): string => Array.isArray(readAt(source, target).slots?.items) ? `${target}/slots/items/-` : `${target}/slots`
 	const intoValue = (target: string, value: unknown): unknown => Array.isArray(readAt(source, target).slots?.items) ? value : { items: [value] }
 	switch (step.kind) {
 		case 'id': return [{ op: 'add', path: `${path}/id`, value: step.id }]
-		case 'type': return [{ op: 'add', path: `${path}/type`, value: step.type }]
+		case 'type':
+			// A Box that becomes a leaf keeps nothing a leaf cannot have.
+			if (step.valid === true && step.type === 'leaf')
+				return path === '' ? [] : [{ op: 'replace', path, value: { id: readAt(source, path).id, type: 'leaf' } }]
+			return [{ op: 'add', path: `${path}/type`, value: step.type }]
 		case 'target': return [{ op: 'add', path: `${path}/config`, value: { target: step.id } }]
 		case 'ref': return [{ op: 'add', path: `${path}/meta`, value: { ref: step.id } }]
 		case 'add': return [{ op: 'add', path: into(path), value: intoValue(path, step.child) }]
@@ -344,6 +379,32 @@ function concrete(source: SourceNode, step: Edit): unknown[] {
 	}
 }
 
+/** Applies `patches` to a Document of `source`; after each, its Blueprint must equal a compile from scratch. Returns them all. */
+function comparePatches(source: SourceNode, patches: readonly (readonly Edit[])[]): WidgetSystemBlueprint[] {
+	const document = createWidgetDocument({ system, source: source as never })
+	const blueprints: WidgetSystemBlueprint[] = [document.getSnapshot().blueprint]
+	expect(observe(blueprints[0]!))
+		.toEqual(observe(system.createBlueprint(source)))
+	for (const steps of patches) {
+		let current = document.getSnapshot().blueprint.source as SourceNode
+		const patch: unknown[] = []
+		for (const step of steps) {
+			const operations = concrete(current, step)
+			patch.push(...operations)
+			// Later edits of the same patch are made concrete against the source the earlier ones gave.
+			const trial = createWidgetDocument({ system, source: current as never })
+			if (operations.length > 0 && trial.applyPatch(operations as never).ok)
+				current = trial.getSnapshot().blueprint.source as SourceNode
+		}
+		document.applyPatch(patch as never)
+		const blueprint = document.getSnapshot().blueprint
+		blueprints.push(blueprint)
+		expect(observe(blueprint))
+			.toEqual(observe(system.createBlueprint(blueprint.source)))
+	}
+	return blueprints
+}
+
 describe('a WidgetDocument that reuses registerDeps results', () => {
 	it('compiles every patch to what a compile from scratch gives', async () => {
 		await fc.assert(fc.property(
@@ -358,27 +419,29 @@ describe('a WidgetDocument that reuses registerDeps results', () => {
 				const source: SourceNode = share && shared !== undefined
 					? { ...root, type: 'box', slots: { items: [...items, shared] } }
 					: root
-				const document = createWidgetDocument({ system, source })
-				expect(observe(document.getSnapshot().blueprint))
-					.toEqual(observe(system.createBlueprint(source)))
-				for (const steps of patches) {
-					let current = document.getSnapshot().blueprint.source as SourceNode
-					const patch: unknown[] = []
-					for (const step of steps) {
-						const operations = concrete(current, step)
-						patch.push(...operations)
-						// Later edits of the same patch are made concrete against the source the earlier ones gave.
-						const trial = createWidgetDocument({ system, source: current })
-						if (operations.length > 0 && trial.applyPatch(operations as never).ok)
-							current = trial.getSnapshot().blueprint.source as SourceNode
-					}
-					document.applyPatch(patch as never)
-					const blueprint = document.getSnapshot().blueprint
-					expect(observe(blueprint))
-						.toEqual(observe(system.createBlueprint(blueprint.source)))
+				comparePatches(source, patches)
+			},
+		))
+	})
+
+	it('compiles every patch of a valid document to one whose Runtime behaves as that of a compile from scratch', async () => {
+		let compiles = 0
+		let valid = 0
+		await fc.assert(fc.property(
+			sourceNode(3),
+			fc.array(fc.array(edit, { minLength: 1, maxLength: 2 }), { minLength: 1, maxLength: 5 }),
+			(root, patches) => {
+				const next = { value: 0 }
+				const source = named({ ...root, type: 'box' }, next)
+				for (const blueprint of comparePatches(source, patches.map(steps => steps.map(step => namedEdit(step, next))))) {
+					compiles++
+					if (blueprint.status === 'valid')
+						valid++
 				}
 			},
 		))
+		expect(valid / compiles)
+			.toBeGreaterThan(0.75)
 	})
 
 	it('compiles a source that holds one object at two places like a compile from scratch', () => {

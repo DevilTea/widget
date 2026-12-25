@@ -6,7 +6,8 @@
  * watcher and records the triggers again.
  *
  * The Runtime is a forest of generated chains: widget `wi` has the States `a` (the host's) and `b`, and one watcher
- * that writes `b = source + 1`, where the source is its own `a` or the `b` of an earlier widget.
+ * that writes `b = source + 1`, where the source is its own `a` or the `b` of a widget with a smaller number. The widgets
+ * stand in the document in any order, so a scheduler that ran the watchers as declared would run readers first.
  *
  * What the generators leave out (known limits, each covered by an example test in `watchers.unit.test.ts` or
  * `watchers-scheduler.unit.test.ts`): host code that runs in the middle of a pass (an inspection listener that writes
@@ -74,8 +75,8 @@ interface Model {
 
 type Runtime = ReturnType<ReturnType<typeof createRuntimeOf>['createRuntime']>
 
-function createRuntimeOf(sources: Sources) {
-	const items = sources.map((source, index) => ({ id: `w${index}`, type: 'node', config: { source: source === null ? null : `w${source}` } }))
+function createRuntimeOf(sources: Sources, order: readonly number[]) {
+	const items = order.map(index => ({ id: `w${index}`, type: 'node', config: { source: sources[index] === null ? null : `w${sources[index]}` } }))
 	const blueprint = system.createBlueprint({ id: 'root', type: 'group', slots: { items } })
 	if (blueprint.status !== 'valid')
 		throw new Error(`invalid fixture: ${JSON.stringify(blueprint.diagnostics)}`)
@@ -90,7 +91,7 @@ function triggerOf(model: Model, index: number): number {
 /** What the end of a host operation does: every watcher whose trigger changed runs, writers before readers. */
 function settle(model: Model): number[] {
 	const runs: number[] = []
-	// Sources are earlier widgets, so index order is an order where writers come first.
+	// Sources have smaller numbers, so index order is an order where writers come first.
 	for (let index = 0; index < model.sources.length; index++) {
 		const trigger = triggerOf(model, index)
 		if (trigger !== model.recorded[index]) {
@@ -192,7 +193,7 @@ function commandsFor(size: number): fc.Arbitrary<fc.Command<Model, Runtime>>[] {
 	]
 }
 
-/** A forest: each widget reads its own `a`, or the `b` of an earlier widget. */
+/** A forest: each widget reads its own `a`, or the `b` of a widget with a smaller number. */
 const sourcesArbitrary: fc.Arbitrary<Sources> = fc.integer({ min: 1, max: 40 })
 	.chain(size => fc.tuple(...Array.from({ length: size }, (_, index) => index === 0
 		? fc.constant(null)
@@ -201,9 +202,9 @@ const sourcesArbitrary: fc.Arbitrary<Sources> = fc.integer({ min: 1, max: 40 })
 describe('watchers against a reference model', () => {
 	it('settle every host operation as the model does', async () => {
 		await fc.assert(fc.property(
-			sourcesArbitrary.chain(sources => fc.tuple(fc.constant(sources), fc.commands(commandsFor(sources.length), { size: '+1' }))),
-			([sources, commands]) => {
-				const runtime = createRuntimeOf(sources)
+			sourcesArbitrary.chain(sources => fc.tuple(fc.constant(sources), fc.shuffledSubarray(sources.map((_, index) => index), { minLength: sources.length }), fc.commands(commandsFor(sources.length), { size: '+1' }))),
+			([sources, order, commands]) => {
+				const runtime = createRuntimeOf(sources, order)
 					.createRuntime()
 				const model: Model = { sources, a: sources.map(() => 0), b: sources.map(() => 0), recorded: sources.map(() => 0) }
 				fc.modelRun(() => ({ model, real: runtime }), commands)

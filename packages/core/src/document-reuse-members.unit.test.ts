@@ -1,0 +1,186 @@
+/**
+ * What a `WidgetDocument` keeps of a `registerDeps` call: the result under the member that registered it, every fact the
+ * call read, and for a watcher's `on` a copy that it cannot tell from the original. `document-reuse.unit.test.ts` compares
+ * whole documents with a compile from scratch.
+ */
+import { describe, expect, it } from 'vitest'
+import { isDepExpression } from './dep'
+import { createWidgetDocument, createWidgetPlugin, createWidgetSystem, undocumented } from './index'
+import { inspectBlueprint } from './inspection'
+
+const description = undocumented
+const number = { description, validate: (input: unknown): input is number => typeof input === 'number', default: () => 0 }
+
+describe('a reused result', () => {
+	const read = (key: string) => ({ description, registerDeps: ({ dep }: any) => ({ [key]: dep.self.state.get(key) }), compute: () => 0 })
+	const method = (key: string) => ({ description, validateArgs: () => true, registerDeps: ({ dep }: any) => ({ [key]: dep.self.state.get(key) }), execute: () => 0 })
+	const watcher = (key: string) => ({ description, registerDeps: ({ dep }: any) => ({ [key]: dep.self.state.get(key) }), on: ({ deps }: any) => [deps[key]], execute: () => {} })
+	const states = (state: any) => state.a(number)
+		.b(number)
+		.c(number)
+		.d(number)
+		.e(number)
+		.f(number)
+	const full = (createWidgetPlugin('full')
+		.description(description)
+		.interfaces<any>() as any)
+		.state(states)
+		.properties((p: any) => p.p1(read('a'))
+			.p2(read('b')))
+		.methods((m: any) => m.m1(method('c'))
+			.m2(method('d')))
+		.watchers((w: any) => w.w1(watcher('e'))
+			.w2(watcher('f')))
+		.done()
+	const bare = (createWidgetPlugin('bare')
+		.description(description)
+		.interfaces<any>() as any)
+		.state(states)
+		.methods((m: any) => m.m1(method('c'))
+			.m2(method('d')))
+		.watchers((w: any) => w.w1(watcher('e'))
+			.w2(watcher('f')))
+		.done()
+	const only = (createWidgetPlugin('only')
+		.description(description)
+		.interfaces<any>() as any)
+		.state(states)
+		.properties((p: any) => p.p1(read('a'))
+			.p2(read('b')))
+		.watchers((w: any) => w.w1(watcher('e'))
+			.w2(watcher('f')))
+		.done()
+	const root = (createWidgetPlugin('root')
+		.description(description)
+		.interfaces<any>() as any).slots({ items: { description } })
+		.done()
+	const system = createWidgetSystem({ plugins: [root, full, bare, only] } as never) as any
+
+	it('belongs to the member that registered it', () => {
+		const document = createWidgetDocument({ system, source: { id: 'r', type: 'root', slots: { items: [{ id: 'x', type: 'full' }, { id: 'y', type: 'bare' }, { id: 'z', type: 'only' }] } } })
+		const members = (blueprint: any): unknown => inspectBlueprint(blueprint).nodes.map(node => JSON.parse(JSON.stringify({ ...node, node: undefined })))
+		for (const meta of [1, 2]) {
+			expect(document.applyPatch([{ op: 'add', path: '/meta', value: { meta } }] as never).ok)
+				.toBe(true)
+			const { blueprint } = document.getSnapshot() as any
+			expect(members(blueprint))
+				.toEqual(members(system.createBlueprint(blueprint.source)))
+		}
+	})
+})
+
+describe('a member that reads several facts', () => {
+	const calls: Record<string, number> = {}
+	const property = (name: string, read: (context: any) => unknown[]) => ({
+		description,
+		registerDeps: (context: any) => {
+			calls[name] = (calls[name] ?? 0) + 1
+			return { [read(context)
+				.join()]: context.dep.self.state.get('v') }
+		},
+		compute: () => 0,
+	})
+	const reader = (createWidgetPlugin('reader')
+		.description(description)
+		.interfaces<any>() as any).state((s: any) => s.v(number))
+		.properties((p: any) => p
+			.names(property('names', ({ blueprint }) => ['a', 'b', 'c'].map(id => blueprint.getWidget(id)?.type ?? 'none')))
+			.parents(property('parents', ({ blueprint, widget }) => [blueprint.getParent(blueprint.getParent(widget))?.id, blueprint.getParent(widget).type]))
+			.places(property('places', ({ blueprint, widget }) => [blueprint.getLocation(blueprint.getParent(widget))?.index, blueprint.getLocation(widget).slot])))
+		.done()
+	const plain = (type: string) => (createWidgetPlugin(type)
+		.description(description)
+		.interfaces<any>() as any).slots({ items: { description }, more: { description } })
+		.done()
+	const system = createWidgetSystem({ plugins: [plain('box'), plain('crate'), reader] } as never) as any
+	const box = (id: string, items: unknown[] = []) => ({ id, type: 'box', slots: { items } })
+	const members = (blueprint: any): unknown => (inspectBlueprint(blueprint).nodes.find(node => (node as any).properties.length > 0) as any).properties
+
+	it.each([
+		['an unrelated widget', { op: 'add', path: '/slots/items/3/meta', value: 1 }, 0],
+		['the first widget it names', { op: 'replace', path: '/slots/items/0/type', value: 'crate' }, 1],
+		['the second', { op: 'replace', path: '/slots/items/1/type', value: 'crate' }, 1],
+		['a name nobody had', { op: 'replace', path: '/slots/items/3/id', value: 'c' }, 1],
+		['a name that becomes ambiguous', { op: 'replace', path: '/slots/items/3/id', value: 'a' }, 1],
+		['a name that goes away', { op: 'remove', path: '/slots/items/0' }, 1],
+		['a sibling before its parent', { op: 'add', path: '/slots/items/0', value: box('new') }, 0],
+	])('is called as often as needed after a patch of %s', (_name, patch, names) => {
+		const document = createWidgetDocument({ system, source: box('r', [box('a'), box('b'), box('p', [{ id: 'x', type: 'reader' }]), box('d')]) as any })
+		calls.names = 0
+		expect(document.applyPatch([patch] as never).ok)
+			.toBe(true)
+		expect(calls.names)
+			.toBe(names)
+		const blueprint = document.getSnapshot().blueprint as any
+		expect(members(blueprint))
+			.toEqual(members(system.createBlueprint(blueprint.source)))
+	})
+	it('is called again when the root gets a parent, and when it is the root again', () => {
+		const document = createWidgetDocument({ system, source: box('p', [{ id: 'x', type: 'reader' }]) as any })
+		const old = (document.getSnapshot().blueprint as any).source
+		for (const value of [box('r', [old]), old]) {
+			expect(document.applyPatch([{ op: 'replace', path: '', value }] as never).ok)
+				.toBe(true)
+			const blueprint = document.getSnapshot().blueprint as any
+			expect(members(blueprint))
+				.toEqual(members(system.createBlueprint(blueprint.source)))
+		}
+	})
+})
+
+describe('the deps that `on` gets on a reuse', () => {
+	function signature(root: unknown): unknown {
+		const ids = new Map<unknown, number>()
+		const walk = (value: any): unknown => {
+			if (ids.has(value))
+				return `#${ids.get(value)}`
+			ids.set(value, ids.size)
+			if (isDepExpression(value))
+				return 'dep'
+			return [Object.getPrototypeOf(value) === Object.prototype ? 'object' : Object.getPrototypeOf(value) === null ? 'null' : 'array', Object.isExtensible(value), Reflect.ownKeys(value)
+				.map((key) => {
+					const { value: member, ...attributes } = Object.getOwnPropertyDescriptor(value, key)!
+					return [String(key), attributes, typeof member === 'object' ? walk(member) : member]
+				})]
+		}
+		return walk(root)
+	}
+	type Dep = (key: string) => unknown
+	it.each<[string, (d: Dep) => any, (deps: any) => unknown]>([
+		['a frozen result', d => Object.freeze({ a: d('a'), l: Object.freeze([d('b'), d('c')]) }), deps => deps.a],
+		['an object without a prototype', d => Object.assign(Object.create(null), { a: d('a') }), deps => deps.a],
+		['a key named __proto__', d => ({ a: d('a'), ['__proto__']: d('b') }), deps => deps.a],
+		['an array that ends in a hole', d => Object.assign([d('a')], { length: 3 }), deps => deps[0]],
+		['properties that are read-only or hidden', d => Object.defineProperties({ a: d('a') }, { r: { value: d('b'), enumerable: true }, h: { value: d('c'), writable: true, configurable: true }, s: { value: d('c'), writable: true, enumerable: true } }), deps => deps.a],
+		['one container in two places', d => ((l: unknown[]) => ({ x: l, y: l }))([d('a')]), deps => deps.x[0]],
+	])('are like the original: %s', (_name, make, pick) => {
+		const seen: unknown[] = []
+		let calls = 0
+		const plugin = (createWidgetPlugin('w')
+			.description(description)
+			.interfaces<any>() as any).state((s: any) => s.a(number)
+			.b(number)
+			.c(number))
+			.watchers((w: any) => w.w({ description, registerDeps: ({ dep }: any) => {
+				calls++
+				return make(key => dep.self.state.get(key))
+			}, on: ({ deps }: any) => {
+				seen.push(signature(deps))
+				return [pick(deps)]
+			}, execute: () => {} }))
+			.done()
+		const root = (createWidgetPlugin('root')
+			.description(description)
+			.interfaces<any>() as any).slots({ items: { description } })
+			.done()
+		const document = createWidgetDocument({ system: createWidgetSystem({ plugins: [root, plugin] } as never) as any, source: { id: 'r', type: 'root', slots: { items: [{ id: 'x', type: 'w' }] } } })
+		for (const meta of [1, 2]) {
+			expect(document.applyPatch([{ op: 'add', path: '/meta', value: { meta } }] as never).ok)
+				.toBe(true)
+		}
+		expect(calls)
+			.toBe(1)
+		expect(seen)
+			.toEqual([seen[0], seen[0], seen[0]])
+	})
+})

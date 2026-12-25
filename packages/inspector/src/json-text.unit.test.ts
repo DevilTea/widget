@@ -287,3 +287,32 @@ describe('a JSON text that does not parse', () => {
 		}
 	})
 })
+
+it.each([
+	[{ text: 'plain' }],
+	[{ version: 1, text: '{"x":1}' }],
+	[{ type: '@deviltea/widget-inspector/json-text', version: 2, text: '{"x":1}' }],
+	[{ type: '@deviltea/widget-inspector/json-text', version: 1, text: 5 }],
+	[null],
+	['text'],
+])('%j is an ordinary message, not a JSON text envelope', async (message) => {
+	const { port1, port2 } = new MessageChannel()
+	const [sender, receiver] = [createMessagePortInspectorTransport(port1), createMessagePortInspectorTransport(port2)]
+	try {
+		const received: unknown[] = []
+		const done = new Promise<void>(resolve => receiver.subscribe((value) => {
+			received.push(value)
+			if (value === 'end')
+				resolve()
+		}))
+		sender.send(message)
+		sender.send('end')
+		await done
+		expect(received)
+			.toEqual([message, 'end'])
+	}
+	finally {
+		sender.close()
+		receiver.close()
+	}
+})
