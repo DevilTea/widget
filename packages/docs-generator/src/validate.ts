@@ -65,6 +65,8 @@ function resolveRef(root: JsonSchema, ref: string): unknown {
 /** The errors of `value` against `schema`, as `path: message` lines. Empty when it validates. */
 export function validateSchema(root: JsonSchema, value: unknown): string[] {
 	const errors: string[] = []
+	// What a union said about an object, and where: a nested union is asked once per member of each one around it.
+	const unions = new WeakMap<object, WeakMap<object, { path: string, error: string | null }>>()
 	const visit = (schema: unknown, current: unknown, path: string, into: string[]): void => {
 		if (typeof schema === 'boolean') {
 			if (!schema)
@@ -96,15 +98,27 @@ export function validateSchema(root: JsonSchema, value: unknown): string[] {
 		if (Array.isArray(node.enum) && !node.enum.some(option => sameJson(option, current)))
 			into.push(`${path}: expected one of ${JSON.stringify(node.enum)}`)
 		if (Array.isArray(node.anyOf)) {
-			const attempts = node.anyOf.map((option) => {
-				const attempt: string[] = []
-				visit(option, current, path, attempt)
-				return attempt
-			})
-			if (!attempts.some(attempt => attempt.length === 0)) {
-				into.push(`${path}: matches no anyOf branch (${attempts.map(attempt => attempt[0])
-					.join(' | ')})`)
+			const known = unions.get(node)
+			const answer = typeof current === 'object' && current !== null ? known?.get(current) : undefined
+			let error = answer?.path === path ? answer.error : undefined
+			if (error === undefined) {
+				const attempts = node.anyOf.map((option) => {
+					const attempt: string[] = []
+					visit(option, current, path, attempt)
+					return attempt
+				})
+				error = attempts.some(attempt => attempt.length === 0)
+					? null
+					: `${path}: matches no anyOf branch (${attempts.map(attempt => attempt[0])
+						.join(' | ')})`
+				if (typeof current === 'object' && current !== null) {
+					const answers = known ?? new WeakMap()
+					answers.set(current, { path, error })
+					unions.set(node, answers)
+				}
 			}
+			if (error !== null)
+				into.push(error)
 		}
 		if (actual === 'number') {
 			const number = current as number

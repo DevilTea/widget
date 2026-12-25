@@ -326,6 +326,104 @@ describe('the member of a union that an object value belongs to', () => {
 			.toEqual([])
 	})
 
+	const unknown: Shape = { kind: 'unknown' }
+	const number: Shape = { kind: 'number' }
+	const object = (...properties: ReturnType<typeof property>[]): Shape => ({ kind: 'object', properties })
+	const list = (items: Shape): Shape => ({ kind: 'array', items })
+
+	it.each<[string, Shape[], unknown, unknown]>([
+		['declares every key of the items', [list(object(property('a', text))), list(object(property('a', text), property('b', dictionary)))], [{ a: 'x', b: { en: 'y' } }], [{ a: 'x', b: [{ key: 'en', value: 'y' }] }]],
+		['has no required key that the items miss', [list(object(property('k', dictionary), property('b', text))), list(object(property('k', unknown)))], [{ k: { x: 'y' } }], [{ k: '{"x":"y"}' }]],
+		['takes a string, for text that is JSON but no value of the recursive type of the other', [object(property('a', { kind: 'ref', name: 'Tree' })), object(property('a', text))], { a: '"x"' }, { a: '"x"' }],
+	])('is the one that %s', (_name, members, value, flatValue) => {
+		const shape: Shape = { kind: 'object', properties: [property('field', { kind: 'union', members })] }
+		const ir = system([plugin('Probe', shape)], { Tree: { name: 'Tree', text: '', file: 'a.ts', doc: doc(), shape: object(property('children', list({ kind: 'ref', name: 'Tree' }))) } })
+		const { flatToTree, treeToFlat } = createFlatConverter(ir)
+		const tree = { id: 'a', type: 'Probe', config: { field: value } }
+		const flat = treeToFlat(tree)
+		expect(flat.nodes[0]!.config)
+			.toStrictEqual({ field: flatValue })
+		expect(validateSchema(emitLlmSchema(ir), flat))
+			.toEqual([])
+		expect(flatToTree(flat))
+			.toStrictEqual(tree)
+	})
+
+	it('keeps a list wrong that stands where one member has a dictionary and the other a number', () => {
+		const shape: Shape = { kind: 'union', members: [object(property('a', number)), object(property('a', dictionary))] }
+		const { decode, encode } = createValueEncoding(system([plugin('Probe', shape)]))
+		expect(decode(encode({ a: [] }, shape), shape))
+			.toStrictEqual({ a: [] })
+	})
+
+	it('keeps that list wrong when the members differ only in a union inside them', () => {
+		const inner = (value: Shape): Shape => object(property('p', { kind: 'union', members: [{ kind: 'null' }, object(property('a', value))] }))
+		const shape: Shape = { kind: 'union', members: [inner(number), inner(dictionary)] }
+		const { decode, encode } = createValueEncoding(system([plugin('Probe', shape)]))
+		expect(decode(encode({ p: { a: [] } }, shape), shape))
+			.toStrictEqual({ p: { a: [] } })
+	})
+
+	it('is found anew for an object that changed since the last conversion', () => {
+		const inner = (value: Shape): Shape => object(property('p', { kind: 'union', members: [{ kind: 'null' }, object(property('a', value))] }))
+		const shape: Shape = { kind: 'union', members: [inner(text), inner(dictionary)] }
+		const { encode } = createValueEncoding(system([plugin('Probe', shape)]))
+		const value: { p: { a: unknown } } = { p: { a: 'x' } }
+		expect(encode(value, shape))
+			.toStrictEqual({ p: { a: 'x' } })
+		value.p.a = { en: 'x' }
+		expect(encode(value, shape))
+			.toStrictEqual({ p: { a: [{ key: 'en', value: 'x' }] } })
+	})
+
+	it('is given up in a time that does not double with each level, when no form converts back', () => {
+		// `{ labels: [] }` has the flat form of `{ labels: {} }` (a known limit), so every level around it tries every member.
+		const lost: Shape = { kind: 'union', members: [object(property('labels', dictionary)), object(property('labels', { kind: 'union', members: [text, list(text)] }))] }
+		const types: SystemIr['types'] = {}
+		let value: unknown = { labels: [] }
+		for (let index = 0; index < 40; index++) {
+			const inner: Shape = index === 0 ? lost : { kind: 'ref', name: `Level${index - 1}` }
+			types[`Level${index}`] = { name: `Level${index}`, text: '', file: 'a.ts', doc: doc(), shape: { kind: 'union', members: [list(inner), list({ kind: 'union', members: [inner, { kind: 'null' }] })] } }
+			value = [value]
+		}
+		const shape: Shape = { kind: 'ref', name: 'Level39' }
+		const { encode } = createValueEncoding(system([plugin('Probe', shape)], types))
+		expect(JSON.stringify(encode(value, shape)))
+			.toBe(JSON.stringify(value))
+	})
+
+	it('is found in a time that does not double with each level, a literal after the children or no literal at all', () => {
+		// A rich text: `content` comes before `type`, as in a document with sorted keys.
+		const block: Shape = { kind: 'ref', name: 'Block' }
+		const types: SystemIr['types'] = { Block: { name: 'Block', text: '', file: 'a.ts', doc: doc(), shape: { kind: 'union', members: ['quote', 'list', 'item', 'cell', 'row', 'text'].map(type => object(property('type', { kind: 'literal', value: type }), property('content', list(block), true))) } } }
+		// Forty named types, each of two lists of the one before that no literal tells apart.
+		const level = (index: number): Shape => ({ kind: 'ref', name: `Level${index}` })
+		for (let index = 0; index < 40; index++) {
+			const inner = index === 0 ? dictionary : level(index - 1)
+			types[`Level${index}`] = { name: `Level${index}`, text: '', file: 'a.ts', doc: doc(), shape: { kind: 'union', members: [list(inner), list({ kind: 'union', members: [inner, { kind: 'null' }] })] } }
+		}
+		const field = object(property('body', { kind: 'union', members: [text, block] }), property('nested', level(39)))
+		const ir = system([plugin('Probe', field)], types)
+		let body: unknown = { type: 'text' }
+		let nested: unknown = { en: 'x' }
+		// It fits no member at any level, so each is looked into.
+		let wrong: unknown = 5
+		for (let depth = 0; depth < 40; depth++) {
+			body = { content: [body], type: 'item' }
+			nested = [nested]
+			wrong = [wrong]
+		}
+		const { flatToTree, treeToFlat } = createFlatConverter(ir)
+		const tree = { id: 'a', type: 'Probe', config: { body, nested } }
+		// With one more try per member and level this would not end.
+		for (const document of [tree, { ...tree, config: { body, nested: wrong } }]) {
+			expect(flatToTree(JSON.parse(JSON.stringify(treeToFlat(document))) as never))
+				.toStrictEqual(document)
+		}
+		expect(validateSchema(emitFullSchema(ir), tree))
+			.toEqual([])
+	})
+
 	it('is no dictionary for { entries } with a key beside it, which would be lost', () => {
 		const shape: Shape = { kind: 'union', members: [dictionary, { kind: 'null' }] }
 		const { decode } = createValueEncoding(system([plugin('Probe', shape)]))
@@ -340,6 +438,15 @@ describe('dictionaries keep a wrong value wrong', () => {
 		const { encode, decode } = createValueEncoding(system([plugin('Probe', shape)]))
 		return decode(JSON.parse(JSON.stringify(encode(value, shape))), shape)
 	}
+
+	it('keeps a list that would lose something as a dictionary: a repeated key, or more than a key and a value', () => {
+		const shape: Shape = { kind: 'object', properties: [property('labels', dictionary)] }
+		const { decode } = createValueEncoding(system([plugin('Probe', shape)]))
+		for (const labels of [[{ key: 'en', value: 'a' }, { key: 'en', value: 'b' }], [{ key: 'en', value: 'a', note: 'b' }]]) {
+			expect(decode({ labels }, shape))
+				.toStrictEqual({ labels })
+		}
+	})
 
 	it('writes a value that is not a dictionary as JSON text, so an array is not read as entries', () => {
 		const { encode } = createValueEncoding(system([plugin('Probe', dictionary)]))

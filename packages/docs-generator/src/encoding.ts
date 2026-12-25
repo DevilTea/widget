@@ -9,10 +9,11 @@
  * - everything else keeps its shape, and a value that does not fit the declared shape passes through unchanged,
  *   except at a dictionary, where it is JSON text (an array there would read as an entry list);
  * - a value of a union is written as the member it fits at every depth, and in another way if that would not read back
- *   as the value (`encodeUnion`).
+ *   as the value and another way does (`encodeUnion`).
  *
  * `decode(encode(value, shape), shape)` equals `value`, whether or not the value fits the shape, so a wrong value stays
- * wrong and Core diagnoses it. The known exceptions are in `AGENTS.md` ("Known limits").
+ * wrong and Core diagnoses it. The exceptions, all in a union that no literal tells apart, are in `AGENTS.md` ("Known
+ * limits").
  */
 
 import type { Shape, ShapeProperty, SystemIr } from './ir'
@@ -50,9 +51,20 @@ export function recursiveTypeNames(ir: SystemIr): Set<string> {
 
 type EntryList = readonly { readonly key: string, readonly value: unknown }[]
 
-/** The flat form of a dictionary: `[{ key, value }]`, each key a string. */
+/**
+ * The flat form of a dictionary: `[{ key, value }]`, each key a string that occurs once. A list with a repeated key, or
+ * with something beside `key` and `value`, is none: read as a dictionary, it would lose that part without a word.
+ */
 function isEntryList(value: unknown): value is EntryList {
-	return Array.isArray(value) && value.every(entry => isPlainObject(entry) && typeof entry.key === 'string' && Object.hasOwn(entry, 'value'))
+	if (!Array.isArray(value))
+		return false
+	const keys = new Set<string>()
+	return value.every((entry) => {
+		if (!isPlainObject(entry) || typeof entry.key !== 'string' || !Object.hasOwn(entry, 'value') || Object.keys(entry).length !== 2 || keys.has(entry.key))
+			return false
+		keys.add(entry.key)
+		return true
+	})
 }
 
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -106,18 +118,50 @@ export function createValueEncoding(ir: SystemIr): ValueEncoding {
 	const resolve = (shape: Shape): Shape => resolveShape(ir, recursive, shape)
 
 	/**
+	 * What was found out about the objects of the value being converted, by the union they are a value of. Every level of a
+	 * nested union asks about the levels below once per member, which without this takes exponential time in the depth.
+	 * One conversion long: between two of them the caller may change its objects.
+	 */
+	let fitted: WeakMap<object, Map<Shape, boolean>>[] = []
+	/** The member `encodeUnion` wrote an object as, or `null` when it is written as it is. */
+	let written = new WeakMap<object, Map<readonly Shape[], Shape | null>>()
+
+	function forget(): void {
+		fitted = [new WeakMap(), new WeakMap(), new WeakMap()]
+		written = new WeakMap()
+	}
+
+	const flattened = new WeakMap<readonly Shape[], readonly Shape[]>()
+
+	/**
 	 * The members of a union with those of a member that is itself a union in its place: a named union stays a `ref` in
 	 * the union it is written in. A recursive type is opaque, so this ends.
 	 */
-	function membersOf(members: readonly Shape[]): Shape[] {
-		return members.flatMap((member) => {
-			const shape = resolve(member)
-			return shape.kind === 'union' ? membersOf(shape.members) : [member]
-		})
+	function membersOf(members: readonly Shape[]): readonly Shape[] {
+		let all = flattened.get(members)
+		if (all === undefined) {
+			all = members.flatMap((member) => {
+				const shape = resolve(member)
+				return shape.kind === 'union' ? membersOf(shape.members) : [member]
+			})
+			flattened.set(members, all)
+		}
+		return all
 	}
 
+	const literals = new WeakMap<ShapeProperty, ReturnType<typeof readLiterals>>()
+
 	/** The literal values (`null` included) a property admits when it is a discriminant (a literal or a union of literals), else `null`. */
-	function literalsOf(property: ShapeProperty): readonly (string | number | boolean | null)[] | null {
+	function literalsOf(property: ShapeProperty): ReturnType<typeof readLiterals> {
+		let values = literals.get(property)
+		if (values === undefined) {
+			values = readLiterals(property)
+			literals.set(property, values)
+		}
+		return values
+	}
+
+	function readLiterals(property: ShapeProperty): readonly (string | number | boolean | null)[] | null {
 		const values: (string | number | boolean | null)[] = []
 		for (const member of membersOf([property.shape])
 			.map(resolve)) {
@@ -160,8 +204,8 @@ export function createValueEncoding(ir: SystemIr): ValueEncoding {
 				return isPlainObject(value) && resolved.properties.every((property) => {
 					if (!Object.hasOwn(value, property.name))
 						return property.optional
-					const literals = literalsOf(property)
-					return literals === null || literals.includes(value[property.name] as string | number | boolean | null)
+					const admitted = literalsOf(property)
+					return admitted === null || admitted.includes(value[property.name] as string | number | boolean | null)
 				})
 			case 'union':
 				return resolved.members.some(member => matchesMember(value, member, flat))
@@ -204,9 +248,17 @@ export function createValueEncoding(ir: SystemIr): ValueEncoding {
 					? isEntryList(value) && value.every(entry => fits(entry.value, resolved.value, flat, lenient))
 					: isPlainObject(value) && Object.values(value)
 						.every(entry => fits(entry, resolved.value, flat))
-			case 'union':
-				return membersOf(resolved.members)
-					.some(member => fitsMember(value, member, flat, lenient))
+			case 'union': {
+				const known = typeof value === 'object' && value !== null ? recordOf(fitted[!flat ? 0 : lenient ? 2 : 1]!, value) : undefined
+				let answer = known?.get(resolved)
+				if (answer === undefined) {
+					// The shallow test first: a literal settles most members without a look inside.
+					answer = membersOf(resolved.members)
+						.some(member => matchesMember(value, member, flat) && fitsMember(value, member, flat, lenient))
+					known?.set(resolved, answer)
+				}
+				return answer
+			}
 			case 'object':
 				return isPlainObject(value)
 					&& resolved.properties.every(property => property.optional || Object.hasOwn(value, property.name))
@@ -258,21 +310,33 @@ export function createValueEncoding(ir: SystemIr): ValueEncoding {
 
 	/**
 	 * The flat form of a value of a union: that of the first candidate that `decodeUnion` reads back as the value (it
-	 * sees the flat form only, and may take it for another member's), or else the value itself if that is read back.
+	 * sees the flat form only, and may take it for another member's), or else the value itself if that is read back. When
+	 * nothing is, that of the likeliest candidate, which reads as another value.
 	 */
 	function encodeUnion(value: unknown, members: readonly Shape[]): unknown {
+		const known = typeof value === 'object' && value !== null ? recordOf(written, value) : undefined
+		const decided = known?.get(members)
+		if (decided !== undefined)
+			return encodeAs(value, decided)
 		const candidates = candidatesOf(value, members, false)
-		let first: unknown = value
-		for (const [index, member] of candidates.entries()) {
-			const converted = convert(value, member, false)
-			// A dictionary among the members: its entry list is held by `{ entries }`.
-			const encoded = resolve(member).kind === 'record' ? { [UNION_ENTRIES_KEY]: converted } : converted
-			if (isSame(decodeUnion(encoded, members), value))
+		for (const member of [...candidates, null]) {
+			const encoded = encodeAs(value, member)
+			if (isSame(decodeUnion(encoded, members), value)) {
+				known?.set(members, member)
 				return encoded
-			if (index === 0)
-				first = encoded
+			}
 		}
-		return isSame(decodeUnion(value, members), value) ? value : first
+		const likeliest = candidates[0] ?? null
+		known?.set(members, likeliest)
+		return encodeAs(value, likeliest)
+	}
+
+	/** The flat form of a value of the union member `member`, a dictionary's entry list held by `{ entries }`; for `null`, the value. */
+	function encodeAs(value: unknown, member: Shape | null): unknown {
+		if (member === null)
+			return value
+		const converted = convert(value, member, false)
+		return resolve(member).kind === 'record' ? { [UNION_ENTRIES_KEY]: converted } : converted
 	}
 
 	function decodeUnion(value: unknown, members: readonly Shape[]): unknown {
@@ -356,8 +420,22 @@ export function createValueEncoding(ir: SystemIr): ValueEncoding {
 		}
 	}
 
-	return {
-		encode: (value, shape) => convert(value, shape, false),
-		decode: (value, shape) => convert(value, shape, true),
+	const start = (value: unknown, shape: Shape, flat: boolean): unknown => {
+		forget()
+		return convert(value, shape, flat)
 	}
+	return {
+		encode: (value, shape) => start(value, shape, false),
+		decode: (value, shape) => start(value, shape, true),
+	}
+}
+
+/** The record of `value` in `records`, an empty one at first. */
+function recordOf<Key, Value>(records: WeakMap<object, Map<Key, Value>>, value: object): Map<Key, Value> {
+	let record = records.get(value)
+	if (record === undefined) {
+		record = new Map()
+		records.set(value, record)
+	}
+	return record
 }
