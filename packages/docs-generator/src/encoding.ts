@@ -90,6 +90,17 @@ export function createValueEncoding(ir: SystemIr): ValueEncoding {
 	const isOpaque = (shape: Shape): boolean => isOpaqueShape(ir, recursive, shape)
 	const resolve = (shape: Shape): Shape => resolveShape(ir, recursive, shape)
 
+	/**
+	 * The members of a union with those of a member that is itself a union in its place: a named union stays a `ref` in
+	 * the union it is written in. A recursive type is opaque, so this ends.
+	 */
+	function membersOf(members: readonly Shape[]): Shape[] {
+		return members.flatMap((member) => {
+			const shape = resolve(member)
+			return shape.kind === 'union' ? membersOf(shape.members) : [member]
+		})
+	}
+
 	/** The literal values a property admits when it is a discriminant (a literal or a union of literals), else `null`. */
 	function literalsOf(property: ShapeProperty): readonly (string | number | boolean)[] | null {
 		const shape = resolve(property.shape)
@@ -97,7 +108,8 @@ export function createValueEncoding(ir: SystemIr): ValueEncoding {
 			return [shape.value]
 		if (shape.kind === 'union') {
 			const values: (string | number | boolean)[] = []
-			for (const member of shape.members.map(resolve)) {
+			for (const member of membersOf(shape.members)
+				.map(resolve)) {
 				if (member.kind !== 'literal')
 					return null
 				values.push(member.value)
@@ -154,13 +166,14 @@ export function createValueEncoding(ir: SystemIr): ValueEncoding {
 	}
 
 	/**
-	 * The union member `value` belongs to: the first member that matches. For an object value, a member that declares
+	 * The union member `value` belongs to, looking into named unions: the first member that matches. For an object value, a member that declares
 	 * every key of it comes first, then a dictionary or JSON text, then an object type with an index signature. A
 	 * dictionary must come before an object type with an index signature: in the flat form the dictionary is
 	 * `{ entries }`, which such an object type would also take, so the other order would decode a different member.
 	 */
 	function memberOf(value: unknown, members: readonly Shape[], flat: boolean): Shape | undefined {
-		const candidates = members.filter(member => matchesMember(value, member, flat))
+		const candidates = membersOf(members)
+			.filter(member => matchesMember(value, member, flat))
 		if (candidates.length <= 1 || !isPlainObject(value))
 			return candidates[0]
 		const keys = Object.keys(value)

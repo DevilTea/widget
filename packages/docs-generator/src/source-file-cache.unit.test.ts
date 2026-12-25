@@ -70,6 +70,9 @@ describe('createSourceFileCache', () => {
 		const third = build(cache, files.main, { ...OPTIONS, target: ts.ScriptTarget.ES2022 })
 		expect(third.getSourceFile(files.kept))
 			.toBe(second.getSourceFile(files.kept))
+		// An option that is no part of a file's own parse options, but changes what the parse gives.
+		const fourth = build(cache, files.main, { ...OPTIONS, target: ts.ScriptTarget.ES2022, moduleDetection: ts.ModuleDetectionKind.Force })
+		expect(fourth.getSourceFile(files.kept)).not.toBe(third.getSourceFile(files.kept))
 	})
 
 	it('parses a file again when its module format changes, though its text does not', () => {

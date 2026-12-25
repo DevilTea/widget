@@ -228,6 +228,73 @@ describe('flatToTree', () => {
 	})
 })
 
+describe('a named union that is a member of a union', () => {
+	const list: Shape = { kind: 'array', items: text }
+	const literal = (value: string): Shape => ({ kind: 'literal', value })
+	const object = (...properties: ReturnType<typeof property>[]): Shape => ({ kind: 'object', properties })
+	const named = (name: string, shape: Shape): SystemIr['types'][string] => ({ name, text: `type ${name} = ...`, file: 'types.ts', shape, doc: doc() })
+	const types: SystemIr['types'] = {
+		LocalizedText: named('LocalizedText', { kind: 'union', members: [text, dictionary] }),
+		Style: named('Style', object(property('size', { kind: 'union', members: [literal('sm'), literal('lg')] }, true), property('text', text, true))),
+		Plain: named('Plain', object(property('text', text, true), property('hidden', { kind: 'boolean' }, true))),
+		HeadingKind: named('HeadingKind', { kind: 'union', members: [literal('h1'), literal('h2')] }),
+		Block: named('Block', { kind: 'union', members: [
+			object(property('kind', { kind: 'union', members: [{ kind: 'ref', name: 'HeadingKind' }, literal('p')] }), property('labels', dictionary)),
+			object(property('kind', literal('image')), property('labels', list)),
+		] }),
+		Spacer: named('Spacer', object(property('kind', literal('spacer')), property('labels', { kind: 'number' }, true))),
+	}
+	const ref = (name: string): Shape => ({ kind: 'ref', name })
+
+	/** Tree value, then its flat form: it must fit the LLM schema and convert back. */
+	it.each<[string, Shape, unknown, unknown]>([
+		['a dictionary with a key the object type also declares', { kind: 'union', members: [ref('Style'), ref('LocalizedText')] }, { size: 'Size', en: 'x' }, { entries: [{ key: 'size', value: 'Size' }, { key: 'en', value: 'x' }] }],
+		['a dictionary beside an object type without required keys', { kind: 'union', members: [ref('Plain'), ref('LocalizedText')] }, { en: 'Hello' }, { entries: [{ key: 'en', value: 'Hello' }] }],
+		['an object type of a named union, by its discriminant', { kind: 'union', members: [ref('Spacer'), ref('Block')] }, { kind: 'image', labels: ['a'] }, { kind: 'image', labels: ['a'] }],
+		['an empty array that is no empty dictionary', ref('Block'), { kind: 'image', labels: [] }, { kind: 'image', labels: [] }],
+		['a discriminant that holds a named union of literals', { kind: 'union', members: [ref('Spacer'), ref('Block')] }, { kind: 'h2', labels: { en: 'x' } }, { kind: 'h2', labels: [{ key: 'en', value: 'x' }] }],
+	])('finds %s', (_name, shape, value, flatValue) => {
+		const ir = system([plugin('Probe', object(property('field', shape)))], types)
+		const tree = { id: 'a', type: 'Probe', config: { field: value } }
+		const { treeToFlat, flatToTree } = createFlatConverter(ir)
+		expect(validateSchema(emitFullSchema(ir), tree))
+			.toEqual([])
+		const flat = treeToFlat(tree)
+		expect(flat.nodes[0]!.config)
+			.toStrictEqual({ field: flatValue })
+		expect(validateSchema(emitLlmSchema(ir), flat))
+			.toEqual([])
+		expect(flatToTree(flat))
+			.toStrictEqual(tree)
+	})
+})
+
+describe('the member of a union that an object value belongs to', () => {
+	const size: Shape = { kind: 'object', properties: [property('size', { kind: 'number' }, true)] }
+
+	it.each<[string, Shape[], unknown, unknown]>([
+		['the one that declares every key, before a dictionary', [dictionary, size], { size: 1 }, { size: 1 }],
+		['JSON text, before an object type that does not declare a key', [size, { kind: 'unknown' }], { other: 1 }, '{"other":1}'],
+	])('is %s', (_name, members, value, flatValue) => {
+		const shape: Shape = { kind: 'object', properties: [property('field', { kind: 'union', members })] }
+		const ir = system([plugin('Probe', shape)])
+		const flat = createFlatConverter(ir)
+			.treeToFlat({ id: 'a', type: 'Probe', config: { field: value } })
+		expect(flat.nodes[0]!.config)
+			.toStrictEqual({ field: flatValue })
+		expect(validateSchema(emitLlmSchema(ir), flat))
+			.toEqual([])
+	})
+
+	it('is no dictionary for { entries } with a key beside it, which would be lost', () => {
+		const shape: Shape = { kind: 'union', members: [dictionary, { kind: 'null' }] }
+		const { decode } = createValueEncoding(system([plugin('Probe', shape)]))
+		const wrong = { entries: [{ key: 'a', value: 'b' }], other: 1 }
+		expect(decode(wrong, shape))
+			.toStrictEqual(wrong)
+	})
+})
+
 describe('dictionaries keep a wrong value wrong', () => {
 	const roundTrip = (shape: Shape, value: unknown): unknown => {
 		const { encode, decode } = createValueEncoding(system([plugin('Probe', shape)]))

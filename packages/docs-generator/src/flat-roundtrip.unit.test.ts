@@ -12,12 +12,19 @@ import { createFlatConverter, createValueEncoding, emitFullSchema, emitLlmSchema
 const doc: Doc = { summary: '', remarks: '' }
 
 /**
- * Named types every generated shape may refer to: an object, a dictionary, and a recursive type (JSON text in the flat
+ * Named types every generated shape may refer to: an object, a dictionary, unions (of an array and a dictionary, of
+ * literals, of object types), which stay a `ref` in a union that names them, and a recursive type (JSON text in the flat
  * form). `Missing` has no declaration, like a type the extractor could not name.
  */
 const types: Record<string, NamedType> = {
 	Pair: named('Pair', { kind: 'object', properties: [property('first', { kind: 'string' }), property('second', { kind: 'number' }, true)] }),
 	Labels: named('Labels', { kind: 'record', value: { kind: 'string' } }),
+	LabelList: named('LabelList', { kind: 'union', members: [{ kind: 'array', items: { kind: 'string' } }, { kind: 'ref', name: 'Labels' }] }),
+	Side: named('Side', { kind: 'union', members: [{ kind: 'literal', value: 'x' }, { kind: 'literal', value: 'y' }] }),
+	Block: named('Block', { kind: 'union', members: [
+		{ kind: 'object', properties: [property('kind', { kind: 'union', members: [{ kind: 'ref', name: 'Side' }, { kind: 'literal', value: 'z' }] }), property('a', { kind: 'ref', name: 'Labels' })] },
+		{ kind: 'object', properties: [property('kind', { kind: 'literal', value: 'w' }), property('a', { kind: 'array', items: { kind: 'string' } })] },
+	] }),
 	Tree: named('Tree', { kind: 'object', properties: [property('label', { kind: 'string' }), property('children', { kind: 'array', items: { kind: 'ref', name: 'Tree' } })] }),
 }
 
@@ -50,8 +57,18 @@ function system(rawShape: Shape): SystemIr {
 
 /** Whether the flat form writes a value of `shape` as JSON text. */
 const isOpaque = (shape: Shape): boolean => shape.kind === 'unknown' || (shape.kind === 'ref' && (shape.name === 'Tree' || shape.name === 'Missing'))
+
+/** The members of a union with those of a named union in its place; any other shape is its own only member. */
+function membersOf(shape: Shape): Shape[] {
+	const target = shape.kind === 'ref' && !isOpaque(shape) ? types[shape.name]!.shape : shape
+	return target.kind === 'union' ? target.members.flatMap(membersOf) : [target]
+}
+
 /** Whether a value of `shape` can be a string in the flat form, where JSON text is a string too. */
-const isStringLike = (shape: Shape): boolean => shape.kind === 'string' || (shape.kind === 'literal' && typeof shape.value === 'string')
+function isStringLike(shape: Shape): boolean {
+	return membersOf(shape)
+		.some(member => member.kind === 'string' || (member.kind === 'literal' && typeof member.value === 'string'))
+}
 
 // Keys a model might confuse with the encoding (`key`, `value`) or with the prototype. `entries` is left out: an
 // object type with an `entries` key beside a dictionary in one union is a known limit (AGENTS.md, "Known limits").
@@ -61,14 +78,13 @@ const leaf: fc.Arbitrary<Shape> = fc.oneof(
 	fc.constantFrom<Shape>({ kind: 'string' }, { kind: 'number' }, { kind: 'boolean' }, { kind: 'null' }, { kind: 'unknown' }),
 	fc.oneof(fc.string({ maxLength: 3 }), fc.integer({ min: -2, max: 2 }), fc.boolean())
 		.map((value): Shape => ({ kind: 'literal', value })),
-	fc.constantFrom<Shape>({ kind: 'ref', name: 'Pair' }, { kind: 'ref', name: 'Labels' }, { kind: 'ref', name: 'Tree' }, { kind: 'ref', name: 'Missing' }),
+	fc.constantFrom<Shape>({ kind: 'ref', name: 'Pair' }, { kind: 'ref', name: 'Labels' }, { kind: 'ref', name: 'LabelList' }, { kind: 'ref', name: 'Side' }, { kind: 'ref', name: 'Block' }, { kind: 'ref', name: 'Tree' }, { kind: 'ref', name: 'Missing' }),
 )
 
-/** The JSON container a member's value is, for the members a value is told apart by only shallowly. */
-function containerOf(shape: Shape): 'array' | 'object' | null {
-	return shape.kind === 'array'
-		? 'array'
-		: shape.kind === 'object' || shape.kind === 'record' || (shape.kind === 'ref' && (shape.name === 'Pair' || shape.name === 'Labels')) ? 'object' : null
+/** The JSON containers a member's value can be, for the members a value is told apart by only shallowly. */
+function containersOf(shape: Shape): ('array' | 'object')[] {
+	return [...new Set(membersOf(shape)
+		.flatMap(member => member.kind === 'array' ? ['array' as const] : member.kind === 'object' || member.kind === 'record' ? ['object' as const] : []))]
 }
 
 /**
@@ -100,8 +116,7 @@ function shapeArbitrary(closed: boolean): fc.Arbitrary<Shape> {
 			fc.array(tie('member'), { minLength: 2, maxLength: 3 })
 				.filter(members => !(members.some(isOpaque) && members.some(isStringLike)))
 				.filter((members) => {
-					const containers = members.map(containerOf)
-						.filter(container => container !== null)
+					const containers = members.flatMap(containersOf)
 					return !closed || (new Set(containers).size === containers.length && !(containers.length > 0 && members.some(isOpaque)))
 				})
 				.map((members): Shape => ({ kind: 'union', members })),
@@ -116,7 +131,7 @@ function shapeArbitrary(closed: boolean): fc.Arbitrary<Shape> {
 					})))))
 				.map((members): Shape => ({ kind: 'union', members })),
 		),
-		// The extractor flattens a union in a union.
+		// The extractor flattens a union in a union, unless it is a named one.
 		member: tie('shape')
 			.filter(member => member.kind !== 'union'),
 	}))
