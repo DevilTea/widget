@@ -217,6 +217,15 @@ const segment: {
 	recordedTarget: PropertyCell | null
 } = { nesting: 0, abandonedAt: null, recordedTarget: null }
 
+/**
+ * Ends what a Property's `compute` does after one of its reads was abandoned: a `compute` that catches everything goes
+ * on with a fallback, whose result is discarded, but a Method it invoked there would leave its diagnostics behind.
+ */
+export function assertNotAbandoned(): void {
+	if (segment.abandonedAt !== null)
+		throw ABANDONMENT
+}
+
 /** Numbers the driver loops, for their no-progress guard. */
 let drives = 0
 
