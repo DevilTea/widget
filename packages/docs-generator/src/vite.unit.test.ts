@@ -1,8 +1,8 @@
 import type { HmrContext, Plugin, ViteDevServer } from 'vite'
 import type { DocsSystem, RuntimeFacts, WidgetDocs, WidgetDocsSlim } from './index'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, relative, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { inspectPlugin } from '@deviltea/widget-core/inspection'
@@ -289,6 +289,35 @@ describe('createDocsCache', () => {
 		writeFileSync(join(directory, 'globals.d.ts'), 'interface Globals { a: 2 }\n')
 		expect((await load()).hit)
 			.toBe(false)
+		expect((await load()).hit)
+			.toBe(true)
+	}, 120_000)
+
+	it('does not cache a program whose tsconfig names `types` that do not exist, and caches it once they do', async () => {
+		const { directory, system } = writableSystem()
+		const config = JSON.parse(readFileSync(system.tsconfig!, 'utf8')) as { compilerOptions: object }
+		writeFileSync(system.tsconfig!, JSON.stringify({ compilerOptions: { ...config.compilerOptions, types: ['./globals', 'not-installed'] } }))
+		const load = () => createDocsCache({ cacheDir: join(directory, 'cache'), root: directory, runtime: false })
+			.load('badge', system)
+		expect((await load()).missing)
+			.toContain(join(directory, 'globals.d.ts'))
+		expect((await load()).hit)
+			.toBe(false)
+		writeFileSync(join(directory, 'globals.d.ts'), 'interface Globals { a: 1 }\n')
+		const found = await load()
+		expect([found.hit, found.missing, found.files.includes(join(directory, 'globals.d.ts'))])
+			.toEqual([false, [], true])
+		expect((await load()).hit)
+			.toBe(true)
+	}, 120_000)
+
+	it('takes the start of a computed `import()` for no import', async () => {
+		const { directory, system } = writableSystem()
+		writeFileSync(system.module, `${readFileSync(system.module, 'utf8')}export const load = async (name: string): Promise<unknown> => [import('./locales/' + name), import("./text-" + name), import('./'.concat(name))]\n`)
+		const load = () => createDocsCache({ cacheDir: join(directory, 'cache'), root: directory, runtime: false })
+			.load('badge', system)
+		expect((await load()).missing)
+			.toEqual([])
 		expect((await load()).hit)
 			.toBe(true)
 	}, 120_000)
@@ -1109,7 +1138,7 @@ describe('the watchers of widgetDocs in a dev server', () => {
 	 * A System outside Vite's root whose `./size` is `size/index.ts` until a `size.ts` is created. Vite's own watcher does
 	 * not see that: `first.ts` is the first file of the directory that does not exist.
 	 */
-	async function serveOutside(loadRuntime?: () => Promise<RuntimeFacts>, onLoaded?: (directory: string) => void) {
+	async function serveOutside(loadRuntime?: () => Promise<RuntimeFacts>, onLoaded?: (directory: string) => void, ignored?: string) {
 		const { directory, system } = writableSystem()
 		const root = mkdtempSync(join(scratch, 'root-'))
 		mkdirSync(join(directory, 'size'))
@@ -1124,7 +1153,7 @@ describe('the watchers of widgetDocs in a dev server', () => {
 			root,
 			logLevel: 'silent',
 			appType: 'custom',
-			server: { middlewareMode: true, hmr: false, ws: false },
+			server: { middlewareMode: true, hmr: false, ws: false, ...(ignored === undefined ? {} : { watch: { ignored: [ignored] } }) },
 			plugins,
 		})
 		const plugins: Plugin[] = [
@@ -1281,8 +1310,9 @@ describe('the watchers of widgetDocs in a dev server', () => {
 		}
 	}, 120_000)
 
-	it('see another directory moved to the place of one that holds an input', async () => {
-		const { directory, server, fields } = await serveOutside()
+	// With options for Vite's watcher the plugin does not look for early changes itself, which would hide one that the watcher misses.
+	it.each([undefined, '**/unrelated/**'])('see another directory moved to the place of one that holds an input (ignored: %s)', async (ignored) => {
+		const { directory, server, fields } = await serveOutside(undefined, undefined, ignored)
 		try {
 			await fields()
 			await settle()
@@ -1296,6 +1326,52 @@ describe('the watchers of widgetDocs in a dev server', () => {
 			writeFileSync(join(directory, 'size/index.ts'), 'export interface Size {\n\tedited?: string\n}\n')
 			await vi.waitFor(async () => expect(await fields())
 				.toEqual(['edited']), { timeout: 20_000, interval: 100 })
+		}
+		finally {
+			await server.close()
+		}
+	}, 120_000)
+
+	it('leave the files of a directory with Vite when it changes', async () => {
+		const { directory, server, fields } = await serveOutside(undefined, undefined, '**/unrelated/**')
+		const input = join(directory, 'size/index.ts')
+		const events: string[] = []
+		for (const event of ['change', 'unlink'] as const)
+			server.watcher.on(event, file => events.push(`${event} ${basename(file)}`))
+		const expectEvents = async (expected: string[]): Promise<void> => {
+			await vi.waitFor(() => expect(events)
+				.toEqual(expected), { timeout: 10_000, interval: 100 })
+		}
+		try {
+			await fields()
+			await settle()
+			// What `cp -a` and `rsync -a` do.
+			utimesSync(join(directory, 'size'), new Date(), new Date())
+			await settle()
+			// The application may import the file too, so without a load of the docs in between.
+			writeFileSync(input, `${readFileSync(input, 'utf8')}// edited\n`)
+			await expectEvents(['change index.ts'])
+			rmSync(join(directory, 'size'), { recursive: true })
+			await expectEvents(['change index.ts', 'unlink index.ts'])
+		}
+		finally {
+			await server.close()
+		}
+	}, 120_000)
+
+	it('report no change of a file that the watcher is told to ignore', async () => {
+		const { directory, server, fields } = await serveOutside(undefined, undefined, '**/size/**')
+		const events: string[] = []
+		for (const event of ['add', 'change', 'unlink'] as const)
+			server.watcher.on(event, file => events.push(`${event} ${relative(directory, file)}`))
+		try {
+			await fields()
+			writeFileSync(join(directory, 'size/index.ts'), 'export interface Size {\n\tedited?: string\n}\n')
+			await new Promise(resolveTimer => setTimeout(resolveTimer, 1500))
+			expect(events)
+				.toEqual([])
+			expect(await fields())
+				.toEqual(['first'])
 		}
 		finally {
 			await server.close()

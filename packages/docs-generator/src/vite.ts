@@ -98,6 +98,8 @@ export function widgetDocs(options: WidgetDocsOptions): Plugin {
 	let cache: DocsCache | undefined
 	let serving = false
 	let building = false
+	/** Whether Vite's watcher reports every change at once: no options of the user's leave files out or report later. */
+	let reportsEarly = false
 	/** The dev server; the input files of a System outside its root are added to its watcher when the System is loaded. */
 	let server: ViteDevServer | undefined
 	/** System name to the input files, and the locations where a new file would change them, of its last generation (absolute, as TypeScript and Vite spell them). */
@@ -105,6 +107,8 @@ export function widgetDocs(options: WidgetDocsOptions): Plugin {
 	const pending = new Map<string, Promise<DocsResult>>()
 	/** Per System, the dev server that loaded it and the watchers of the directories outside Vite's root in which something new would change it. */
 	const directories = new Map<string, { devServer: ViteDevServer, watchers: FSWatcher[] }>()
+	/** Per System, the directories that such a watcher has reported since the System was loaded. */
+	const reported = new Map<string, Set<string>>()
 
 	const systemOf = (name: string) => Object.hasOwn(options.systems, name) ? options.systems[name] : undefined
 
@@ -179,13 +183,14 @@ export function widgetDocs(options: WidgetDocsOptions): Plugin {
 				watchFor(directory)
 		}
 		const watchers: FSWatcher[] = []
+		const moved = new Set<string>()
+		reported.set(name, moved)
 		for (const [directory, awaited] of names) {
 			try {
 				const watcher = watch(directory, { persistent: false }, (_event, entry) => {
 					if (entry !== null && !awaited.has(entry))
 						return
-					// The next load gives them to it again, where they are then.
-					devServer.watcher.unwatch(present.filter(file => entry === null || isWithin(join(directory, entry), file)))
+					moved.add(entry === null ? directory : join(directory, entry))
 					invalidate(devServer, name)
 				})
 				watcher.on('error', () => {})
@@ -229,10 +234,14 @@ export function widgetDocs(options: WidgetDocsOptions): Plugin {
 					// directory, and no later change of any other file in it is noticed, whoever added that file.
 					const outside = result.files.filter(file => !isWithin(root, file))
 					const present = outside.filter(file => existsSync(file))
+					// It keeps the files of a directory that was moved, where they are now, until they are taken from it. Not
+					// before they are given to it again: the application may import them too.
+					devServer.watcher.unwatch(present.filter(file => [...reported.get(name) ?? []].some(directory => isWithin(directory, file))))
 					devServer.watcher.add(present)
 					if (serving) {
 						watchDirectories(name, devServer, [...outside.filter(file => !existsSync(file)), ...result.missing, ...result.absent], present)
-						reportEarlyChanges(name, devServer, [...result.files, ...[...result.missing, ...result.absent].filter(file => isWithin(root, file))])
+						if (reportsEarly)
+							reportEarlyChanges(name, devServer, [...result.files, ...[...result.missing, ...result.absent].filter(file => isWithin(root, file))])
 					}
 				}
 				return result
@@ -249,6 +258,8 @@ export function widgetDocs(options: WidgetDocsOptions): Plugin {
 			logger = config.logger
 			building = config.command === 'build'
 			serving = config.command === 'serve' && !config.isProduction && config.server.watch !== null
+			const { ignored, usePolling, awaitWriteFinish } = config.server.watch ?? {}
+			reportsEarly = !ignored && !usePolling && !awaitWriteFinish
 		},
 		resolveId(id) {
 			if (!id.startsWith(WIDGET_DOCS_PREFIX))
