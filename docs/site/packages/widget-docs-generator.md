@@ -146,7 +146,7 @@ export function describeWidget(type: string): string {
   creation of a file one of its imports was looking for, invalidates that System's virtual module, and its importers
   update.
 - **Cache.** Generated docs are cached under `node_modules/.cache/widget-docs/`. A hit builds no TypeScript program and
-  imports nothing. The key covers the System's sources and every module they import outside `node_modules`, the
+  imports nothing. The key covers the System's sources and every file they import outside `node_modules`, the
   tsconfig files, the lockfile and installed state, and the generator itself. It does not cover what a module reads when
   it runs, such as a description from a text file or an environment variable. Delete the directory to clear it;
   `WIDGET_DOCS_CACHE=off` bypasses it.
@@ -293,8 +293,8 @@ wrote `widget-plugin-authoring`; it no longer does.
   include the base; a type nested deeper than 16 levels becomes untyped.
 - In a union of a string and an untyped or recursive type, both are strings in the flat form. When the string comes
   first, the JSON text a model writes for the other stays a string; `treeToFlat` writes such a value as it is, which
-  converts back but does not fit the LLM schema. When the string comes second, a string that is itself JSON text of the
-  other type comes back as that value.
+  converts back but does not fit the LLM schema. When the string comes second, a string that is itself JSON text of a
+  recursive type comes back as that value.
 - In a union of two array types, or of two object types that no literal property tells apart, a value of one can have the
   flat form of a value of the other when a dictionary or JSON text is involved: `[[]]` is `[{}]` of
   `Record<string, string>[]` and `[[]]` of `string[][]`. The converters write such a value in another way when that

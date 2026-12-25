@@ -1550,8 +1550,9 @@ the host receives that exception; an endless Event loop that the watchers start 
 `registerDeps` receives a `dep` builder. Its return value (`RegisteredDeps`)
 may be an arbitrary readonly object/array/tuple whose leaves are dependency
 expressions — the container shape is free organization, not a static data
-transport. `compute` or `execute` receives the same shape in plain, frozen objects
-and arrays, whatever classes the returned containers were instances of.
+transport. `compute` or `execute` receives the same shape in plain objects and
+arrays, whatever classes the returned containers were instances of. It is the
+same object in every run, so do not edit it.
 
 | Target | Existence | Typing | `.optional()` |
 |---|---|---|---|
@@ -1626,10 +1627,13 @@ and it must have no side effects.
   again, and it makes new objects for a widget that it moves or copies. These run
   again on every patch:
   - a call that read `blueprint.root`, or named a widget by something other
-    than its source object (an id that is no string, a child that is no object);
+    than its source object (an id that is no string, a child that is no object),
+    or read more than about 50 locations, or 100 widgets or parents;
   - a call whose result holds a refinement (`validate`), and a watcher whose
     result holds a getter or a container that is no plain object or array: that
-    code can read the context after the call;
+    code can read the context after the call. So does a watcher whose
+    `registerDeps` changed or added something on an expression. A `Proxy` that
+    passes for a plain object cannot be told apart: do not return one;
   - every call, while one object stands for two widgets in the source, or a
     widget sits deeper than the JSON depth limit, and on the patch after.
 
@@ -2593,8 +2597,9 @@ remain. An engine stack overflow can still happen, for example when the host
 itself calls from a deep stack. It is the one exception that is not kept as a
 cached outcome: it reflects how deep the read was, not the Property's inputs, so
 a read of a later call into the Runtime evaluates again. So do the watchers and
-subscribers that a call notifies at its end, when the Property overflowed before
-that, for example under a Method's own deep recursion. Otherwise the overflow is
+subscribers that are notified of a write, when the Property overflowed before
+that, for example under a Method's own deep recursion (if Core itself still had
+some stack there, see limit 4 of [Call-stack depth](#call-stack-depth)). Otherwise the overflow is
 the outcome within the call, as any other exception is: a Method that catches it
 and reads the Property once more gets it again. A Property whose `compute` caught the
 overflow keeps the value it made of it until one of its dependencies changes, and
@@ -4844,7 +4849,8 @@ The stack still limits these cases:
    Property, Method, Property and so on, or a `compute` that calls another
    Property's public `get()` instead of a declared dependency, starts a new
    bounded segment at every hop, so it is still limited by the stack.
-4. **A host that is nearly out of stack.** If the host calls Core with almost no
+4. **A host that is nearly out of stack.** If the host, or a Method or listener at
+   the bottom of its own recursion, calls Core with almost no
    stack left, the engine can still overflow, and Core lets its `RangeError`
    through. Afterwards cached Property values may be out of date, also after a
    later write, and subscribers may miss changes: dispose the Runtime.
