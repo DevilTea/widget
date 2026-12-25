@@ -15,7 +15,7 @@ import { effect as alienEffect } from 'alien-signals'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createWidgetPlugin, createWidgetSystem, undocumented } from '../index'
 import { inspectRuntime } from '../inspection'
-import { MAX_CAUSED_DELIVERIES } from './adapter'
+import { deliverWhenIdle, MAX_CAUSED_DELIVERIES, MAX_NOTIFICATIONS_PER_CALL, runRuntimeOperation } from './adapter'
 
 interface LinkConfig { readonly me: string, readonly prev: string | null }
 
@@ -386,6 +386,27 @@ describe('a feedback loop', () => {
 			.toBe(1)
 	})
 
+	it('is no loop when one notification causes more notifications than the limit, each about another Property', () => {
+		// On the delivery queue itself: a Runtime with that many subscribed Properties takes seconds to build.
+		const count = MAX_CAUSED_DELIVERIES + 200
+		let delivered = 0
+		const cause = (subjectOf: (index: number) => object): void => runRuntimeOperation(() => deliverWhenIdle(() => {
+			runRuntimeOperation(() => {
+				for (let index = 0; index < count; index++)
+					deliverWhenIdle(() => delivered++, subjectOf(index))
+			})
+		}, {}))
+		cause(() => ({}))
+		expect(delivered)
+			.toBe(count)
+
+		delivered = 0
+		const one = {}
+		cause(() => one)
+		expect(delivered)
+			.toBe(MAX_CAUSED_DELIVERIES)
+	})
+
 	it('drops the other listeners\' notifications of that call too, keeps facts, State and subscribers consistent, and later calls deliver as usual', async () => {
 		const chain = createChain(3)
 		const subscriber: number[] = []
@@ -521,5 +542,55 @@ describe('an exception thrown out of the outermost operation\'s release', () => 
 		finally {
 			stop()
 		}
+	})
+})
+
+describe('state inspection listeners that write the State they observe', () => {
+	it.each([1, 2, 3])('are stopped, however many observe it (%i)', (listeners) => {
+		const chain = createChain(1)
+		const n = chain.link(0).state.n
+		const observed = chain.inspectState(0)
+		let next = 1
+		let calls = 0
+		let looping = true
+		const later: unknown[] = []
+		for (let index = 0; index < listeners; index++) {
+			observed.subscribe((snapshot) => {
+				calls++
+				if (looping)
+					n.set(++next)
+				else
+					later.push(snapshot.value)
+			})
+		}
+
+		expect(n.set(-1).ok)
+			.toBe(true)
+		// One notification of the host's own write each, and at most the limit of those that listeners caused.
+		expect(calls)
+			.toBeLessThanOrEqual(listeners * (MAX_NOTIFICATIONS_PER_CALL + 1))
+		// The last write of all may be the one that ran out of stack.
+		expect([next, next - 1])
+			.toContain(n.get())
+
+		looping = false
+		n.set(-2)
+		expect(later)
+			.toEqual(Array.from({ length: listeners })
+				.fill(-2))
+	})
+
+	it('are called for every write of one host call that no listener made', () => {
+		const chain = createChain(1)
+		let calls = 0
+		chain.inspectState(0)
+			.subscribe(() => calls++)
+		const writes = MAX_NOTIFICATIONS_PER_CALL + 5
+		runRuntimeOperation(() => {
+			for (let index = 0; index < writes; index++)
+				chain.link(0).state.n.set(index + 10)
+		})
+		expect(calls)
+			.toBe(writes)
 	})
 })

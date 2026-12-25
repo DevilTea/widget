@@ -2529,7 +2529,9 @@ pass notify it 10 more times, the subscription is stopped at 10 000 and the
 and a later call delivers the current one only when what the subscription
 observes changes again. The limit applies to every subscription Core creates
 (State, Property and diagnostics subscriptions), whether the loop writes through
-`set()`, `loadState()`, `resetState()` or Methods. Each subscription has its own count, including
+`set()`, `loadState()`, `resetState()` or Methods. A
+listener of [State inspection](#runtime-inspection) has the same limit, but counts only the notifications
+that State inspection listeners caused. Each subscription has its own count, including
 one created during the call, so a listener that creates new looping subscriptions
 on every notification is bounded per subscription, not in total. Because the
 count belongs to the host's call, including the inspection deliveries it causes,

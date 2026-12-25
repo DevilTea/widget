@@ -229,6 +229,12 @@ let drives = 0
 const MAX_DRIVE_STALLS = 256
 
 /**
+ * Whether a drive is completing the Properties that wait for one whose evaluation ended in an engine stack overflow
+ * (see {@link driveAbandonedRead}): a cached overflow is then an outcome like any other, not evaluated again.
+ */
+let settlingOverflow = false
+
+/**
  * Completes a boundary read whose attempt was abandoned: a loop over an explicit stack of Properties, which
  * evaluates the recorded target first (itself possibly abandoned further down, which pushes the next
  * target) and then attempts the waiting Property again, until the read's own Property completes. Runs
@@ -238,14 +244,25 @@ const MAX_DRIVE_STALLS = 256
  * Every attempt runs with no active subscriber (the boundary read, `getResultWithInspectionPublish` in
  * {@link bindPropertyFunctions}, cleared it). A completed target publishes no inspection completion here: its reader,
  * attempted again, reads it as any reader does, and publishes it then, exactly when a read without the limit
- * would have. A target whose evaluation ends in an engine stack overflow (the host called from an already
- * deep stack) ends the read with that overflow, as an overflowing read always did: the overflow is not
- * cached for good (see the boundary read), and the waiting Properties stay abandoned, so a
- * later read evaluates them again. Disposal during the loop ends it with the post-dispose error: a `compute`
+ * would have. A target whose evaluation ends in an engine stack overflow (its own recursion, or a
+ * host that called from an already deep stack) hands that overflow to the waiting Properties like any other compute
+ * exception, without evaluating it again: it is not cached for good (see the boundary read), so a later read evaluates
+ * them all again. They must not stay abandoned: alien-signals does not pass a write on through a computed that is
+ * dirty already, so a subscription above them would hear of no later write. Disposal during the loop ends it with the post-dispose error: a `compute`
  * that catches what its dependency reads throw after the disposal could otherwise complete the read with
  * values computed from a disposed Runtime.
  */
 function driveAbandonedRead(root: PropertyCell): PropertyOutcome {
+	const settledOverflow = settlingOverflow
+	try {
+		return completeAbandonedRead(root)
+	}
+	finally {
+		settlingOverflow = settledOverflow
+	}
+}
+
+function completeAbandonedRead(root: PropertyCell): PropertyOutcome {
 	const drive = ++drives
 	const pending: PropertyCell[] = []
 	let current = root
@@ -264,11 +281,10 @@ function driveAbandonedRead(root: PropertyCell): PropertyOutcome {
 			current = target
 		}
 		else {
-			// An engine stack overflow ends the read: the host called from a stack too deep for even a bounded
-			// segment, and attempting the waiting Properties again would only overflow again. (Only reachable after
-			// an engine stack overflow; not covered by a deterministic test.)
-			if (current === root || (computeExceptionKey in outcome && isEngineStackOverflow(outcome[computeExceptionKey])))
+			if (current === root)
 				return outcome
+			if (computeExceptionKey in outcome && isEngineStackOverflow(outcome[computeExceptionKey]))
+				settlingOverflow = true
 			current.completedBy = drive
 			current = pending.pop()!
 			current.pendingIn = 0
@@ -431,7 +447,7 @@ function readFromProperty(this: PropertyCell): ExecutionResult<unknown, RuntimeP
 		const read = this.resultComputed
 		result = runRuntimeOperation(read) as PropertyOutcome | undefined
 		if (result !== undefined) {
-			if (computeExceptionKey in result && this.evaluations === evaluationsBefore && isEngineStackOverflow(result[computeExceptionKey]))
+			if (computeExceptionKey in result && this.evaluations === evaluationsBefore && !settlingOverflow && isEngineStackOverflow(result[computeExceptionKey]))
 				result = runRuntimeOperation(reevaluate, this)
 			// Replaced while it evaluated (code it ran read this Property again, see `replaceComputed`): the
 			// reader links the fresh computed too, since the replaced one drops its dependency links.
@@ -454,7 +470,7 @@ function readFromProperty(this: PropertyCell): ExecutionResult<unknown, RuntimeP
 			replaceComputed(this)
 			result = runRuntimeOperation(this.resultComputed) as PropertyOutcome
 		}
-		else if (computeExceptionKey in result && this.evaluations === evaluationsBefore && isEngineStackOverflow(result[computeExceptionKey])) {
+		else if (computeExceptionKey in result && this.evaluations === evaluationsBefore && !settlingOverflow && isEngineStackOverflow(result[computeExceptionKey])) {
 			result = runRuntimeOperation(reevaluate, this)
 		}
 	}
@@ -492,7 +508,7 @@ function publishInspectionCompletion(p: PropertyCell): void {
 			if (entry.active)
 				invokeListenerIsolated(entry.listener, snapshot)
 		}
-	})
+	}, p)
 }
 
 /**
@@ -617,7 +633,7 @@ function attempt(p: PropertyCell): PropertyOutcome {
 	if (computeExceptionKey in result && p.evaluations === evaluationsBefore) {
 		if (result === ABANDONED_OUTCOME)
 			return readAbandonedAgain(p)
-		if (isEngineStackOverflow(result[computeExceptionKey]))
+		if (!settlingOverflow && isEngineStackOverflow(result[computeExceptionKey]))
 			return reevaluate(p)
 	}
 	return result

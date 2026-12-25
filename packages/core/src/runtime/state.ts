@@ -14,7 +14,7 @@ import type { WidgetId, WidgetMemberKey } from '../types'
 import type { RuntimeContext } from './context'
 import { endBatch, signal, startBatch } from 'alien-signals'
 import { EMPTY_DIAGNOSTICS } from '../diagnostic'
-import { createTrackedSubscription, invokeListenerIsolated, isRuntimeIdle, runRuntimeWrite, writeDeferringFlush } from './adapter'
+import { createTrackedSubscription, currentHostCall, invokeListenerIsolated, isRuntimeIdle, MAX_NOTIFICATIONS_PER_CALL, reportListenerLimit, runRuntimeWrite, writeDeferringFlush } from './adapter'
 import { createOperationCollector } from './collector'
 import { callbackScope } from './context'
 import { buildDefaultStateValidationDiagnostic, buildStateValidationDiagnostic, freezeDiagnosticSnapshot } from './diagnostics'
@@ -125,7 +125,36 @@ function markCleanUnlessNaN(dirty: Uint32Array, ordinal: number, initialValue: u
  * `subscribe(sameFn)` calls must stay two independent registrations, exactly like the alien-signals-effect-backed
  * `createTrackedSubscription` never dedupes by listener identity either.
  */
-interface ListenerEntry { readonly listener: (snapshot: Readonly<{ value: unknown }>) => void }
+interface ListenerEntry {
+	readonly listener: (snapshot: Readonly<{ value: unknown }>) => void
+	/** The host call {@link notifications} belongs to (see {@link mayNotifyAgain}). */
+	countedIn?: number
+	notifications?: number
+}
+
+/** Whether a State inspection listener is running: what is published now was caused by one. */
+let notifyingInspection = false
+
+/**
+ * Counts a notification that a State inspection listener caused, and returns whether `entry` may have it: at most
+ * {@link MAX_NOTIFICATIONS_PER_CALL} within one host call, like a subscription's. These listeners run synchronously at
+ * the write, so two of them that write what they observe nest until the engine's stack overflows, which is isolated at
+ * every level before the next listener is called: without a limit the calls double with every level. A write that no
+ * inspection listener made is not counted, however often a Method writes in one call.
+ */
+function mayNotifyAgain(s: StateCell, entry: ListenerEntry): boolean {
+	const call = currentHostCall()
+	if (entry.countedIn !== call) {
+		entry.countedIn = call
+		entry.notifications = 0
+	}
+	if (entry.notifications! > MAX_NOTIFICATIONS_PER_CALL)
+		return false
+	if (++entry.notifications! <= MAX_NOTIFICATIONS_PER_CALL)
+		return true
+	reportListenerLimit('the inspection of State', s)
+	return false
+}
 
 /**
  * Everything a Runtime keeps of one State, in one object (see {@link createStatePrimitive}): what it was created with
@@ -212,8 +241,18 @@ function publishInspectionSnapshot(s: StateCell, value: unknown): void {
 	const listenersSnapshot = s.inspectionListeners.slice()
 	// Each listener is handed the envelope that is current when it is called: an earlier listener may
 	// have changed the State again.
-	for (const entry of listenersSnapshot)
-		invokeListenerIsolated(entry.listener, readStateInspection(s))
+	const caused = notifyingInspection
+	try {
+		for (const entry of listenersSnapshot) {
+			if (caused && !mayNotifyAgain(s, entry))
+				continue
+			notifyingInspection = true
+			invokeListenerIsolated(entry.listener, readStateInspection(s))
+		}
+	}
+	finally {
+		notifyingInspection = caused
+	}
 }
 
 /** What follows a changed value, once its diagnostic snapshot is committed too. */

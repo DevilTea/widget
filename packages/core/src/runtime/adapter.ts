@@ -255,6 +255,8 @@ let entryBatchDepth = 0
  */
 let queuedDeliveries: (() => void)[] = []
 let queuedGenerations: number[] = []
+/** The Property each delivery is about, or `null` for a report (see {@link MAX_CAUSED_DELIVERIES}). */
+let queuedSubjects: (object | null)[] = []
 /**
  * Whether the host call in progress has anything to finish when its outermost operation leaves (see
  * {@link finishHostCall}): deliveries in `queuedDeliveries`, or a subscription that counted a notification in it
@@ -282,10 +284,12 @@ let deliveryGeneration = 0
 const MAX_DELIVERY_GENERATIONS = 100
 
 /**
- * How many deliveries after the first generation one outermost operation runs, whatever their generation. The bound on
- * generations alone does not stop a listener that causes two completions for each one it receives: the generations stay
- * short of the limit while each has twice the deliveries of the one before. The first generation, which the host's own
- * operation caused, is not counted, and the limit is far above the Properties one write of a listener completes.
+ * How many deliveries after the first generation one outermost operation runs, whatever their generation, before it also
+ * has to have run at most {@link MAX_DELIVERY_GENERATIONS} for each Property they were about. The bound on generations
+ * alone does not stop a listener that causes two completions for each one it receives: the generations stay short of
+ * the limit while each has twice the deliveries of the one before. The first generation, which the host's own
+ * operation caused, is not counted; and a listener that once changes what a very large number of Properties read is no
+ * loop, however many completions that is.
  * Beyond it the run ends as at {@link MAX_DELIVERY_GENERATIONS}. Internal, not configurable; exported for the tests only.
  */
 export const MAX_CAUSED_DELIVERIES = 100_000
@@ -338,6 +342,7 @@ export const MAX_NOTIFICATIONS_PER_CALL = 10_000
  */
 export type SubscriptionSubject
 	= | 'State'
+		| 'the inspection of State'
 		| 'Property'
 		| 'the diagnostics of State'
 		| 'the diagnostics of Property'
@@ -357,6 +362,11 @@ export type SubscriptionOwner
 /** Reports that a subscription reached {@link MAX_NOTIFICATIONS_PER_CALL}; `observed` names what it observes. */
 function reportNotificationLimit(observed: string): void {
 	reportIsolatedException(new RangeError(`The subscription to ${observed} was notified ${MAX_NOTIFICATIONS_PER_CALL} times within one call into the Runtime, so its listener is not called again until that call returns. The usual cause is listeners that keep writing what one another observe.`))
+}
+
+/** Reports the limit for a listener that is not a tracked subscription, see {@link reportNotificationLimit}. */
+export function reportListenerLimit(subject: SubscriptionSubject, owner: SubscriptionOwner): void {
+	reportNotificationLimit(describeSubscription(subject, owner))
 }
 
 function describeSubscription(subject: SubscriptionSubject, owner: SubscriptionOwner): string {
@@ -521,14 +531,15 @@ export function runRuntimeWrite<Result, Argument = undefined, Argument2 = undefi
 /**
  * Runs `deliver` now when no Runtime operation is in progress, otherwise once the outermost one has left
  * (still synchronously, before it returns to its caller), after the deliveries requested before it. `deliver`
- * must not throw: it invokes listeners through {@link invokeListenerIsolated}.
+ * must not throw: it invokes listeners through {@link invokeListenerIsolated}. `subject` is the Property it is about.
  */
-export function deliverWhenIdle(deliver: () => void): void {
+export function deliverWhenIdle(deliver: () => void, subject: object): void {
 	if (operationDepth === 0 && !delivering) {
 		deliver()
 		return
 	}
 	queuedDeliveries.push(deliver)
+	queuedSubjects.push(subject)
 	queuedGenerations.push(deliveryGeneration + 1)
 	hostCallWork = true
 }
@@ -594,6 +605,7 @@ export const MAX_HANDLER_CAUSED_REPORTS = 10_000
 function deliverQueued(): void {
 	delivering = true
 	let caused = 0
+	let subjects: Set<object> | undefined
 	try {
 		for (let index = 0; index < queuedDeliveries.length; index++) {
 			deliveryGeneration = queuedGenerations[index]!
@@ -601,15 +613,21 @@ function deliverQueued(): void {
 				handOverAtDeliveryLimit(index, `for more than ${MAX_DELIVERY_GENERATIONS} rounds`)
 				break
 			}
-			if (deliveryGeneration > 1 && ++caused > MAX_CAUSED_DELIVERIES) {
-				handOverAtDeliveryLimit(index, `and caused more than ${MAX_CAUSED_DELIVERIES} further notifications`)
-				break
+			if (deliveryGeneration > 1) {
+				const subject = queuedSubjects[index]!
+				if (subject !== null)
+					(subjects ??= new Set()).add(subject)
+				if (++caused > MAX_CAUSED_DELIVERIES && caused > MAX_DELIVERY_GENERATIONS * (subjects?.size ?? 0)) {
+					handOverAtDeliveryLimit(index, `and caused more than ${MAX_CAUSED_DELIVERIES} further notifications`)
+					break
+				}
 			}
 			queuedDeliveries[index]!()
 		}
 	}
 	finally {
 		queuedDeliveries = []
+		queuedSubjects = []
 		queuedGenerations = []
 		deliveryGeneration = 0
 		delivering = false
@@ -685,6 +703,7 @@ function handOverIsolatedException(error: unknown, readException: boolean): void
 	const deliver = (): void => handOverQueuedReport(report)
 	queuedReports.set(deliver, report)
 	queuedDeliveries.push(deliver)
+	queuedSubjects.push(null)
 	// A report the handler's handling caused stays in the round being delivered: the handler's feedback is
 	// bounded by `MAX_HANDLER_CAUSED_DEPTH` and `MAX_HANDLER_CAUSED_REPORTS`, not by `MAX_DELIVERY_GENERATIONS`.
 	queuedGenerations.push(depth === 0 ? deliveryGeneration + 1 : deliveryGeneration)

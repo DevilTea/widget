@@ -16,6 +16,7 @@ import type { ExecutionResult } from '../index'
 import type { WidgetChild } from '../types'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createWidgetPlugin, createWidgetSystem, undocumented } from '../index'
+import { runRuntimeOperation } from './adapter'
 
 /** A genuine engine stack overflow, captured once at a shallow stack so a compute can rethrow it. */
 function captureEngineStackOverflow(): unknown {
@@ -139,6 +140,20 @@ describe('a stack overflow outcome', () => {
 			.toThrow(engineOverflow as Error)
 		expect(control.computeRuns)
 			.toBe(2)
+	})
+
+	it('is retried more than once within one call, which may read again from a shallower frame each time', () => {
+		const { widget, control } = createHarness()
+		control.throwing = engineOverflow
+		runRuntimeOperation(() => {
+			for (let read = 0; read < 5; read++) {
+				expect(() => widget.properties.flaky.get())
+					.toThrow(engineOverflow as Error)
+			}
+			control.throwing = null
+			expect(widget.properties.flaky.get())
+				.toEqual({ ok: true, value: 10 })
+		})
 	})
 
 	it('notifies a subscriber once the retried evaluation completes', () => {
@@ -308,5 +323,69 @@ describe('a chain of Properties far longer than the engine could nest', () => {
 
 		expect(read(length - 1))
 			.toEqual({ ok: true, value: length })
+	})
+})
+
+describe('a subscription above a `compute` that overflows once', () => {
+	interface LinkInterfaces {
+		config: { raw: { prev: string | null }, resolved: { prev: string | null } }
+		state: { n: number }
+		properties: { total: number }
+	}
+	const linkPlugin = createWidgetPlugin('link')
+		.description(undocumented)
+		.interfaces<LinkInterfaces>()
+		.config({
+			description: undocumented,
+			validate: (input): input is { prev: string | null } => typeof input === 'object' && input !== null,
+			resolve: raw => raw ?? { prev: null },
+		})
+		.state(state => state.n({ description: undocumented, validate: (input): input is number => typeof input === 'number', default: () => 1 }))
+		.properties(properties => properties.total({
+			description: undocumented,
+			registerDeps: ({ dep, config }) => ({
+				n: dep.self.state.get('n'),
+				prev: dep.widget(config.prev ?? 'none')
+					.optional()
+					.properties
+					.get('total'),
+			}),
+			compute: ({ deps, config }) => {
+				const n = numberOf(deps.n())
+				if (config.prev !== null)
+					return numberOf(deps.prev() as ExecutionResult<number, unknown>) + n
+				if (n < 0)
+					throw engineOverflow
+				return n
+			},
+		}))
+		.done()
+	const listPlugin = createWidgetPlugin('list')
+		.description(undocumented)
+		.interfaces<{ slots: { links: WidgetChild } }>()
+		.slots({ links: { description: undocumented } })
+		.done()
+
+	// Longer than one, two and several segments of nested evaluations: the driver completes the rest of the chain.
+	it.each([1, 12, 13, 14, 25, 26, 300])('is notified of the next writes at the head of a chain of %i Properties', (length) => {
+		const blueprint = createWidgetSystem({ plugins: [linkPlugin, listPlugin] })
+			.createBlueprint({ id: 'list', type: 'list', slots: { links: Array.from({ length }, (_, index) => ({ id: `l${index}`, type: 'link', config: { prev: index === 0 ? null : `l${index - 1}` } })) } })
+		if (blueprint.status !== 'valid')
+			throw new Error('expected a valid Blueprint')
+		const runtime = blueprint.createRuntime()
+		const link = (index: number) => {
+			const widget = runtime.getWidget(`l${index}`)
+			if (widget?.type !== 'link')
+				throw new Error('expected a link')
+			return widget
+		}
+		const received: number[] = []
+		link(length - 1).properties.total.subscribe(result => received.push(numberOf(result)))
+
+		for (const value of [2, -1, 3, 4, -1, 5])
+			link(0).state.n.set(value)
+
+		expect(received)
+			.toEqual([2, 3, 4, 5].map(value => value + length - 1))
 	})
 })
