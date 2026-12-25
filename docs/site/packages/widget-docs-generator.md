@@ -145,7 +145,7 @@ export function describeWidget(type: string): string {
 - **Dev, build and Vitest.** The plugin works in all three. In dev, an edit to an input file of a System (see **Cache**)
   invalidates its virtual module, and its importers update. Deleting an input, moving its directory, or creating a file
   that changes what an import finds invalidates the module too, without an update: reload the page. After an install,
-  restart the server: the lockfile and the installed state are only read when the docs are generated.
+  restart the server: the lockfile and the installed state are only looked at when the module is loaded.
 - **Cache.** Generated docs are cached under `node_modules/.cache/widget-docs/`. A hit builds no TypeScript program and
   imports nothing. The key covers the System's sources and every file they import or load outside `node_modules` (a linked
   workspace package is outside), the tsconfig files, the lockfile and installed state, and the generator itself. It does not cover what a module reads when
