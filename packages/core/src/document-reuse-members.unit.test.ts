@@ -372,20 +372,35 @@ describe('what a later compile gets', () => {
 		}
 	})
 
-	it.each<[string, (read: any) => void]>([
+	it.each<[string, (read: any) => void, (read: any) => boolean]>([
 		['own `validate`', (read) => {
 			read.validate = () => read
-		}],
-		['prototype', read => Object.setPrototypeOf(read, { mark: true })],
-		['read-only `validate`', read => Object.defineProperty(read, 'validate', { writable: false })],
-	])('gives `on` an expression with the %s that `registerDeps` gave it', (_name, change) => {
+		}, read => read.validate(() => true) === read],
+		['prototype', read => Object.setPrototypeOf(read, { mark: true }), read => read.mark],
+		['read-only `validate`', read => Object.defineProperty(read, 'validate', { writable: false }), read => !Object.getOwnPropertyDescriptor(read, 'validate')!.writable],
+		['hidden `validate`', read => Object.defineProperty(read, 'validate', { enumerable: false }), read => !Object.keys(read)
+			.includes('validate')],
+		['fixed `validate`', read => Object.defineProperty(read, 'validate', { configurable: false }), read => !Object.getOwnPropertyDescriptor(read, 'validate')!.configurable],
+		['closed set of keys', read => Object.preventExtensions(read), read => !Object.isExtensible(read)],
+	])('gives `on` an expression with the %s that `registerDeps` gave it', (_name, change, isChanged) => {
 		const { patched } = watching(
 			({ dep }) => {
 				const a = dep.self.state.get('a')
 				change(a)
 				return { list: [a, dep.self.state.get('b')], ...own(dep) }
 			},
-			({ deps }) => deps.list.filter((read: any) => read.mark || read.validate(() => true) === read || !Object.getOwnPropertyDescriptor(read, 'validate')!.writable),
+			({ deps }) => deps.list.filter(isChanged),
+		)
+		for (let revision = 0; revision < 3; revision++) {
+			expect(runsOf(patched()))
+				.toBe(1)
+		}
+	})
+
+	it('gives `on` an expression without `validate` for what cannot be read', () => {
+		const { patched } = watching(
+			({ dep }) => ({ a: dep.self.state.get('a'), ...own(dep) }),
+			({ deps }) => 'validate' in deps.set ? [] : [deps.a],
 		)
 		for (let revision = 0; revision < 3; revision++) {
 			expect(runsOf(patched()))
