@@ -252,6 +252,16 @@ export const scenarios = [
 				},
 			},
 			{
+				name: 'create',
+				note: 'createWidgetDocument({ system, source }): the first compile, which also records the registerDeps reads that later patches reuse',
+				perWidget: true,
+				sizes: SIZES,
+				setup(n) {
+					const f = createFixture(treeOf(PROFILES.standard), n)
+					return { run: () => createWidgetDocument({ system: f.system, source: f.source }) }
+				},
+			},
+			{
 				name: 'noop',
 				note: 'replace a config value with an equal value: changed:false, no recompile, no notification',
 				sizes: SIZES,

@@ -320,6 +320,13 @@ function readForeignPluginType(entry: unknown): string | null {
 	}
 }
 
+/** The Systems `createWidgetSystem` made. A `WidgetDocument` reuses `registerDeps` results only for these. */
+const coreSystems = new WeakSet<object>()
+
+export function isCoreWidgetSystem(system: unknown): boolean {
+	return typeof system === 'object' && system !== null && coreSystems.has(system)
+}
+
 /**
  * Creates an instance-scoped, immutable widget system. Malformed options, foreign plugins and duplicate
  * `plugin.type` are rejected with a `WidgetSystemConfigurationError`. A slot that names a plugin type the
@@ -376,5 +383,7 @@ export function createWidgetSystem<const Plugins extends AnyWidgetPluginTuple, R
 		},
 	}
 
-	return Object.freeze(system)
+	Object.freeze(system)
+	coreSystems.add(system)
+	return system
 }

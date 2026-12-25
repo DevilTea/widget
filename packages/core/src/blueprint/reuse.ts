@@ -1,0 +1,227 @@
+/**
+ * Reuse of `registerDeps` results across the compiles of one `WidgetDocument` (Discussion #12, "`registerDeps`
+ * may be reused across Blueprints (incremental compile)"): a member's earlier result is reused when its plugin,
+ * its node's resolved config and every fact the call read are unchanged.
+ *
+ * What a call can read, and how each is recorded:
+ *
+ * - Its own node through `widget`, `slot` and `config`, and every node of that node's subtree through the facade's
+ *   `source` and `slots`. A facade's content is a function of the node's source subtree and the System (`resolve`
+ *   is pure normalization), so the record keys on the node's source object. A `SourcePatch` is copy-on-write: an
+ *   unchanged subtree keeps its object, and a changed one gets a new object on every node of its path to the root.
+ * - What `blueprint` answers: `getWidget`, `getParent` and `getLocation` reach nodes outside the subtree, so each
+ *   answer is a recorded fact, its nodes named by their source objects. `root` is the whole tree, whose object every
+ *   committed patch replaces, so a call that reads it is never reused. `getChildren` and `getChildrenAt` answer from
+ *   the subtree of their argument, which the call already reached through a recorded fact.
+ *
+ * A result is kept only when it is data: a refinement (`validate`), or an accessor of a watcher's result (whose raw
+ * result is kept for `on`), is code the call left behind, which can read the context after the call, where nothing
+ * records it, and which keeps the compile it came from alive (and through its reused results every compile before
+ * it). A Property's or Method's result is kept as the compiled tree, which its getters were read into while the call
+ * was recorded. A Proxy can pass for data; it keeps at most one earlier compile per watcher alive, since a watcher's
+ * raw result is kept only in the records, never in a Blueprint.
+ *
+ * Source objects name nodes only while each node has its own object and its facade does not depend on its
+ * position, so a compile in which a source object stands for two nodes, repeats an ancestor or is cut off by
+ * depth neither records nor reuses anything. A repeat is also a second node of one object, but depth is not:
+ * a patch copies the plain objects and arrays it moves, yet keeps any other object, which can so reach a depth the
+ * compile cuts off.
+ */
+
+import type { InternalNodeId } from '../internal/contract'
+import type { WidgetId } from '../types'
+import type { WorkingNode } from './recovery'
+import { isDepExpression, readDepExpression } from '../dep'
+import { MAX_JSON_DEPTH } from '../json'
+
+export const FACT_WIDGET = 1
+export const FACT_PARENT = 2
+export const FACT_LOCATION = 3
+
+/**
+ * The reads of one call through `blueprint`, as flat runs: `WIDGET id result`, `PARENT of result`,
+ * `LOCATION of type slot index parent` (the last three `undefined` for the root).
+ */
+export type CallFacts = unknown[]
+
+/**
+ * The records of one node, by member slot: the plugin's Properties, then its Methods, then its watchers, each in
+ * declaration order. `facts[slot]` is `undefined` when the member has no record, and `null` when its call read
+ * nothing through `blueprint`. `results[slot]` is the compiled dependency tree of a Property or Method, which the
+ * Blueprint holds anyway and which keeps the shape and every leaf's reference and refinements, and what `registerDeps`
+ * returned for a watcher, whose `on` picks from those very expressions.
+ */
+export interface NodeRecord {
+	/** The node of this source object in the compile that made the record. */
+	readonly nodeId: InternalNodeId
+	readonly results: unknown[]
+	readonly facts: (CallFacts | null | undefined)[]
+}
+
+/** The records of one compile, by the source object of each node: also its index of nodes by source object. */
+export type ReuseRecords = Map<object, NodeRecord>
+
+/** Passed to a compile: the records of the previous compile, and the place for this compile's own. */
+export interface DepsReuse {
+	readonly previous: ReuseRecords | null
+	next: ReuseRecords | null
+}
+
+/** An empty record for the node of each source object, or `null` when this compile must neither record nor reuse. */
+export function indexNodesBySource(nodes: readonly WorkingNode[]): ReuseRecords | null {
+	const bySource: ReuseRecords = new Map()
+	for (const node of nodes) {
+		if (node.repeatsAncestor || node.sourcePath.length >= MAX_JSON_DEPTH)
+			return null
+		const source = node.source
+		if (source === null || typeof source !== 'object')
+			continue
+		if (bySource.has(source))
+			return null
+		bySource.set(source, { nodeId: node.nodeId, results: [], facts: [] })
+	}
+	return bySource
+}
+
+/**
+ * Whether a watcher's `registerDeps` result is data (see the comment at the top): its expressions carry no refinement,
+ * and every container around them is a plain object or array of data properties. A Proxy trap that throws makes it
+ * no data, so that the check never fails a compile that would succeed from scratch.
+ */
+export function isPlainResult(value: unknown): boolean {
+	try {
+		return isData(value)
+	}
+	catch {
+		return false
+	}
+}
+
+function isData(value: unknown): boolean {
+	if (isDepExpression(value))
+		return readDepExpression(value).refinements.length === 0
+	if (value === null || typeof value !== 'object')
+		return false
+	const prototype = Object.getPrototypeOf(value)
+	const isArray = Array.isArray(value)
+	if (prototype !== (isArray ? Array.prototype : Object.prototype) && prototype !== null)
+		return false
+	for (const key of Reflect.ownKeys(value)) {
+		if (isArray && key === 'length')
+			continue
+		const descriptor = Object.getOwnPropertyDescriptor(value, key)!
+		if (!('value' in descriptor) || !isData(descriptor.value))
+			return false
+	}
+	return true
+}
+
+function isObject(value: unknown): value is object {
+	return value !== null && typeof value === 'object'
+}
+
+/** Whether every fact of an earlier call holds in this compile. */
+export function factsHold(
+	facts: CallFacts | null,
+	nodes: readonly WorkingNode[],
+	nodeIdsByWidgetId: ReadonlyMap<WidgetId, readonly InternalNodeId[]>,
+	bySource: ReadonlyMap<unknown, NodeRecord>,
+): boolean {
+	if (facts === null)
+		return true
+	let index = 0
+	while (index < facts.length) {
+		switch (facts[index]) {
+			case FACT_WIDGET: {
+				const ids = nodeIdsByWidgetId.get(facts[index + 1] as WidgetId)
+				const result = ids === undefined || ids.length !== 1 ? null : nodes[ids[0]!]!.source
+				if (result !== facts[index + 2])
+					return false
+				index += 3
+				break
+			}
+			case FACT_PARENT: {
+				const nodeId = bySource.get(facts[index + 1])?.nodeId
+				if (nodeId === undefined)
+					return false
+				const parentNodeId = nodes[nodeId]!.parentNodeId
+				if ((parentNodeId === null ? null : nodes[parentNodeId]!.source) !== facts[index + 2])
+					return false
+				index += 3
+				break
+			}
+			case FACT_LOCATION: {
+				const nodeId = bySource.get(facts[index + 1])?.nodeId
+				if (nodeId === undefined)
+					return false
+				const node = nodes[nodeId]!
+				const location = node.location
+				if (location.type !== facts[index + 2])
+					return false
+				if (location.type !== 'root') {
+					if (location.slot !== facts[index + 3] || location.index !== facts[index + 4] || nodes[node.parentNodeId!]!.source !== facts[index + 5])
+						return false
+				}
+				index += 6
+				break
+			}
+			default:
+				return false
+		}
+	}
+	return true
+}
+
+/**
+ * Records the reads of the calls made while a list is set. The compile facade calls it from its navigation
+ * methods; it is a no-op outside a recorded call.
+ */
+export interface FactRecorder {
+	/** Whether a call is being recorded. */
+	active: boolean
+	/** Its reads, allocated by the first one. */
+	list: CallFacts | null
+	/** Set when the call named a node by a value that is not an object: its result cannot be reused. */
+	unreusable: boolean
+}
+
+/** `root`: see the comment at the top. */
+export function recordRoot(recorder: FactRecorder): void {
+	if (recorder.active)
+		recorder.unreusable = true
+}
+
+export function recordWidget(recorder: FactRecorder, id: unknown, result: WorkingNode | null): void {
+	if (!recorder.active)
+		return
+	const list = recorder.list ??= []
+	if (typeof id !== 'string' || (result !== null && !isObject(result.source)))
+		recorder.unreusable = true
+	else
+		list.push(FACT_WIDGET, id, result === null ? null : result.source)
+}
+
+export function recordParent(recorder: FactRecorder, node: WorkingNode, parent: WorkingNode | null): void {
+	if (!recorder.active)
+		return
+	const list = recorder.list ??= []
+	if (!isObject(node.source))
+		recorder.unreusable = true
+	else
+		list.push(FACT_PARENT, node.source, parent === null ? null : parent.source)
+}
+
+export function recordLocation(recorder: FactRecorder, node: WorkingNode, parent: WorkingNode | null): void {
+	if (!recorder.active)
+		return
+	const list = recorder.list ??= []
+	if (!isObject(node.source)) {
+		recorder.unreusable = true
+		return
+	}
+	const location = node.location
+	if (location.type === 'root')
+		list.push(FACT_LOCATION, node.source, 'root', undefined, undefined, undefined)
+	else
+		list.push(FACT_LOCATION, node.source, location.type, location.slot, location.index, parent!.source)
+}
