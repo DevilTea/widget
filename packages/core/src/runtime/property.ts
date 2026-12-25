@@ -79,8 +79,8 @@ interface ComputeException {
 	readonly [computeExceptionKey]: unknown
 	/** The host call in which the evaluation ended (see {@link hostCall}). */
 	call: number
-	/** Whether that call was notifying watchers and subscribers by then. */
-	released: boolean
+	/** The round of it (see `beginOverflowRound`). */
+	round: number
 }
 
 type PropertyOutcome = ExecutionResult<unknown, RuntimePropertyDiagnostic> | ComputeException
@@ -194,7 +194,7 @@ const ABANDONMENT: Error = Object.freeze(new Error('widget-core: internal — th
  * One shared object, recognized by identity: an ABANDONMENT that plugin code keeps and throws later is cached
  * as an ordinary compute exception.
  */
-const ABANDONED_OUTCOME: ComputeException = Object.freeze({ [computeExceptionKey]: ABANDONMENT, call: 0, released: false })
+const ABANDONED_OUTCOME: ComputeException = Object.freeze({ [computeExceptionKey]: ABANDONMENT, call: 0, round: 0 })
 
 /**
  * Evaluation-nesting bookkeeping of the current stack segment. A segment is the stretch of the stack between
@@ -250,15 +250,13 @@ let drives = 0
 const MAX_DRIVE_STALLS = 256
 
 /**
- * Whether `outcome` is an engine stack overflow to evaluate again: one of an earlier host call, or one from before
- * the call in progress began to notify watchers and subscribers, which it does from the stack the host called it on: the
- * overflow may be that of a Method's own recursion, and they would miss what the call wrote. Any other one is an outcome
- * like a completed one, so that each is evaluated again twice per call at most. Evaluating it again marks the dependents
- * that caught it, also those a Property still evaluating has read already (see {@link needsAnotherRead}).
+ * Whether `outcome` is an engine stack overflow to evaluate again: one of an earlier host call, or one from before an
+ * operation that wrote State began to notify (see `beginOverflowRound`). Any other one is an outcome like a completed
+ * one, so that each is evaluated again at most once per call and per such operation. Evaluating it again marks the
+ * dependents that caught it, also those a Property still evaluating has read already (see {@link needsAnotherRead}).
  */
 function isStaleOverflow(outcome: ComputeException): boolean {
-	return (outcome.call !== hostCall.number || (!outcome.released && hostCall.releasedIn === hostCall.number))
-		&& isEngineStackOverflow(outcome[computeExceptionKey])
+	return (outcome.call !== hostCall.number || outcome.round !== hostCall.round) && isEngineStackOverflow(outcome[computeExceptionKey])
 }
 
 /**
@@ -424,8 +422,10 @@ export interface PropertyPrimitive extends CallbackOwner {
 	deps: unknown
 	retries: number
 	retrySignal: { (): number, (value: number): void } | null
-	/** The overflow that {@link reevaluate} is evaluating again, else `null`. */
+	/** The overflow that a read is evaluating again (see {@link readRetried}), else `null`. */
 	retried: ComputeException | null
+	/** The overflow whose evaluation again was abandoned, until a read completes it, else `null`. */
+	unfinishedRetry: ComputeException | null
 
 	/**
 	 * The current result computed is replaced (see {@link replaceComputed}) when it has no outcome, or when its cached
@@ -475,7 +475,7 @@ function readFromProperty(this: PropertyCell): ExecutionResult<unknown, RuntimeP
 	if (hasCompletedLinks(this, this.currentNode)) {
 		const evaluationsBefore = this.evaluations
 		const read = this.resultComputed
-		result = runRuntimeOperation(read) as PropertyOutcome | undefined
+		result = (this.unfinishedRetry === null ? runRuntimeOperation(read) : runRuntimeOperationWith(readRetried, this, this.unfinishedRetry)) as PropertyOutcome | undefined
 		if (result !== undefined) {
 			if (computeExceptionKey in result && this.evaluations === evaluationsBefore && isStaleOverflow(result))
 				result = reevaluateFromProperty(this, result)
@@ -519,7 +519,7 @@ function readFromProperty(this: PropertyCell): ExecutionResult<unknown, RuntimeP
 }
 
 function reevaluateFromProperty(p: PropertyCell, overflow: ComputeException): PropertyOutcome {
-	return runRuntimeOperation(() => reevaluate(p, overflow))
+	return runRuntimeOperationWith(reevaluate, p, overflow)
 }
 
 /** Reads `p` again, tracked by the reading Property, while {@link needsAnotherRead} says so. */
@@ -574,7 +574,7 @@ function hasCompletedLinks(p: PropertyCell, target: object | null): boolean {
 function abandonAtStart(p: PropertyCell, target: object): PropertyOutcome {
 	p.cachedAbandoned = true
 	keepAbandoned(target as AlienComputedNode)
-	return ABANDONED_OUTCOME
+	return p.retried ?? ABANDONED_OUTCOME
 }
 
 /**
@@ -604,6 +604,7 @@ function replaceComputed(p: PropertyCell): void {
 	p.cachedAbandoned = false
 	p.linksCompleted = false
 	p.currentNode = null
+	p.unfinishedRetry = null
 	p.resultComputed = computed<PropertyOutcome>(p.evaluate as () => PropertyOutcome)
 }
 
@@ -628,9 +629,23 @@ function reevaluate(p: PropertyCell, overflow: ComputeException): PropertyOutcom
 		const signal = p.retrySignal!
 		writeDeferringFlush(() => signal(++p.retries))
 	}
+	return readRetried(p, overflow)
+}
+
+/**
+ * Reads the result computed while it evaluates `overflow` again (see {@link reevaluate}). An evaluation that is
+ * abandoned returns the same outcome to alien-signals too, so that a long chain is no change either, and leaves the
+ * computed dirty as always; the abandonment is told here, and the read that completes the evaluation comes here again.
+ * Only a read may do so: alien-signals' own check of a dependent would take it for a completed outcome.
+ */
+function readRetried(p: PropertyCell, overflow: ComputeException): PropertyOutcome {
 	p.retried = overflow
 	try {
-		return p.resultComputed()
+		const outcome = p.resultComputed()
+		if (outcome !== overflow || !p.cachedAbandoned)
+			return outcome
+		p.unfinishedRetry = overflow
+		return ABANDONED_OUTCOME
 	}
 	finally {
 		p.retried = null
@@ -655,7 +670,7 @@ function isUnreachable(p: PropertyCell): boolean {
  */
 function attempt(p: PropertyCell): PropertyOutcome {
 	const evaluationsBefore = p.evaluations
-	const result = p.resultComputed() as PropertyOutcome | undefined
+	const result = (p.unfinishedRetry === null ? p.resultComputed() : readRetried(p, p.unfinishedRetry)) as PropertyOutcome | undefined
 	if (result === undefined) {
 		replaceComputed(p)
 		return p.resultComputed()
@@ -832,6 +847,7 @@ export function createPropertyPrimitive(context: RuntimeContext, params: CreateP
 		retries: 0,
 		retrySignal: null,
 		retried: null,
+		unfinishedRetry: null,
 		currentNode: null,
 		cachedAbandoned: false,
 		inProgress: 0,
@@ -933,7 +949,7 @@ function bindPropertyFunctions(p: PropertyCell): void {
 			}
 			if (segment.abandonedAt !== null) {
 				abandoned = true
-				return ABANDONED_OUTCOME
+				return p.retried ?? ABANDONED_OUTCOME
 			}
 			assertSyncValue(value, 'Property', p.name, 'compute')
 
@@ -966,19 +982,18 @@ function bindPropertyFunctions(p: PropertyCell): void {
 		catch (error) {
 			if (segment.abandonedAt !== null) {
 				abandoned = true
-				return ABANDONED_OUTCOME
+				return p.retried ?? ABANDONED_OUTCOME
 			}
 			// The in-progress collector is discarded and the previous diagnostic snapshot kept, exactly as when
 			// the exception used to propagate out of the computed.
 			// Without a call: the stack may be exhausted here.
 			hostCall.hasWork = true
-			hostCall.threwIn = hostCall.number
-			const released = hostCall.releasedIn === hostCall.number
+			hostCall.threw = true
 			if (p.retried !== null) {
 				try {
 					if (isEngineStackOverflow(error)) {
 						p.retried.call = hostCall.number
-						p.retried.released = released
+						p.retried.round = hostCall.round
 						return p.retried
 					}
 				}
@@ -986,7 +1001,7 @@ function bindPropertyFunctions(p: PropertyCell): void {
 					// No stack left for that call: another outcome, as for a first evaluation.
 				}
 			}
-			return { [computeExceptionKey]: error, call: hostCall.number, released }
+			return { [computeExceptionKey]: error, call: hostCall.number, round: hostCall.round }
 		}
 		finally {
 			// The outermost evaluation of the segment ends the unwinding, so evaluations that start later on this
@@ -1017,8 +1032,10 @@ function bindPropertyFunctions(p: PropertyCell): void {
 			if (this === p.currentNode) {
 				--p.inProgress
 				p.cachedAbandoned = abandoned
-				if (!abandoned)
+				if (!abandoned) {
 					p.linksCompleted = true
+					p.unfinishedRetry = null
+				}
 			}
 		}
 	}

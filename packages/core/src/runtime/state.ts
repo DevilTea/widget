@@ -12,9 +12,9 @@ import type { RuntimeState } from '../internal/contract'
 import type { ErasedWidgetStateMemberDefinition } from '../plugin'
 import type { WidgetId, WidgetMemberKey } from '../types'
 import type { RuntimeContext } from './context'
-import { endBatch, signal, startBatch } from 'alien-signals'
+import { signal, startBatch } from 'alien-signals'
 import { EMPTY_DIAGNOSTICS } from '../diagnostic'
-import { createTrackedSubscription, hostCall, invokeListenerIsolated, isRuntimeIdle, MAX_NOTIFICATIONS_PER_CALL, reportListenerLimit, runRuntimeWrite, writeDeferringFlush } from './adapter'
+import { createTrackedSubscription, endBatchDeferringFlush, hostCall, invokeListenerIsolated, isRuntimeIdle, MAX_NOTIFICATIONS_PER_CALL, reportListenerLimit, runRuntimeWrite, writeDeferringFlush } from './adapter'
 import { createOperationCollector } from './collector'
 import { callbackScope } from './context'
 import { buildDefaultStateValidationDiagnostic, buildStateValidationDiagnostic, freezeDiagnosticSnapshot } from './diagnostics'
@@ -101,7 +101,7 @@ export function restoreInitialState(context: RuntimeContext, ledger: StateLedger
 			}
 		}
 		finally {
-			endBatch()
+			endBatchDeferringFlush()
 		}
 	})
 }
@@ -280,6 +280,7 @@ function publishInspectionSnapshot(s: StateCell, value: unknown): void {
 
 /** What follows a changed value, once its diagnostic snapshot is committed too. */
 function publishChange(s: StateCell, value: unknown): void {
+	hostCall.wrote = true
 	if (s.triggers !== null && s.context.watchers !== null)
 		s.context.watchers.mark(s.triggers)
 	publishInspectionSnapshot(s, value)

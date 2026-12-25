@@ -310,11 +310,29 @@ export const MAX_CAUSED_DELIVERIES = 100_000
  * engine stack). One flag for all, so that the check every outermost operation makes when it leaves is one load and one
  * test while there is none, the common case. Fields rather than functions, for a reader that has no stack left for a call.
  *
- * `threwIn` is the last call in which a Property's evaluation threw, and `releasedIn` the last of those that began to
- * notify watchers and subscribers ({@link releaseBatches}, {@link endBatchDeferringFlush}): what overflowed before that did so on a stack that may have
- * been much deeper, in a Method's own recursion.
+ * `round` numbers the stretches of all calls between which an engine stack overflow that a Property caches is evaluated
+ * again (see {@link beginOverflowRound}); `threw` and `wrote` say whether a Property's evaluation threw, and a State
+ * changed, since the last one began.
  */
-export const hostCall = { hasWork: false, number: 1, threwIn: 0, releasedIn: 0 }
+export const hostCall = { hasWork: false, number: 1, round: 0, threw: false, wrote: false }
+
+/**
+ * Called before watchers and subscribers see what an operation wrote, and between two subscribers for what the listener
+ * of the first wrote. When a Property overflowed the engine stack meanwhile, that may have been deep in the operation's
+ * own recursion (a Method's, a State inspection listener's), and they would miss the write if they were given the
+ * overflow. So a read evaluates it again from here on (`isStaleOverflow` in `./property`).
+ *
+ * Not where a nested operation ends, which can be at the bottom of such a recursion: evaluating there again only
+ * overflows alien-signals' own bookkeeping. Only after a write, so that each round needs one: Properties that invoke
+ * Methods do not evaluate one another again and again. Never inside a `compute`, which must not write.
+ */
+export function beginOverflowRound(): void {
+	if (hostCall.threw && hostCall.wrote && callbackScope.owner?.kind !== 'property') {
+		++hostCall.round
+		hostCall.threw = false
+		hostCall.wrote = false
+	}
+}
 
 /**
  * How many times one subscription's listener is notified within one host call into the Runtime, the deliveries
@@ -394,8 +412,7 @@ function describeSubscription(subject: SubscriptionSubject, owner: SubscriptionO
  */
 function releaseBatches(): void {
 	while (getBatchDepth() > entryBatchDepth) {
-		if (hostCall.threwIn === hostCall.number)
-			hostCall.releasedIn = hostCall.number
+		beginOverflowRound()
 		try {
 			endBatch()
 		}
@@ -884,8 +901,7 @@ export function writeDeferringFlush(write: () => void): void {
 export function endBatchDeferringFlush(): void {
 	if (operationDepth > 1)
 		return
-	if (hostCall.threwIn === hostCall.number)
-		hostCall.releasedIn = hostCall.number
+	beginOverflowRound()
 	endBatch()
 }
 
@@ -957,6 +973,7 @@ export function createTrackedSubscription<Value>(
 		}
 
 		invokeListenerIsolated(listener, value)
+		beginOverflowRound()
 	})
 
 	return context.registerSubscription(rawDispose)
@@ -1012,6 +1029,7 @@ export function createDistinctTrackedSubscription<Value>(
 
 		delivered = value
 		invokeListenerIsolated(listener, value)
+		beginOverflowRound()
 	})
 
 	return context.registerSubscription(rawDispose)

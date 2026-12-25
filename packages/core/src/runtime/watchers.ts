@@ -18,7 +18,7 @@ import type { RuntimeContext } from './context'
 import type { PrimitiveRegistryEntry } from './deps'
 import type { BuildResultDiagnostic, ExecutionParams } from './execution'
 import { setActiveSub, startBatch } from 'alien-signals'
-import { endBatchDeferringFlush, isRuntimeIdle, reportIsolatedException, reportTrackedReadException, runRuntimeOperation } from './adapter'
+import { beginOverflowRound, endBatchDeferringFlush, isRuntimeIdle, reportIsolatedException, reportTrackedReadException, runRuntimeOperation } from './adapter'
 import { callbackScope } from './context'
 import { buildWatcherResultDiagnostic } from './diagnostics'
 import { createExecution, execute } from './execution'
@@ -232,6 +232,8 @@ export class WatcherScheduler {
 			events = this.queuedEvents
 			this.queuedEvents = []
 		}
+		if (events.length > 0)
+			beginOverflowRound()
 		for (const deliver of events) {
 			if (this.context.isDisposed())
 				return
@@ -287,6 +289,8 @@ export class WatcherScheduler {
 
 	/** Reads the triggers of a watcher, records them, and says whether one differs from the value recorded last. */
 	private recordTriggers(index: number): boolean {
+		// What an earlier watcher of the pass wrote and overflowed, too.
+		beginOverflowRound()
 		const { on } = this.watchers[index]!.compiled
 		const recorded = this.recorded[index]!
 		let changed = false
