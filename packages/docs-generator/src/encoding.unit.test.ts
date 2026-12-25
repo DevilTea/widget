@@ -392,6 +392,31 @@ describe('the member of a union that an object value belongs to', () => {
 			.toBe(JSON.stringify(value))
 	})
 
+	it('of a nested union is reported with every reason while that is short, and else names each branch', () => {
+		const union = (...members: Shape[]): Shape => ({ kind: 'union', members })
+		const errorOf = (shape: Shape, value: unknown): string => validateSchema(emitFullSchema(system([plugin('Other', object()), plugin('Probe', object(property('field', shape)))])), { id: 'a', type: 'Probe', config: { field: value } })[0]!
+		// The first branch, a plugin with another name, is as deep in the document as the union that explains the problem.
+		const short = errorOf(union(list(union(text, { kind: 'null' })), list(union({ kind: 'number' }, { kind: 'boolean' }))), [[]])
+		for (const type of ['string', 'null', 'number', 'boolean']) {
+			expect(short, type)
+				.toContain(`/config/field/0: expected ${type}, got array`)
+		}
+		const literals = (prefix: string, ...others: ReturnType<typeof property>[]): Shape => union(...Array.from({ length: 40 }, (_, index): Shape => object(property('kind', { kind: 'literal', value: `${prefix} ${index}` }), ...others)))
+		const long = errorOf(union(list(literals('one')), list(literals('two'))), [{ kind: 'none' }])
+		expect(long)
+			.toContain('"one 39")')
+		expect(long)
+			.toContain(' | /config/field/0: matches no anyOf branch)')
+		expect(long)
+			.not.toContain('two')
+		// The second branch got further into the value.
+		const deeper = errorOf(union(literals('one', property('inner', object(property('kind', text)))), object(property('kind', text), property('inner', literals('two')))), { kind: 'none', inner: { kind: 'none' } })
+		expect(deeper)
+			.toContain('"two 39")')
+		expect(deeper)
+			.not.toContain('one')
+	})
+
 	it('has the flat form of the likeliest member where no form is read back as the value', () => {
 		const shape: Shape = { kind: 'union', members: [
 			object(property('labels', dictionary), property('names', dictionary)),

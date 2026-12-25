@@ -279,14 +279,57 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 
 	/** Whether `type` is one of TypeScript's built-in objects, or a class or interface that extends one. */
 	function isBuiltInObject(type: ts.Type): boolean {
+		// `Readonly<Date>` has every member of a `Date`.
+		const [argument] = type.aliasTypeArguments ?? []
+		if (type.aliasSymbol?.name === 'Readonly' && argument !== undefined && type.aliasSymbol.declarations?.some(isInDefaultLibrary))
+			return isBuiltInObject(argument)
 		const symbol = type.getSymbol()
 		if (symbol === undefined || !(symbol.flags & (ts.SymbolFlags.Class | ts.SymbolFlags.Interface)))
 			return false
-		if (BUILT_IN_OBJECTS.has(symbol.name) && symbol.declarations?.some(declaration => program.isSourceFileDefaultLibrary(declaration.getSourceFile())))
+		if (BUILT_IN_OBJECTS.has(symbol.name) && symbol.declarations?.some(isInDefaultLibrary))
 			return true
-		const target = (type as ts.TypeReference).target ?? type
-		return target.isClassOrInterface() && checker.getBaseTypes(target)
+		return baseTypesOf(type)
 			.some(isBuiltInObject)
+	}
+
+	function isInDefaultLibrary(declaration: ts.Declaration): boolean {
+		return program.isSourceFileDefaultLibrary(declaration.getSourceFile())
+	}
+
+	function baseTypesOf(type: ts.Type): readonly ts.Type[] {
+		const target = (type as ts.TypeReference).target ?? type
+		return target.isClassOrInterface() ? checker.getBaseTypes(target) : []
+	}
+
+	/** Whether `type` is an array or a tuple, or a class or interface that extends one. */
+	function isList(type: ts.Type): boolean {
+		return checker.isArrayType(type) || checker.isTupleType(type) || baseTypesOf(type)
+			.some(isList)
+	}
+
+	/** Whether a value of the type can be written with this property: not with a symbol key, nor a class's private member. */
+	function isWritable(property: ts.Symbol): boolean {
+		// How TypeScript names the property of a `unique symbol`, and a `#private` one.
+		if (/^__[@#]/.test(String(property.escapedName)))
+			return false
+		const { valueDeclaration } = property
+		return valueDeclaration === undefined || (ts.getCombinedModifierFlags(valueDeclaration) & (ts.ModifierFlags.Private | ts.ModifierFlags.Protected)) === 0
+	}
+
+	/** The type of the keys that are not named: the string index signature's, which covers the others, or any of theirs. */
+	function indexShapeOf(type: ts.Type, depth: number): Shape | null {
+		// The keys of a value are strings, also where the type says a number, a template literal or a branded string.
+		const all = checker.getIndexInfosOfType(type)
+			.filter(info => !(info.keyType.flags & ts.TypeFlags.ESSymbolLike))
+		const covering = all.find(info => info.keyType.flags & ts.TypeFlags.String)
+		const shapes = new Map<string, Shape>()
+		for (const info of covering === undefined ? all : [covering]) {
+			const shape = shapeOf(info.type, depth + 1)
+			for (const member of shape.kind === 'union' ? shape.members : [shape])
+				shapes.set(JSON.stringify(member), member)
+		}
+		const members = [...shapes.values()]
+		return members.length === 0 ? null : members.length === 1 ? members[0]! : { kind: 'union', members }
 	}
 
 	function structuralShape(type: ts.Type, depth: number): Shape {
@@ -329,7 +372,7 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 		if (type.isIntersection()) {
 			// `string & {}` (which keeps the literals beside it in the editor's completions), or a branded primitive or
 			// array: the value is the primitive or the array.
-			const branded = type.types.find(member => member.flags & (ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike) || checker.isArrayType(member) || checker.isTupleType(member))
+			const branded = type.types.find(member => member.flags & (ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike) || isList(member))
 			if (branded !== undefined)
 				return shapeOf(branded, depth + 1)
 			if (type.types.some(isBuiltInObject))
@@ -337,20 +380,21 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 		}
 		if (isBuiltInObject(type))
 			return { kind: 'unknown' }
+		const item = checker.getIndexInfoOfType(type, ts.IndexKind.Number)
+		if (item !== undefined && isList(type))
+			return { kind: 'array', items: shapeOf(item.type, depth + 1) }
 		if (flags & (ts.TypeFlags.Object | ts.TypeFlags.Intersection)) {
 			if (type.getCallSignatures().length > 0)
 				return { kind: 'unknown' }
 			const properties = checker.getPropertiesOfType(type)
-			// The keys of a value are strings, also where the type says a number, a template literal or a branded string.
-			const index = checker.getIndexInfoOfType(type, ts.IndexKind.String)
-				?? checker.getIndexInfosOfType(type)
-					.find(info => !(info.keyType.flags & ts.TypeFlags.ESSymbolLike))
-			if (properties.length === 0 && index !== undefined)
-				return { kind: 'record', value: shapeOf(index.type, depth + 1) }
+				.filter(isWritable)
+			const index = indexShapeOf(type, depth)
+			if (properties.length === 0 && index !== null)
+				return { kind: 'record', value: index }
 			const object: Shape = { kind: 'object', properties: properties.map(property => propertyOf(property, depth)) }
-			// Named properties and a string index signature: the other keys take the index signature's values.
-			if (index !== undefined)
-				object.additional = shapeOf(index.type, depth + 1)
+			// Named properties and an index signature: the other keys take the index signature's values.
+			if (index !== null)
+				object.additional = index
 			return object
 		}
 		return { kind: 'unknown' }

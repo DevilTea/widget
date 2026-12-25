@@ -340,7 +340,11 @@ describe('types that say how strings and keys are used', () => {
 			writeFileSync(join(directory, 'system.ts'), [
 				'import type { WidgetPlugin, WidgetSystem } from \'@deviltea/widget-core\'',
 				// eslint-disable-next-line no-template-curly-in-string -- the text of a TypeScript template literal type
-				'interface Config { tone: \'info\' | \'warn\' | (string & {}), id: string & { readonly brand: \'Id\' }, size: number & {}, flag: boolean & {}, tags: string[] & { readonly brand: \'Tags\' }, rows: Record<number, string>, data: Record<`data-${string}`, number>, users: Record<string & { readonly brand: \'User\' }, boolean>, symbols: { [key: symbol]: string }, built: [Date, ReadonlyMap<string, number>, Set<string> | null, Uint8Array, TypeError, Clock, Date & { readonly brand: \'Day\' }], plain: { name: string, message: string } }',
+				'interface Config { tone: \'info\' | \'warn\' | (string & {}), id: string & { readonly brand: \'Id\' }, size: number & {}, flag: boolean & {}, tags: string[] & { readonly brand: \'Tags\' }, rows: Record<number, string>, data: Record<`data-${string}`, number>, users: Record<string & { readonly brand: \'User\' }, boolean>, symbols: { [key: symbol]: string }, built: [Date, ReadonlyMap<string, number>, Set<string> | null, Uint8Array, TypeError, Clock, Date & { readonly brand: \'Day\' }], plain: { name: string, message: string }, pair: [string, number] & { readonly brand: \'Pair\' }, own: Error, path: Path, row: { id: string } & { readonly [brand]: \'Row\' }, frozen: [Readonly<Date>, Readonly<Map<string, number>>], span: Span, attributes: { id: string, [key: `data-${string}`]: string, [key: `on-${string}`]: { action: string }, [key: `x-${string}`]: string } }',
+				'interface Error { code: string }',
+				'interface Path extends ReadonlyArray<string> {}',
+				'declare const brand: unique symbol',
+				'declare class Span { from: number; private a; protected b: string; #c }',
 				'interface Clock extends Date { zone: string }',
 				'export declare const system: WidgetSystem<readonly [WidgetPlugin<\'Probe\', { config: { raw: Config, resolved: Config } }>]>',
 				'',
@@ -363,6 +367,20 @@ describe('types that say how strings and keys are used', () => {
 				.toEqual({ kind: 'unknown' })
 			expect(shapeOf('plain'))
 				.toMatchObject({ kind: 'object', properties: [{ name: 'name' }, { name: 'message' }] })
+			expect([shapeOf('pair'), probe.types.Path!.shape])
+				.toEqual([{ kind: 'array', items: { kind: 'union', members: [{ kind: 'string' }, { kind: 'number' }] } }, { kind: 'array', items: { kind: 'string' } }])
+			// Of the same name as a built-in one.
+			expect(probe.types.Error!.shape)
+				.toMatchObject({ kind: 'object', properties: [{ name: 'code' }] })
+			expect(shapeOf('frozen'))
+				.toMatchObject({ kind: 'array', items: { members: [{ kind: 'unknown' }, { kind: 'unknown' }] } })
+			// What nobody can write a value, or its documentation, for.
+			expect([shapeOf('row'), shapeOf('span')])
+				.toMatchObject([{ kind: 'object', properties: [{ name: 'id' }] }, { kind: 'object', properties: [{ name: 'from' }] }])
+			expect([shapeOf('row'), shapeOf('span')].map(shape => shape?.kind === 'object' ? shape.properties.length : 0))
+				.toEqual([1, 1])
+			expect(shapeOf('attributes'))
+				.toMatchObject({ properties: [{ name: 'id' }], additional: { kind: 'union', members: [{ kind: 'string' }, { kind: 'object', properties: [{ name: 'action' }] }] } })
 			// No key of a JSON value is a symbol.
 			expect(shapeOf('symbols'))
 				.toEqual({ kind: 'object', properties: [] })

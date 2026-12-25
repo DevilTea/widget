@@ -74,20 +74,26 @@ function report(into: Problem[], path: string, text: string): void {
 	into.push({ text, brief: text, depth: path.split('/').length })
 }
 
+/** How long the text of a union's branches may be before only one of the nested unions tells its own (see {@link unionProblem}). */
+const MAX_REASONS_LENGTH = 2000
+
 /**
- * That no branch of a union matches, with the first problem of each. Of the branches that failed in a union of their
- * own, only the one that got deepest into the value tells what its branches said: the text of each level would
- * otherwise hold that of the next level once per branch.
+ * That no branch of a union matches, with the first problem of each. When that gets long, only one of the branches that
+ * failed in a union of their own tells what its branches said, the one that got deepest into the value: the text of
+ * each level would otherwise hold that of the next level once per branch.
  */
 function unionProblem(path: string, attempts: readonly Problem[][]): Problem {
 	const first = attempts.map(attempt => attempt[0]!)
-	const deepest = first.reduce<Problem | undefined>((best, problem) => best === undefined || problem.depth > best.depth ? problem : best, undefined)
 	const brief = `${path}: matches no anyOf branch`
-	const reasons = new Set(first.map(problem => problem === deepest ? problem.text : problem.brief))
+	const depth = Math.max(path.split('/').length, ...first.map(problem => problem.depth))
 	// The branches may be one type, written twice.
-	if (deepest !== undefined && deepest.text !== deepest.brief)
-		reasons.delete(deepest.brief)
-	return { text: `${brief} (${[...reasons].join(' | ')})`, brief, depth: deepest?.depth ?? path.split('/').length }
+	let reasons = [...new Set(first.map(problem => problem.text))].join(' | ')
+	if (reasons.length > MAX_REASONS_LENGTH) {
+		const nested = first.filter(problem => problem.text !== problem.brief)
+		const told = nested.find(problem => problem.depth === Math.max(...nested.map(({ depth }) => depth)))
+		reasons = [...new Set(first.map(problem => problem.text === told?.text ? problem.text : problem.brief))].join(' | ')
+	}
+	return { text: `${brief} (${reasons})`, brief, depth }
 }
 
 /** The errors of `value` against `schema`, as `path: message` lines. Empty when it validates. */
