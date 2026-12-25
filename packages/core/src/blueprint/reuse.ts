@@ -91,12 +91,22 @@ export function indexNodesBySource(nodes: readonly WorkingNode[]): ReuseRecords 
 	return bySource
 }
 
-/** Whether `validate` accepts and rejects the configs of the nodes both compiles have as it did in the previous one. */
-export function configsHold(previous: ReuseRecords, next: ReuseRecords): boolean {
+/**
+ * Whether `validate` accepts and rejects the configs of the nodes both compiles have as it did in the previous one, and
+ * the source objects of an unchanged node's children are the same too. They are not for a Proxy that wraps what it
+ * answers in a new object each time: what `validate` said about those children cannot be compared.
+ */
+export function configsHold(previous: ReuseRecords, next: ReuseRecords, nodes: readonly WorkingNode[]): boolean {
 	for (const [source, record] of next) {
 		const earlier = previous.get(source)
-		if (earlier !== undefined && !Object.is(earlier.rawConfig, record.rawConfig))
+		if (earlier === undefined) {
+			const { parentNodeId } = nodes[record.nodeId]!
+			if (parentNodeId !== null && previous.has(nodes[parentNodeId]!.source as object))
+				return false
+		}
+		else if (!Object.is(earlier.rawConfig, record.rawConfig)) {
 			return false
+		}
 	}
 	return true
 }

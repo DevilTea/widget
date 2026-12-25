@@ -288,3 +288,55 @@ describe('what a later compile gets', () => {
 		}
 	})
 })
+
+describe('a source that answers a new object each time', () => {
+	it('is called again when `validate` answers otherwise about a child of an unchanged widget', () => {
+		const known = new Set<string>()
+		const item = (createWidgetPlugin('item')
+			.description(description)
+			.interfaces<any>() as any)
+			.config({
+				description,
+				raw: { fields: { field: { description } } },
+				resolved: { fields: { field: { description } } },
+				validate: (input: any) => input === null || known.has(input.field),
+				resolve: (raw: any) => ({ field: raw?.field ?? 'fallback' }),
+			})
+			.state((s: any) => s.name(number)
+				.fallback(number))
+			.done()
+		const box = (createWidgetPlugin('box')
+			.description(description)
+			.interfaces<any>() as any)
+			.slots({ items: { description } })
+			.properties((p: any) => p.fields({
+				description,
+				registerDeps: ({ widget, blueprint, dep }: any) => blueprint.getChildrenAt(widget, 'items')
+					.filter((child: any) => child.type === 'item')
+					.map((child: any) => dep.widget(child.id).state.get(child.config.field)),
+				compute: () => 0,
+			}))
+			.done()
+		const system = createWidgetSystem({ plugins: [box, item] } as never) as any
+		const wrapped = (value: unknown): unknown => typeof value !== 'object' || value === null
+			? value
+			: new Proxy(value, {
+					getOwnPropertyDescriptor(target, key) {
+						const own = Reflect.getOwnPropertyDescriptor(target, key)
+						return own?.configurable ? { ...own, value: wrapped(own.value) } : own
+					},
+				})
+		const inner = wrapped({ id: 'p', type: 'box', slots: { items: [{ id: 'x', type: 'item', config: { field: 'name' } }] } })
+		const document = createWidgetDocument({ system, source: { id: 'r', type: 'box', slots: { items: [inner] } } as any })
+		known.add('name')
+		expect(document.applyPatch([{ op: 'add', path: '/meta', value: 1 }] as never).ok)
+			.toBe(true)
+		const { blueprint } = document.getSnapshot() as any
+		const targets = (compiled: any): unknown => inspectBlueprint(compiled).nodes
+			.flatMap(node => (node as any).properties.flatMap((property: any) => property.dependencies.map((dependency: any) => dependency.reference.operation.key)))
+		expect(targets(blueprint))
+			.toEqual(['name'])
+		expect(targets(system.createBlueprint(blueprint.source)))
+			.toEqual(['name'])
+	})
+})

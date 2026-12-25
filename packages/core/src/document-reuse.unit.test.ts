@@ -167,6 +167,16 @@ const box = (createWidgetPlugin('box')
 			}),
 			compute: () => 0,
 		})
+		.viaGetter({
+			// A result whose getter reads `blueprint` when Core takes the dependency out of it.
+			description,
+			registerDeps: ({ blueprint, dep }: any) => ({
+				get lazy() {
+					return { [`a ${blueprint.getWidget('a')?.type}`]: dep.self.state.get('w') }
+				},
+			}),
+			compute: () => 0,
+		})
 		.viaRefinement({
 			// A refinement that reads `blueprint` when the Runtime reads the dependency, after the call.
 			description,
@@ -174,21 +184,31 @@ const box = (createWidgetPlugin('box')
 				.validate(() => blueprint.getWidget('a') !== null) }),
 			compute: ({ deps }: any) => deps.v().ok,
 		}))
-	.methods((methods: any) => methods.bump({
+	.methods((methods: any) => methods.lazy({
 		description,
-		validateArgs: (args: readonly unknown[]) => args.length === 0,
-		registerDeps: ({ widget, blueprint, dep, config }: any) => counted('bump', widget, {
-			set: dep.self.state.set('v'),
-			target: config.target !== null && blueprint.getWidget(config.target) !== null ? [dep.widget(config.target).state.get('v')] : [],
-			checked: dep.self.state.get('w')
-				.validate(() => blueprint.getWidget('a') !== null),
+		validateArgs: () => true,
+		registerDeps: ({ blueprint, dep }: any) => ({
+			get lazy() {
+				return { [`a ${blueprint.getWidget('a')?.type}`]: dep.self.state.get('w') }
+			},
 		}),
-		execute: ({ deps }: any) => {
-			const checked = deps.checked().ok
-			deps.set(1)
-			return [deps.target.length, checked]
-		},
-	}))
+		execute: () => 0,
+	})
+		.bump({
+			description,
+			validateArgs: (args: readonly unknown[]) => args.length === 0,
+			registerDeps: ({ widget, blueprint, dep, config }: any) => counted('bump', widget, {
+				set: dep.self.state.set('v'),
+				target: config.target !== null && blueprint.getWidget(config.target) !== null ? [dep.widget(config.target).state.get('v')] : [],
+				checked: dep.self.state.get('w')
+					.validate(() => blueprint.getWidget('a') !== null),
+			}),
+			execute: ({ deps }: any) => {
+				const checked = deps.checked().ok
+				deps.set(1)
+				return [deps.target.length, checked]
+			},
+		}))
 	.watchers((watchers: any) => watchers.lazy({
 		// A result whose getter reads `blueprint` when the compile reads it, after the call.
 		description,

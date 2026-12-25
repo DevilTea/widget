@@ -401,7 +401,7 @@ export function resolveDependencies(
 	// Reuse of earlier `registerDeps` results (`reuse.ts`): `next` is `null` when this compile neither records nor reuses.
 	const next: ReuseRecords | null = reuse === undefined ? null : indexNodesBySource(nodes)
 	const earlierRecords = next === null ? null : reuse!.previous
-	const previous = earlierRecords !== null && configsHold(earlierRecords, next!) ? earlierRecords : null
+	const previous = earlierRecords !== null && configsHold(earlierRecords, next!, nodes) ? earlierRecords : null
 	if (reuse !== undefined)
 		reuse.next = next
 	const recorder = compileFacade.recorder
