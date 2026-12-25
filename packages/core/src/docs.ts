@@ -101,11 +101,19 @@ type BuiltInLeaf
 		| BigInt64Array
 		| BigUint64Array
 
+// eslint-disable-next-line ts/no-unsafe-function-type -- the type of a member that a plugin declares so
+type AnyFunctionType = Function
+
 /**
  * Whether one member of an object part is a built-in leaf. `Error` counts only with its `stack` key, so a plain
- * `{ name, message }` object type stays an object.
+ * `{ name, message }` object type stays an object, and `Function` only as that very type: what is callable is no object
+ * part, and a class with static members is documented by them.
  */
-type IsBuiltInLeaf<O> = O extends BuiltInLeaf ? true : O extends Error ? ('stack' extends keyof O ? true : false) : false
+type IsBuiltInLeaf<O> = O extends BuiltInLeaf
+	? true
+	: O extends Error
+		? ('stack' extends keyof O ? true : false)
+		: O extends AnyFunctionType ? (AnyFunctionType extends O ? true : false) : false
 
 /**
  * The object part of a value type: what can carry nested docs. Functions, primitives, branded primitives such as

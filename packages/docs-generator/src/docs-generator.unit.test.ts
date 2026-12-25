@@ -456,7 +456,7 @@ describe('types from elsewhere', () => {
 	}, 120_000)
 
 	it('is a built-in object exactly where Core takes no documentation of the fields', () => {
-		const built = ['URLSearchParams', 'Task', 'Query', 'Store', 'Date & { zone: string }', 'Readonly<Date>', 'bigint & { readonly brand: \'Id\' }']
+		const built = ['Function', 'URLSearchParams', 'Task', 'Query', 'Store', 'Date & { zone: string }', 'Readonly<Date>', 'bigint & { readonly brand: \'Id\' }']
 		const others = ['Partial<Date>', 'Pick<Date, \'getTime\'>', '{ then: string }', '{ get: (key: string) => string }']
 		const members = Object.fromEntries([...built, ...others].map((type, index) => [`m${index}`, type]))
 		const ir = extractState(members, [
