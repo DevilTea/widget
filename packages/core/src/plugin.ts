@@ -312,8 +312,10 @@ export type WidgetRegisterDepsSlotContext<
 	: unknown
 
 /**
- * `registerDeps` runs once per Blueprint snapshot. It sees the compile semantic view and resolved
- * config, and has no runtime values and no diagnostic collector.
+ * `registerDeps` runs at compile time. It sees the compile semantic view and resolved config, and has no
+ * runtime values and no diagnostic collector. It must be a deterministic function of this context with no side
+ * effects: a compile may reuse its result from an earlier Blueprint when nothing it read has changed, so do not
+ * count its calls or keep state between them.
  */
 export type WidgetRegisterDepsContext<
 	Interfaces extends WidgetInterfaces,

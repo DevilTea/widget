@@ -211,6 +211,9 @@ runtime.dispose()
 - `.structure(validateStructure)`: the plugin-level structure check. It is not a capability.
 - `.state`: each member has `description`, `validate` and `default`. `authorWritable: true` is passive metadata
   telling editors the value may be set by an author.
+- `registerDeps` (of a Property, a Method or a watcher) runs at compile time. It must be deterministic, from what it
+  reads through `widget`, `blueprint`, `slot`, `config` and `dep`, and have no side effects: a compile may reuse its
+  result from an earlier Blueprint, so never count its calls or keep state between them.
 - `.properties`: `registerDeps` declares what `compute` reads; `compute` is pure. In a plugin with slots,
   `registerDeps` gets `slot(name)`: the resolved children of the widget's own slot, each a dependency target. A
   `WidgetContract` slot types their reads by its `Shape`; other slots give untyped reads (refine with `.validate()`).

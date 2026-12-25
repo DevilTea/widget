@@ -148,7 +148,7 @@ const panelPlugin = createWidgetPlugin('panel')
 	.properties(properties =>
 		properties.total({
 			description: 'The sum of the counts of the counters in `content`.',
-			// Runs once per Blueprint. `widget` and `blueprint` are the
+			// Runs at compile time. `widget` and `blueprint` are the
 			// compile-time view of this panel and of the whole tree.
 			registerDeps: ({ widget, blueprint, dep }) => ({
 				counts: blueprint.getChildrenAt(widget, 'content')
@@ -1225,9 +1225,9 @@ createWidgetPlugin('counter')
 
 - `description` is required, with the field docs of the value type when it
   has inner fields, exactly as for [State](#state).
-- `registerDeps` is optional and runs once per Blueprint snapshot (not per
-  runtime evaluation); recompiling produces a new Blueprint and may register a
-  different dependency graph.
+- `registerDeps` is optional and runs at compile time, never per runtime
+  evaluation. It must be deterministic, and a compile may reuse its result from
+  an earlier Blueprint (see [When `registerDeps` runs](#when-registerdeps-runs)).
 - `registerDeps` receives `widget` (this widget's compile-time node view),
   `blueprint` (the read-only compile view of the whole tree), `dep` (the
   builder), and the resolved `config` when the plugin has config. Because it
@@ -1593,6 +1593,28 @@ dep.parent
   before the refinement is what triggers.
 - Only Method and Property results are frozen. The result of `state.set` and the
   results of dependency callables are fresh per call and are not frozen.
+
+#### When `registerDeps` runs {#when-registerdeps-runs}
+
+`registerDeps` of a Property, a Method or a watcher runs at compile time, never
+during a runtime evaluation. It must be a deterministic function of what it
+reads through its context (`widget`, `blueprint`, `slot`, `config` and `dep`),
+and it must have no side effects.
+
+- When Core compiles a Blueprint from an earlier one, it may reuse a member's
+  earlier result instead of calling `registerDeps` again. It does so only when
+  the member's plugin, the node's resolved config and every fact the call read
+  through `widget`, `blueprint` and `slot` are unchanged since that call.
+- So do not count the calls, and do not keep state from one call to the next.
+  `registerDeps` is called at least once for every member of a Blueprint that is
+  compiled without an earlier one, such as the first compile of a source.
+- When a fact that a call read changes, the new Blueprint may register a
+  different dependency graph.
+- A watcher's `on` still runs once per Blueprint, over that Blueprint's result
+  of `registerDeps`.
+- Core `0.6` does not reuse results yet: it still calls `registerDeps` once per
+  member and Blueprint. The rule is stated now, so that a later release can
+  reuse results without another breaking change.
 
 #### Depending on slot children: `slot(name)`
 
