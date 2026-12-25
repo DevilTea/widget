@@ -146,8 +146,9 @@ export function describeWidget(type: string): string {
   creation of a file one of its imports was looking for, invalidates that System's virtual module, and its importers
   update.
 - **Cache.** Generated docs are cached under `node_modules/.cache/widget-docs/`. A hit builds no TypeScript program and
-  imports nothing. The key covers the System's sources and everything else they read outside `node_modules`, the
-  tsconfig files, the lockfile and installed state, and the generator itself. Delete the directory to clear it;
+  imports nothing. The key covers the System's sources and every module they import outside `node_modules`, the
+  tsconfig files, the lockfile and installed state, and the generator itself. It does not cover what a module reads when
+  it runs, such as a description from a text file or an environment variable. Delete the directory to clear it;
   `WIDGET_DOCS_CACHE=off` bypasses it.
 - **Regeneration.** After an edit, the dev server parses only the files whose text changed: it keeps the parsed
   files of the last program in memory (about 60 MB for a System like the fixture, TypeScript's libraries included), and a
@@ -300,9 +301,10 @@ wrote `widget-plugin-authoring`; it no longer does.
   converts back (`["[]"]`, which does not fit the LLM schema). When no way does, it comes back as the value of the other
   type, which is valid too: `{ labels: [] }` of `{ labels: Record<string, string> } | { labels: string | string[] }` comes
   back as `{ labels: {} }`. Give the types a literal property that differs, or the keys different names.
-- Beside a dictionary, an object type whose `entries` is itself a list of `{ key, value }` objects, or a dictionary, has
-  the flat form of the dictionary: `flatToTree` reads what a model writes for the dictionary as that object, and
-  `treeToFlat` writes the dictionary as it is, which does not fit the LLM schema. Rename the key.
+- Beside a dictionary, an object type whose `entries` is a list or a dictionary can have the flat form of the dictionary
+  (that of an empty one, for a list of anything but `{ key, value }` objects): `flatToTree` reads what a model writes for the
+  dictionary as that object, and `treeToFlat` writes the dictionary as it is, which does not fit the LLM schema. Rename the
+  key.
 - A value that fits no member of a union can look like the flat form of another member's value, and then comes back as
   that one. So can a value of a member with an index signature, or of one of several dictionaries.
 - Method effects (State written, Events emitted) are not in the output: Core's inspection does not expose them.

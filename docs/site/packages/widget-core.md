@@ -1550,7 +1550,8 @@ the host receives that exception; an endless Event loop that the watchers start 
 `registerDeps` receives a `dep` builder. Its return value (`RegisteredDeps`)
 may be an arbitrary readonly object/array/tuple whose leaves are dependency
 expressions — the container shape is free organization, not a static data
-transport.
+transport. `compute` or `execute` receives the same shape in plain, frozen objects
+and arrays, whatever classes the returned containers were instances of.
 
 | Target | Existence | Typing | `.optional()` |
 |---|---|---|---|
@@ -1622,7 +1623,8 @@ and it must have no side effects.
   node's source subtree nor anything the call read through `blueprint`
   (`getWidget`, `getParent`, `getLocation`). A patch changes the source of
   every widget on the path to what it edits, so the root's members always run
-  again. These run again on every patch:
+  again, and it makes new objects for a widget that it moves or copies. These run
+  again on every patch:
   - a call that read `blueprint.root`, or named a widget by something other
     than its source object (an id that is no string, a child that is no object);
   - a call whose result holds a refinement (`validate`), and a watcher whose
@@ -2590,9 +2592,14 @@ read a `compute` may run more than once. See
 remain. An engine stack overflow can still happen, for example when the host
 itself calls from a deep stack. It is the one exception that is not kept as a
 cached outcome: it reflects how deep the read was, not the Property's inputs, so
-a read of a later call into the Runtime evaluates again. Within the same call the
-overflow is the outcome, as any other exception is: a Method that catches it and
-reads the Property once more gets it again.
+a read of a later call into the Runtime evaluates again. So do the watchers and
+subscribers that a call notifies at its end, when the Property overflowed before
+that, for example under a Method's own deep recursion. Otherwise the overflow is
+the outcome within the call, as any other exception is: a Method that catches it
+and reads the Property once more gets it again. A Property whose `compute` caught the
+overflow keeps the value it made of it until one of its dependencies changes, and
+the overflowed Property changes when a read of a later call evaluates it and it
+does not overflow again.
 
 ### Runtime Methods
 
@@ -4839,8 +4846,8 @@ The stack still limits these cases:
    bounded segment at every hop, so it is still limited by the stack.
 4. **A host that is nearly out of stack.** If the host calls Core with almost no
    stack left, the engine can still overflow, and Core lets its `RangeError`
-   through. Afterwards the Runtime's cached Property values may be out of date
-   until the next write reaches them.
+   through. Afterwards cached Property values may be out of date, also after a
+   later write, and subscribers may miss changes: dispose the Runtime.
 5. **Very long dependency cycles in an invalid document.** Compilation reports
    every Property of a cycle with a `property-evaluation-cycle` diagnostic. All
    the diagnostics of one cycle share one frozen `related` list that names every
