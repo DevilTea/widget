@@ -496,7 +496,8 @@ describe('one pass at the end of an operation', () => {
 					seen.push(state.to.get())
 					runtime.dispose()
 					// Its own dependencies are usable, and tracked, after the passes of the other Runtime.
-					seen.push(deps.own().value)
+					const own = deps.own()
+					seen.push(own.ok ? own.value! : -1)
 					return seen
 				},
 			}))
