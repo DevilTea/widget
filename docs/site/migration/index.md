@@ -10,7 +10,7 @@ then take the next one (each guide's "Next page").
 
 | From | To | Guide | What changes |
 | --- | --- | --- | --- |
-| `0.5` | `0.6` | [From 0.5 to 0.6](./0.6) | `registerDeps` must be deterministic, loops of inspection listeners are stopped, a `compute` that overflowed the stack is evaluated again by the next call (Core); the options argument of the `MessagePort` functions (Inspector); the flat form and LLM schema of a dictionary in a union, the flat form of a wrong value at a dictionary, entry lists with a repeated key, the shape of branded types and of dictionaries with other keys (generator) |
+| `0.5` | `0.6` | [From 0.5 to 0.6](./0.6) | `registerDeps` must be deterministic, `deps` holds plain arrays, loops of inspection listeners are stopped, a `compute` that overflowed the stack is evaluated again by the next call (Core); the options argument of the `MessagePort` functions (Inspector); the flat form and LLM schema of a dictionary in a union, the flat form of a wrong value at a dictionary, entry lists with a repeated key, the shape of branded types and of dictionaries with other keys (generator) |
 | `0.4` | `0.5` | [From 0.4 to 0.5](./0.5) | `loadState()` in place of `overrideStateDefaults`, watchers, Inspector protocol `1.1` |
 | `0.3` | `0.4` | [From 0.3 to 0.4](./0.4) | Docs written in the plugin builder; the generator is published |
 | `0.2` | `0.3` | [From 0.2 to 0.3](./0.3) | `Interfaces` as the single source of a plugin's shape, slots as a record, semantic facts only in the catalog |

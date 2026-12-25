@@ -142,9 +142,9 @@ export function describeWidget(type: string): string {
   plugin, its config, slots and Events, and the config schema. It is meant for an application that bundles the docs.
   Declare it with `@deviltea/widget-docs-generator/virtual-widget-docs-slim` instead (a project references one of the
   two declarations, since both type `virtual:widget-docs/*`).
-- **Dev, build and Vitest.** The plugin works in all three. In dev, an edit to a file a System's program read, or the
-  creation of a file one of its imports was looking for, invalidates that System's virtual module, and its importers
-  update.
+- **Dev, build and Vitest.** The plugin works in all three. In dev, an edit to an input of a System (see **Cache**) invalidates its
+  virtual module, and its importers update. The creation of a file that changes what one of its imports finds invalidates
+  the module too, without an update: reload the page.
 - **Cache.** Generated docs are cached under `node_modules/.cache/widget-docs/`. A hit builds no TypeScript program and
   imports nothing. The key covers the System's sources and every file they import outside `node_modules`, the
   tsconfig files, the lockfile and installed state, and the generator itself. It does not cover what a module reads when

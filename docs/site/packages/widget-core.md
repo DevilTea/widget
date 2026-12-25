@@ -1633,7 +1633,8 @@ and it must have no side effects.
     result holds a getter or a container that is no plain object or array: that
     code can read the context after the call. So does a watcher whose
     `registerDeps` changed or added something on an expression. A `Proxy` that
-    passes for a plain object cannot be told apart: do not return one;
+    passes for a plain object cannot be told apart: do not return one from a
+    watcher's `registerDeps`;
   - every call, while one object stands for two widgets in the source, or a
     widget sits deeper than the JSON depth limit, and on the patch after.
 
@@ -2596,10 +2597,11 @@ read a `compute` may run more than once. See
 remain. An engine stack overflow can still happen, for example when the host
 itself calls from a deep stack. It is the one exception that is not kept as a
 cached outcome: it reflects how deep the read was, not the Property's inputs, so
-a read of a later call into the Runtime evaluates again. So do the watchers and
-subscribers that are notified of a write, when the Property overflowed before
-that, for example under a Method's own deep recursion (if Core itself still had
-some stack there, see limit 4 of [Call-stack depth](#call-stack-depth)). Otherwise the overflow is
+a read of a later call into the Runtime evaluates again. So does each watcher and
+subscriber that is notified of a write, when the Property overflowed before
+that, for example under the deep recursion of a Method or of the subscriber
+before it (if Core itself still had some stack there, see limit 4 of
+[Call-stack depth](#call-stack-depth)). Otherwise the overflow is
 the outcome within the call, as any other exception is: a Method that catches it
 and reads the Property once more gets it again. A Property whose `compute` caught the
 overflow keeps the value it made of it until one of its dependencies changes, and
@@ -2634,8 +2636,10 @@ failure or a thrown callback remain committed, and the batch still ends via
 `finally`.
 
 A Method that recurses without bound (a valid Method-to-Method cycle) surfaces
-as a `RangeError` to the caller. Core's reactive state, in this Runtime and in
-any other, stays consistent and usable afterwards.
+as a `RangeError` to the caller. The Runtime can still be called afterwards, but
+when the recursion wrote State and read Properties, values may be out of date:
+dispose it (see limit 4 of [Call-stack depth](#call-stack-depth)). Other Runtimes
+are not affected.
 
 ### Events
 
