@@ -14,7 +14,7 @@
  * In dev, the input files of each System are added to Vite's watcher.
  * A change to one of them (an edit, a deleted file), and a file created where it changes what an import finds,
  * invalidates only the virtual modules of the Systems that read it, also without HMR (`watchChange`). Outside Vite's root
- * the plugin itself watches for created files: a path that does not exist would make Vite's watcher miss other changes in
+ * the plugin itself watches for created files, and for directories of input files that are moved: a path that does not exist would make Vite's watcher miss other changes in
  * its directory, also those that another plugin waits for. On an edit Vite
  * also updates their importers (HMR, or a reload when an importer does not accept the update); after a created or deleted file the next load regenerates. A change to any
  * other file regenerates nothing.
@@ -24,11 +24,11 @@ import type { FSWatcher } from 'node:fs'
 import type { HmrContext, Logger, ModuleNode, Plugin, ViteDevServer } from 'vite'
 import type { DocsCache, DocsCacheOptions, DocsResult } from './docs-cache'
 import { existsSync, watch } from 'node:fs'
-import { basename, dirname, isAbsolute, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import process from 'node:process'
 import { formatCheck } from './check'
 import { slimDocs } from './docs'
-import { createDocsCache, defaultCacheDir } from './docs-cache'
+import { createDocsCache, defaultCacheDir, stampOf } from './docs-cache'
 
 export interface WidgetDocsSystemOptions {
 	/** The module that exports the System, relative to Vite's `root`. */
@@ -108,6 +108,9 @@ export function widgetDocs(options: WidgetDocsOptions): Plugin {
 
 	const systemOf = (name: string) => Object.hasOwn(options.systems, name) ? options.systems[name] : undefined
 
+	/** Per System, the files it depends on of which Vite has reported no change yet, each with its state when the docs were loaded. */
+	const unreported = new Map<string, Map<string, string>>()
+
 	/** Invalidates the virtual modules of the System `name`. */
 	function invalidate(devServer: ViteDevServer, name: string): void {
 		for (const environment of Object.values(devServer.environments)) {
@@ -118,30 +121,72 @@ export function widgetDocs(options: WidgetDocsOptions): Plugin {
 	}
 
 	/**
-	 * Watches for `files`, which do not exist, outside Vite's root. Opened anew for every load: the watcher of a directory
-	 * that was deleted and made again reports nothing.
+	 * Vite's watcher opens a file some time after it was given it, and those of its root some time after the server
+	 * started. It never reports a change before that, so look for one for a while, less and less often, and report it instead.
 	 */
-	function watchForCreated(name: string, devServer: ViteDevServer, files: readonly string[]): void {
+	function reportEarlyChanges(name: string, devServer: ViteDevServer, files: readonly string[]): void {
+		const stamps = new Map(files.map(file => [file, stampOf(file)]))
+		unreported.set(name, stamps)
+		const later = (delay: number, run: () => void): void => {
+			setTimeout(() => {
+				if (!isClosed(devServer) && unreported.get(name) === stamps)
+					run()
+			}, delay)
+				.unref()
+		}
+		const check = (delay: number): void => later(delay, () => {
+			for (const [file, stamp] of stamps) {
+				if (stampOf(file) === stamp)
+					continue
+				// The watcher itself takes about 100 ms for a file that was deleted or replaced.
+				later(300, () => {
+					if (stamps.delete(file))
+						devServer.watcher.emit(stamp === '' ? 'add' : existsSync(file) ? 'change' : 'unlink', file)
+				})
+			}
+			if (delay < 30_000)
+				check(delay * 2)
+		})
+		check(50)
+	}
+
+	/**
+	 * Watches, outside Vite's root, for `files`, which do not exist, and for the directories of `present`, which do: Vite's
+	 * watcher does not report that the directory of a file was moved. Opened anew for every load: the watcher of a directory that was
+	 * deleted and made again reports nothing.
+	 */
+	function watchDirectories(name: string, devServer: ViteDevServer, files: readonly string[], present: readonly string[]): void {
 		/** Per directory that exists, the names in it that would be one of the files, or a directory above it. */
 		const names = new Map<string, Set<string>>()
-		for (const file of files) {
-			if (isWithin(root, file))
-				continue
-			let entry = file
-			while (!existsSync(dirname(entry)) && dirname(entry) !== entry)
-				entry = dirname(entry)
+		const watchFor = (entry: string): void => {
 			const directory = dirname(entry)
 			// A directory that is deleted reports its own name, and nothing more once it is made again.
 			if (!names.has(directory))
 				names.set(directory, new Set([basename(directory)]))
 			names.get(directory)!.add(basename(entry))
 		}
+		for (const file of files) {
+			if (isWithin(root, file))
+				continue
+			let entry = file
+			while (!existsSync(dirname(entry)) && dirname(entry) !== entry)
+				entry = dirname(entry)
+			watchFor(entry)
+		}
+		for (const file of present) {
+			// One that holds Vite's root does not move while it is served.
+			for (let directory = dirname(file); !isWithin(directory, root) && dirname(directory) !== directory; directory = dirname(directory))
+				watchFor(directory)
+		}
 		const watchers: FSWatcher[] = []
 		for (const [directory, awaited] of names) {
 			try {
 				const watcher = watch(directory, { persistent: false }, (_event, entry) => {
-					if (entry === null || awaited.has(entry))
-						invalidate(devServer, name)
+					if (entry !== null && !awaited.has(entry))
+						return
+					// The next load gives them to it again, where they are then.
+					devServer.watcher.unwatch(present.filter(file => entry === null || isWithin(join(directory, entry), file)))
+					invalidate(devServer, name)
 				})
 				watcher.on('error', () => {})
 				watchers.push(watcher)
@@ -183,9 +228,12 @@ export function widgetDocs(options: WidgetDocsOptions): Plugin {
 					// Vite watches its root itself. Only files that exist: a path that does not makes the watcher skip its
 					// directory, and no later change of any other file in it is noticed, whoever added that file.
 					const outside = result.files.filter(file => !isWithin(root, file))
-					devServer.watcher.add(outside.filter(file => existsSync(file)))
-					if (serving)
-						watchForCreated(name, devServer, [...outside.filter(file => !existsSync(file)), ...result.missing, ...result.absent])
+					const present = outside.filter(file => existsSync(file))
+					devServer.watcher.add(present)
+					if (serving) {
+						watchDirectories(name, devServer, [...outside.filter(file => !existsSync(file)), ...result.missing, ...result.absent], present)
+						reportEarlyChanges(name, devServer, [...result.files, ...[...result.missing, ...result.absent].filter(file => isWithin(root, file))])
+					}
 				}
 				return result
 			})
@@ -237,8 +285,11 @@ export function widgetDocs(options: WidgetDocsOptions): Plugin {
 		watchChange(id) {
 			if (server === undefined)
 				return
+			const file = resolve(id)
 			for (const [name, files] of inputs) {
-				if (files.has(resolve(id)))
+				unreported.get(name)
+					?.delete(file)
+				if (files.has(file))
 					invalidate(server, name)
 			}
 		},

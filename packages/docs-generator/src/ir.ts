@@ -230,6 +230,8 @@ export interface PluginDocsData {
 
 /** What the runtime says, as plain data (see `runtime-facts.ts`). */
 export interface RuntimeFacts {
+	/** The files that importing the System's module loaded (absolute), as Node resolved them. */
+	files?: string[]
 	plugins: {
 		type: string
 		/** `plugin.capabilities`, as the catalog reports it. */

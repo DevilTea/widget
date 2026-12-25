@@ -42,7 +42,7 @@ import type { ProgramConfig } from './extract'
 import type { RuntimeFacts } from './ir'
 import type { RuntimeImportOptions } from './runtime-facts'
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
@@ -272,13 +272,30 @@ function isManifest(path: string): boolean {
 }
 
 /**
- * Where TypeScript looked outside `node_modules` and found nothing. Not in the public typings, but it is what the compiler
- * watches for the same reason.
+ * `locations` without those under `node_modules`, where a package that is only linked there (a workspace package) is
+ * where it really is: it is built and edited without an install. `links` caches the real path of each package.
  */
-function failedLookupsOf(result: object): string[] {
-	return ((result as { failedLookupLocations?: readonly string[] }).failedLookupLocations ?? [])
-		.map(location => resolve(location))
-		.filter(location => !isNodeModules(location))
+function outsideNodeModules(locations: readonly string[] = [], links: Map<string, string | null>): string[] {
+	return locations.map(location => resolve(location))
+		.flatMap((location) => {
+			if (!isNodeModules(location))
+				return [location]
+			const inPackage = [...location.matchAll(/[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]+/g)].at(-1)
+			if (inPackage === undefined)
+				return []
+			const linked = location.slice(0, inPackage.index + inPackage[0].length)
+			let real = links.get(linked)
+			if (real === undefined) {
+				try {
+					real = realpathSync(linked)
+				}
+				catch {
+					real = null
+				}
+				links.set(linked, real)
+			}
+			return real === null || isNodeModules(real) ? [] : [real + location.slice(linked.length)]
+		})
 }
 
 /**
@@ -299,6 +316,8 @@ interface Imports {
 	 * import: files without types, and the JavaScript that a declaration file describes.
 	 */
 	others: string[]
+	/** The `package.json` files that decided what an import finds, not always the nearest one to the file it finds. */
+	manifests: string[]
 	/** Whether an import now finds a file that was written while the program was built. */
 	changed: boolean
 }
@@ -313,7 +332,7 @@ interface Imports {
  * watcher of a watched build notices the creation of the first one only. So the `package.json` files come last: a bare
  * import looks for one in the directory of every module.
  */
-function readImports(program: ts.Program, compilerOptions: ts.CompilerOptions, builtAfter: number): Imports {
+function readImports(program: ts.Program, compilerOptions: ts.CompilerOptions, builtAfter: number, links: Map<string, string | null>): Imports {
 	let changed = false
 	const others = new Set<string>()
 	/** An import finds `location`: a file the program read or, when it has no types or is what runs, another one. */
@@ -342,6 +361,16 @@ function readImports(program: ts.Program, compilerOptions: ts.CompilerOptions, b
 	const runtimeCache = ts.createModuleResolutionCache(program.getCurrentDirectory(), name => name, runtimeOptions)
 	const missing = new Set<string>()
 	const absent = new Set<string>()
+	const manifests = new Set<string>()
+	/** Where TypeScript looked and found nothing. Not in the public typings, but it is what the compiler watches for the same reason. */
+	const failedLookupsOf = (result: object): string[] => {
+		return outsideNodeModules((result as { failedLookupLocations?: readonly string[] }).failedLookupLocations, links)
+	}
+	/** The `package.json` files it read, likewise. */
+	const addManifests = (result: object): void => {
+		outsideNodeModules((result as { affectingLocations?: readonly string[] }).affectingLocations, links)
+			.forEach(location => manifests.add(location))
+	}
 	const patterns = [...ambient].filter(name => name.includes('*'))
 		.map(name => name.split('*') as [string, string])
 	const visit = (file: string, text: string, mode: ts.ResolutionMode, unresolved: Set<string>): void => {
@@ -369,6 +398,7 @@ function readImports(program: ts.Program, compilerOptions: ts.CompilerOptions, b
 		for (const { fileName: specifier } of importedFiles) {
 			const isPath = specifier.startsWith('.') || specifier.startsWith('/')
 			const result = ts.resolveModuleName(specifier, file, compilerOptions, ts.sys, cache, undefined, mode)
+			addManifests(result)
 			const failed = failedLookupsOf(result)
 			const typed = result.resolvedModule?.resolvedFileName
 			const run = ts.resolveModuleName(specifier, file, runtimeOptions, ts.sys, runtimeCache, undefined, mode).resolvedModule?.resolvedFileName
@@ -407,7 +437,7 @@ function readImports(program: ts.Program, compilerOptions: ts.CompilerOptions, b
 	const inOrder = (locations: ReadonlySet<string>): string[] => {
 		return [...[...locations].filter(location => !isManifest(location)), ...[...locations].filter(isManifest)]
 	}
-	return { missing: inOrder(missing), absent: inOrder(absent), others: [...others], changed }
+	return { missing: inOrder(missing), absent: inOrder(absent), others: [...others], manifests: [...manifests].filter(isFile), changed }
 }
 
 /** Where a `tsconfig.json` nearer to `modulePath` than `tsconfigPath` would be found first. */
@@ -431,7 +461,7 @@ export function absolutePaths(compilerOptions: ts.CompilerOptions): Record<strin
 }
 
 /** Changes with every write of `file`, also one that is undone. */
-function stampOf(file: string): string {
+export function stampOf(file: string): string {
 	try {
 		const stat = statSync(file, { throwIfNoEntry: false, bigint: true })
 		return stat === undefined ? '' : `${stat.ino} ${stat.size} ${stat.mtimeNs} ${stat.ctimeNs}`
@@ -569,20 +599,22 @@ export function createDocsCache(options: DocsCacheOptions): DocsCache {
 		const startedAt = Date.now() - 20
 		// What TypeScript reads besides the sources: a tsconfig or `package.json` that is written meanwhile is not what it used.
 		const read = new Map<string, string | undefined>()
+		const links = new Map<string, string | null>()
 		const readFile = (path: string): string | undefined => {
 			const text = ts.sys.readFile(path)
-			if (!read.has(resolve(path)))
-				read.set(resolve(path), text)
+			const file = outsideNodeModules([path], links)[0] ?? resolve(path)
+			if (!read.has(file))
+				read.set(file, text)
 			return text
 		}
 		const config = readProgramConfig(extractOptions, readFile)
 		const program = createExtractionProgramWith(extractOptions, config, sourceFiles, readFile)
 		// Looked up before the module is imported, which may take long: a file created since the program was built is one it did not read.
-		const { missing, absent, others, changed: found } = readImports(program, config.compilerOptions, startedAt)
+		const { missing, absent, others, manifests, changed: found } = readImports(program, config.compilerOptions, startedAt, links)
 		if (system.tsconfig === undefined)
 			absent.push(...nearerConfigFiles(modulePath, config.tsconfigPath))
-		const { contents, stamps, changed: edited } = readInputs(program, config, others, read)
-		const changed = edited || found || absent.some(isFile)
+		const { contents, stamps, changed: edited } = readInputs(program, config, [...others, ...manifests], read)
+		let changed = edited || found || absent.some(isFile)
 		for (const location of [...missing, ...absent])
 			stamps.set(location, stampOf(location))
 		const isStale = (): boolean => changed || [...stamps].some(([file, stamp]) => stampOf(file) !== stamp)
@@ -597,6 +629,18 @@ export function createDocsCache(options: DocsCacheOptions): DocsCache {
 						...(system.sourceTsconfig === undefined ? {} : { paths: absolutePaths(config.compilerOptions) }),
 					})
 				: undefined
+			// Also what neither the types nor TypeScript's idea of the import lead to (a `node` condition of `exports`).
+			const packageJsons = new Map<string, string | null>()
+			for (const loaded of facts?.files ?? []) {
+				for (const file of [loaded, nearestPackageJson(loaded, packageJsons)]) {
+					if (file === null || isNodeModules(file) || contents.has(file))
+						continue
+					stamps.set(file, stampOf(file))
+					// Written since the generation began: maybe after the import read it.
+					changed ||= (statOf(file)?.ctimeMs ?? Number.POSITIVE_INFINITY) >= startedAt
+					contents.set(file, isFile(file) ? readText(file) : '')
+				}
+			}
 			const ir = extractIrFromProgram(program, { ...extractOptions, runtime: facts })
 			if (ir.mismatches.length > 0) {
 				throw new Error(`widget-docs: the types and the runtime of "${name}" disagree:\n${ir.mismatches.map(line => `- ${line}`)

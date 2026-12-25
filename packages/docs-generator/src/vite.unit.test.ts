@@ -1,6 +1,6 @@
 import type { HmrContext, Plugin, ViteDevServer } from 'vite'
 import type { DocsSystem, RuntimeFacts, WidgetDocs, WidgetDocsSlim } from './index'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import process from 'node:process'
@@ -618,7 +618,7 @@ describe('createDocsCache', () => {
 		const { directory, system } = writableSystem()
 		writeFileSync(join(directory, 'css.d.ts'), 'declare module \'*.css\' {\n\tconst classes: Record<string, string>\n\texport default classes\n}\n')
 		writeFileSync(join(directory, 'a.css'), '')
-		writeFileSync(system.module, `/// <reference path="./css.d.ts" />\n${readFileSync(system.module, 'utf8')}export type { default as classes } from './a.css'\n`)
+		writeFileSync(system.module, `/// <reference path="./css.d.ts" />\n${readFileSync(system.module, 'utf8')}export type { default as classes } from './a.css'\n// Made by another tool, or never.\nexport type { default as others } from './b.css'\n`)
 		const load = () => createDocsCache({ cacheDir: join(directory, 'cache'), root: directory, runtime: false })
 			.load('badge', system)
 		const first = await load()
@@ -633,6 +633,96 @@ describe('createDocsCache', () => {
 		writeFileSync(join(directory, 'a.css.ts'), 'export default { a: \'a\' }\n')
 		expect((await load()).hit)
 			.toBe(false)
+	}, 120_000)
+
+	describe('a workspace package that `node_modules` only links to', () => {
+		/** A System that names a type of the package `@x/size`, whose files are `files`. */
+		function linked(files: Record<string, string>) {
+			const { directory, system } = writableSystem()
+			const packageDirectory = mkdtempSync(join(scratch, 'package-'))
+			mkdirSync(join(directory, 'node_modules/@x'), { recursive: true })
+			symlinkSync(packageDirectory, join(directory, 'node_modules/@x/size'), 'junction')
+			const put = (name: string, text: string): string => {
+				mkdirSync(dirname(join(packageDirectory, name)), { recursive: true })
+				writeFileSync(join(packageDirectory, name), text)
+				return realpathSync(join(packageDirectory, name))
+			}
+			put('package.json', '{ "type": "module", "exports": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } }')
+			for (const [name, text] of Object.entries(files))
+				put(name, text)
+			writeFileSync(system.module, `${readFileSync(system.module, 'utf8')
+				.replace('interface BadgeInterfaces {', 'interface BadgeInterfaces {\n\tstate: { size: Size[\'unit\'] }')}import type { Size } from '@x/size'\n`)
+			const load = async () => {
+				const { docs, hit } = await createDocsCache({ cacheDir: join(directory, 'cache'), root: directory, runtime: false })
+					.load('badge', system)
+				return [docs.plugins.Badge!.state!.size!.type, hit]
+			}
+			return { put, load }
+		}
+
+		it.each<[string, Record<string, string>, boolean]>([
+			['nothing of it is built', {}, false],
+			['only its JavaScript is built', { 'dist/index.js': 'export {}\n' }, true],
+		])('is read once it is built, when %s before', async (_name, files, cached) => {
+			const { put, load } = linked(files)
+			expect([await load(), await load()])
+				.toEqual([['Size', false], ['Size', cached]])
+			put('dist/index.d.ts', 'export interface Size { unit: 1 }\n')
+			expect([await load(), await load()])
+				.toEqual([['1', false], ['1', true]])
+		}, 120_000)
+
+		it('is read again when its package.json names another file, also with a nearer package.json', async () => {
+			const { put, load } = linked({
+				'dist/package.json': '{ "type": "module" }',
+				'dist/index.d.ts': 'export interface Size { unit: 1 }\n',
+				'dist/other.d.ts': 'export interface Size { unit: 2 }\n',
+			})
+			expect([await load(), await load()])
+				.toEqual([['1', false], ['1', true]])
+			put('package.json', '{ "type": "module", "exports": { "types": "./dist/other.d.ts" } }')
+			expect(await load())
+				.toEqual(['2', false])
+		}, 120_000)
+	})
+
+	it('generates again when a file changes that only the import of the module loaded', async () => {
+		const { directory, system } = writableSystem()
+		mkdirSync(join(directory, 'ran'))
+		const ran = join(directory, 'ran/index.node.js')
+		writeFileSync(ran, '1')
+		writeFileSync(join(directory, 'ran/package.json'), '{}')
+		// Files written before a generation begins do not count as written during it.
+		const settled = () => new Promise(resolveTimer => setTimeout(resolveTimer, 100))
+		let imports = 0
+		const load = () => createDocsCache({
+			cacheDir: join(directory, 'cache'),
+			root: directory,
+			loadRuntime: async () => {
+				// The second import is of a file that is written while it runs.
+				if (++imports === 2) {
+					writeFileSync(ran, '3')
+					await settled()
+				}
+				return {
+					plugins: [{ type: 'Badge', capabilities: { config: true, slots: false, state: false, properties: false, methods: false, watchers: false, events: false }, slots: null, state: null, properties: null, events: null, docs: null }],
+					files: [system.module, ran, join(directory, 'node_modules/installed/index.js')],
+				}
+			},
+		})
+			.load('badge', system)
+		await settled()
+		const { files } = await load()
+		expect(files.filter(file => file.includes('/ran/') || file.includes('/node_modules/')))
+			.toEqual([ran, join(directory, 'ran/package.json')])
+		expect([(await load()).hit, imports])
+			.toEqual([true, 1])
+		writeFileSync(ran, '2')
+		await settled()
+		expect([(await load()).hit, imports])
+			.toEqual([false, 3])
+		expect([(await load()).hit, imports])
+			.toEqual([true, 3])
 	}, 120_000)
 
 	it('reads a file created while the module was imported', async () => {
@@ -1019,7 +1109,7 @@ describe('the watchers of widgetDocs in a dev server', () => {
 	 * A System outside Vite's root whose `./size` is `size/index.ts` until a `size.ts` is created. Vite's own watcher does
 	 * not see that: `first.ts` is the first file of the directory that does not exist.
 	 */
-	async function serveOutside(loadRuntime?: () => Promise<RuntimeFacts>) {
+	async function serveOutside(loadRuntime?: () => Promise<RuntimeFacts>, onLoaded?: (directory: string) => void) {
 		const { directory, system } = writableSystem()
 		const root = mkdtempSync(join(scratch, 'root-'))
 		mkdirSync(join(directory, 'size'))
@@ -1029,20 +1119,31 @@ describe('the watchers of widgetDocs in a dev server', () => {
 			.replace('import type { Label } from \'./labels\'', 'import type { First } from \'./first\'\nimport type { Size } from \'./size\'\nimport type { Label } from \'./labels\'\nexport type { First }'))
 		mkdirSync(join(directory, 'first'))
 		writeFileSync(join(directory, 'first/index.ts'), 'export type First = number\n')
-		const server = await createServer({
+		const createDevServer = async (plugins: Plugin[]): Promise<ViteDevServer> => createServer({
 			configFile: false,
 			root,
 			logLevel: 'silent',
 			appType: 'custom',
 			server: { middlewareMode: true, hmr: false, ws: false },
-			plugins: [widgetDocs({ systems: { badge: { ...system } }, cacheDir: false, ...(loadRuntime === undefined ? { runtime: false } : { loadRuntime }) })],
+			plugins,
 		})
+		const plugins: Plugin[] = [
+			widgetDocs({ systems: { badge: { ...system } }, cacheDir: false, ...(loadRuntime === undefined ? { runtime: false } : { loadRuntime }) }),
+			{
+				name: 'on-loaded',
+				transform(_code, id) {
+					if (id.includes('widget-docs/'))
+						onLoaded?.(directory)
+				},
+			},
+		]
+		const server = await createDevServer(plugins)
 		const fields = async (): Promise<string[]> => {
 			const { default: docs } = await server.ssrLoadModule('virtual:widget-docs/badge') as { default: WidgetDocs }
 			return Object.keys(docs.types.Size?.fields ?? {})
 		}
 		const invalidated = vi.spyOn(server.environments.ssr.moduleGraph, 'invalidateModule')
-		return { directory, server, fields, invalidated }
+		return { directory, server, fields, invalidated, createSecondServer: () => createDevServer(plugins) }
 	}
 	const settle = (): Promise<void> => new Promise(resolveTimer => setTimeout(resolveTimer, 500))
 
@@ -1069,11 +1170,136 @@ describe('the watchers of widgetDocs in a dev server', () => {
 			await server.close()
 		}
 		invalidated.mockClear()
-		rmSync(join(directory, 'size.ts'))
+		// The plugin itself watches for this one.
+		writeFileSync(join(directory, 'first.ts'), '')
 		await settle()
 		expect(invalidated)
 			.not
 			.toHaveBeenCalled()
+	}, 120_000)
+
+	it.each<[string, string, number, (file: string) => void]>([
+		['an edit right after the docs were loaded', 'change', 0, file => writeFileSync(file, 'export interface Size {\n\tedited?: string\n}\n')],
+		['a deletion right after the docs were loaded', 'unlink', 0, file => rmSync(file, { force: true })],
+		['a later edit', 'change', 500, file => writeFileSync(file, 'export interface Size {\n\tedited?: string\n}\n')],
+		['a later deletion', 'unlink', 500, file => rmSync(file, { force: true })],
+	])('report %s once', async (_name, event, after, change) => {
+		// Without a delay in the hook that runs next, before Vite's watcher can have opened the files it was just given.
+		const { directory, server, fields } = await serveOutside(undefined, (directory) => {
+			if (after === 0)
+				change(join(directory, 'size/index.ts'))
+		})
+		const events: string[] = []
+		for (const name of ['change', 'unlink'] as const)
+			server.watcher.on(name, () => events.push(name))
+		try {
+			expect(await fields())
+				.toEqual(['first'])
+			await new Promise(resolveTimer => setTimeout(resolveTimer, after))
+			if (after > 0)
+				change(join(directory, 'size/index.ts'))
+			await vi.waitFor(() => expect(events)
+				.toEqual([event]), { timeout: 20_000, interval: 50 })
+			await new Promise(resolveTimer => setTimeout(resolveTimer, 1500))
+			expect(events)
+				.toEqual([event])
+			expect(await fields())
+				.toEqual(event === 'change' ? ['edited'] : [])
+		}
+		finally {
+			await server.close()
+		}
+	}, 120_000)
+
+	it('see a file created inside the root right after the docs were loaded', async () => {
+		const { directory, system } = writableSystem()
+		// The scan goes down one directory at a time.
+		const deep = join(directory, 'a/b/c/d/e/f/g/h')
+		mkdirSync(join(deep, 'size'), { recursive: true })
+		writeFileSync(join(deep, 'size/index.ts'), 'export interface Size {\n\tfirst?: string\n}\n')
+		writeFileSync(system.module, readFileSync(system.module, 'utf8')
+			.replace('interface BadgeInterfaces {', 'interface BadgeInterfaces {\n\tstate: { size: Size }')
+			.concat('import type { Size } from \'./a/b/c/d/e/f/g/h/size\'\n'))
+		const cacheDir = mkdtempSync(join(scratch, 'cache-'))
+		await createDocsCache({ cacheDir, root: directory, runtime: false })
+			.load('badge', system)
+		// A hit, so before the first scan of Vite's watcher ends, which reports nothing that it finds.
+		let creates = true
+		const server = await createServer({
+			configFile: false,
+			root: directory,
+			logLevel: 'silent',
+			appType: 'custom',
+			server: { middlewareMode: true, hmr: false, ws: false },
+			plugins: [widgetDocs({ systems: { badge: system }, cacheDir, runtime: false }), {
+				name: 'on-loaded',
+				transform(_code, id) {
+					if (creates && id.includes('widget-docs/')) {
+						creates = false
+						writeFileSync(join(deep, 'size.ts'), 'export interface Size {\n\tsecond?: string\n}\n')
+					}
+				},
+			}],
+		})
+		const events: string[] = []
+		for (const event of ['add', 'change', 'unlink'] as const)
+			server.watcher.on(event, () => events.push(event))
+		try {
+			await vi.waitFor(async () => {
+				const { default: docs } = await server.ssrLoadModule('virtual:widget-docs/badge') as { default: WidgetDocs }
+				expect(Object.keys(docs.types.Size!.fields!))
+					.toEqual(['second'])
+			}, { timeout: 20_000, interval: 100 })
+			expect(events)
+				.toEqual(['add'])
+		}
+		finally {
+			await server.close()
+		}
+	}, 120_000)
+
+	it('stay open when another server with the same plugin is closed', async () => {
+		const { directory, server, fields, createSecondServer } = await serveOutside()
+		await fields()
+		const second = await createSecondServer()
+		try {
+			const { default: docs } = await second.ssrLoadModule('virtual:widget-docs/badge') as { default: WidgetDocs }
+			expect(Object.keys(docs.types.Size!.fields!))
+				.toEqual(['first'])
+			await server.close()
+			await settle()
+			writeFileSync(join(directory, 'size.ts'), 'export interface Size {\n\tsecond?: string\n}\n')
+			await vi.waitFor(async () => {
+				const { default: later } = await second.ssrLoadModule('virtual:widget-docs/badge') as { default: WidgetDocs }
+				expect(Object.keys(later.types.Size!.fields!))
+					.toEqual(['second'])
+			}, { timeout: 20_000, interval: 100 })
+		}
+		finally {
+			await server.close()
+			await second.close()
+		}
+	}, 120_000)
+
+	it('see another directory moved to the place of one that holds an input', async () => {
+		const { directory, server, fields } = await serveOutside()
+		try {
+			await fields()
+			await settle()
+			mkdirSync(join(directory, 'new'))
+			writeFileSync(join(directory, 'new/index.ts'), 'export interface Size {\n\tmoved?: string\n}\n')
+			renameSync(join(directory, 'size'), join(directory, 'old'))
+			renameSync(join(directory, 'new'), join(directory, 'size'))
+			await vi.waitFor(async () => expect(await fields())
+				.toEqual(['moved']), { timeout: 20_000, interval: 100 })
+			await settle()
+			writeFileSync(join(directory, 'size/index.ts'), 'export interface Size {\n\tedited?: string\n}\n')
+			await vi.waitFor(async () => expect(await fields())
+				.toEqual(['edited']), { timeout: 20_000, interval: 100 })
+		}
+		finally {
+			await server.close()
+		}
 	}, 120_000)
 
 	it('leave the other files of a directory outside the root to Vite', async () => {

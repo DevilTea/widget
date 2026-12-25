@@ -18,9 +18,10 @@
  */
 
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parentPort, workerData } from 'node:worker_threads'
 import { register } from 'tsx/esm/api'
 
@@ -37,9 +38,16 @@ async function run({ modulePath, exportName, tsconfig, paths, compile }) {
 			tsconfigOption = join(temporary, 'tsconfig.json')
 			writeFileSync(tsconfigOption, JSON.stringify({ ...(tsconfig === undefined ? {} : { extends: tsconfig }), compilerOptions: { paths: relativePaths } }))
 		}
-		const api = register({ namespace: 'widget-docs', ...(tsconfigOption === undefined ? {} : { tsconfig: tsconfigOption }) })
+		const loaded = new Set()
+		const onImport = (url) => {
+			if (url.startsWith('file:'))
+				loaded.add(fileURLToPath(url))
+		}
+		const api = register({ namespace: 'widget-docs', onImport, ...(tsconfigOption === undefined ? {} : { tsconfig: tsconfigOption }) })
 		const moduleUrl = pathToFileURL(modulePath).href
 		const module = await api.import(moduleUrl, import.meta.url)
+		// tsx does not report what a CommonJS module requires.
+		const files = [...new Set([...loaded, ...Object.keys(createRequire(import.meta.url).cache)])]
 		const system = module[exportName]
 		if (system === undefined || system === null)
 			throw new Error(`${modulePath} has no export "${exportName}".`)
@@ -52,7 +60,7 @@ async function run({ modulePath, exportName, tsconfig, paths, compile }) {
 		const { collectRuntimeFacts } = existsSync(built)
 			? await import(built.href)
 			: await api.import(new URL('./runtime-facts.ts', import.meta.url).href, import.meta.url)
-		return { facts: collectRuntimeFacts(system, inspectPlugin) }
+		return { facts: { ...collectRuntimeFacts(system, inspectPlugin), files } }
 	}
 	finally {
 		if (temporary !== undefined)

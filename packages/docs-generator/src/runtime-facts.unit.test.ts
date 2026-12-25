@@ -1,6 +1,6 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterAll, describe, expect, it } from 'vitest'
 import { createDocsCache } from './docs-cache'
@@ -83,6 +83,23 @@ describe('importRuntimeFacts', () => {
 		const after = await importRuntimeFacts(system.module, 'system', { tsconfig: system.tsconfig, paths })
 		expect(after.plugins[0]!.state)
 			.toEqual([{ name: 'count', authorWritable: true }, { name: 'total', authorWritable: false }])
+	}, 120_000)
+
+	it('names every file that Node loaded for the System', async () => {
+		const system = isolatedSystem()
+		const linked = join(system.directory, 'node_modules/linked')
+		mkdirSync(linked, { recursive: true })
+		writeFileSync(join(linked, 'package.json'), '{ "type": "module", "exports": { "types": "./index.d.ts", "node": "./node.js", "default": "./browser.js" } }')
+		writeFileSync(join(linked, 'node.js'), 'import "./deep.cjs"\n')
+		writeFileSync(join(linked, 'browser.js'), '')
+		writeFileSync(join(linked, 'deep.cjs'), 'require("./data")\n')
+		writeFileSync(join(linked, 'data.json'), '1')
+		writeFileSync(system.module, `import 'linked'\n${systemSource(['count'])}`)
+		const { files } = await importRuntimeFacts(system.module, 'system', { tsconfig: system.tsconfig, paths: corePaths })
+		expect(files!.filter(file => file.startsWith(realpathSync(system.directory)))
+			.map(file => basename(file))
+			.sort())
+			.toEqual(['data.json', 'deep.cjs', 'node.js', 'system.ts'])
 	}, 120_000)
 
 	it('rejects with the module\'s own error', async () => {
