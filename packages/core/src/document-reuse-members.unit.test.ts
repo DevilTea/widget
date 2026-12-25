@@ -115,16 +115,34 @@ describe('a member that reads several facts', () => {
 		expect(members(blueprint))
 			.toEqual(members(system.createBlueprint(blueprint.source)))
 	})
-	it('is called again when the root gets a parent, and when it is the root again', () => {
-		const document = createWidgetDocument({ system, source: box('p', [{ id: 'x', type: 'reader' }]) as any })
-		const old = (document.getSnapshot().blueprint as any).source
-		for (const value of [box('r', [old]), old]) {
-			expect(document.applyPatch([{ op: 'replace', path: '', value }] as never).ok)
-				.toBe(true)
-			const blueprint = document.getSnapshot().blueprint as any
-			expect(members(blueprint))
-				.toEqual(members(system.createBlueprint(blueprint.source)))
+	it('is called again when its parent becomes the root', () => {
+		// A patch moves a class instance without copying it, so the reader keeps its source object, and only what it read tells.
+		class Box {
+			constructor(value: object) {
+				Object.assign(this, value)
+			}
 		}
+		const document = createWidgetDocument({ system, source: box('r', [new Box(box('p', [{ id: 'x', type: 'reader' }]))]) as any })
+		calls.names = 0
+		expect(document.applyPatch([{ op: 'move', from: '/slots/items/0', path: '' }] as never).ok)
+			.toBe(true)
+		// `names` read nothing that changed, and is reused; `parents` and `places` are not.
+		expect(calls.names)
+			.toBe(0)
+		const blueprint = document.getSnapshot().blueprint as any
+		expect(members(blueprint))
+			.toEqual(members(system.createBlueprint(blueprint.source)))
+	})
+
+	it('of a widget that a patch added is reused by the patches after it', () => {
+		const document = createWidgetDocument({ system, source: box('r', [box('a')]) as any })
+		calls.names = 0
+		for (const patch of [{ op: 'add', path: '/slots/items/-', value: { id: 'x', type: 'reader' } }, { op: 'add', path: '/meta', value: 1 }, { op: 'add', path: '/meta', value: 2 }]) {
+			expect(document.applyPatch([patch] as never).ok)
+				.toBe(true)
+		}
+		expect(calls.names)
+			.toBe(1)
 	})
 })
 
@@ -182,5 +200,65 @@ describe('the deps that `on` gets on a reuse', () => {
 			.toBe(1)
 		expect(seen)
 			.toEqual([seen[0], seen[0], seen[0]])
+	})
+})
+
+describe('a result whose containers are not plain', () => {
+	class Swapped<T> extends Array<T> {
+		override map<U>(callback: (value: T, index: number, array: T[]) => U): U[] {
+			return super.map(callback)
+				.reverse()
+		}
+	}
+	class Species<T> extends Array<T> {
+		static override get [Symbol.species](): ArrayConstructor {
+			return Swapped as unknown as ArrayConstructor
+		}
+	}
+	const ordered = (target: object, keys: string[]) => new Proxy(target, { ownKeys: () => keys })
+	const results: [string, (get: (key: string) => unknown) => unknown][] = [
+		['an array that overrides `map`', get => Swapped.from([get('a'), get('b')])],
+		['an array whose `map` builds another class', get => Species.from([get('a'), get('b')])],
+		['a Proxy that lists its keys in an order of its own', get => ordered({ b: get('a'), 10: get('missing 10'), 9: get('missing 9') }, ['b', '10', '9'])],
+	]
+	it.each(results)('gives every revision the dependencies and diagnostics of a compile from scratch: %s', (_name, make) => {
+		const plugin = (createWidgetPlugin('w')
+			.description(description)
+			.interfaces<any>() as any)
+			.state((s: any) => s.a({ ...number, default: () => 1 })
+				.b({ ...number, default: () => 2 }))
+			.properties((p: any) => p.p({
+				description,
+				registerDeps: ({ dep }: any) => make(key => dep.self.state.get(key)),
+				compute: ({ deps }: any) => Object.keys(deps)
+					.map(key => deps[key]().value),
+			}))
+			.methods((m: any) => m.m({
+				description,
+				validateArgs: () => true,
+				registerDeps: ({ dep }: any) => make(key => dep.widget(`no ${key}`)
+					.optional().state.get('a')),
+				execute: () => 0,
+			}))
+			.done()
+		const root = (createWidgetPlugin('root')
+			.description(description)
+			.interfaces<any>() as any).slots({ items: { description } })
+			.done()
+		const system = createWidgetSystem({ plugins: [root, plugin] } as never) as any
+		const document = createWidgetDocument({ system, source: { id: 'r', type: 'root', slots: { items: [{ id: 'x', type: 'w' }] } } })
+		const observed = (blueprint: any): unknown => [
+			blueprint.diagnostics.map((item: any) => item.message),
+			(inspectBlueprint(blueprint).nodes[1] as any).properties[0].dependencies.map((item: any) => [item.path, item.reference.operation.key]),
+			blueprint.status === 'valid' && blueprint.createRuntime()
+				.getWidget('x').properties.p.get(),
+		]
+		for (const meta of [1, 2, 3]) {
+			expect(document.applyPatch([{ op: 'add', path: '/meta', value: meta }]).ok)
+				.toBe(true)
+			const { blueprint } = document.getSnapshot() as any
+			expect(observed(blueprint))
+				.toEqual(observed(system.createBlueprint(blueprint.source)))
+		}
 	})
 })

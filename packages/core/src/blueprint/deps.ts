@@ -122,12 +122,28 @@ function registerDepsContext(node: WorkingNode, hasConfig: boolean, widget: unkn
 		: { widget, blueprint, dep, slot }
 }
 
+/**
+ * Set by {@link walkDeps} when a container listed its keys in an order that the tree cannot have (a Proxy may answer
+ * `b` before `1`): a result that is resolved again from its tree would report its diagnostics in another order.
+ */
+let reordered = false
+
 function walkDeps(value: unknown, resolveLeaf: (leaf: AnyDepExpression) => CompiledDependency, source = 'registerDeps()'): CompiledDependencyTree {
 	if (isDepExpression(value))
 		return resolveLeaf(value)
 
-	if (Array.isArray(value))
-		return Object.freeze(value.map(item => walkDeps(item, resolveLeaf, source))) as CompiledDependencyTree
+	if (Array.isArray(value)) {
+		// Not `value.map`: a subclass may override it, or make it build an instance of its own, and the tree is mapped again
+		// by every reuse and by each Runtime. A hole stays a hole.
+		const { length } = value
+		const result: CompiledDependencyTree[] = []
+		for (let index = 0; index < length; index++) {
+			if (index in value)
+				result[index] = walkDeps(value[index], resolveLeaf, source)
+		}
+		result.length = length
+		return Object.freeze(result) as CompiledDependencyTree
+	}
 
 	if (typeof value === 'object' && value !== null) {
 		// A `registerDeps` container's keys are arbitrary plugin-authored strings, including special
@@ -137,8 +153,16 @@ function walkDeps(value: unknown, resolveLeaf: (leaf: AnyDepExpression) => Compi
 		// other key via `isCompiledDependency`. `Object.create(null)` keeps every key an own,
 		// prototype-safe data property (COMMENT amendment: builder/member-key special-name safety).
 		const result: Record<string, CompiledDependencyTree> = Object.create(null)
-		for (const key of Object.keys(value))
+		const keys = Object.keys(value)
+		let numeric = false
+		for (const key of keys) {
 			result[key] = walkDeps((value as Record<string, unknown>)[key], resolveLeaf, source)
+			numeric ||= key >= '0' && key < ':'
+		}
+		if (numeric && Object.keys(result)
+			.some((key, index) => key !== keys[index])) {
+			reordered = true
+		}
 		return Object.freeze(result)
 	}
 
@@ -462,9 +486,10 @@ export function resolveDependencies(
 					assertSyncValue(rawDeps, `Property "${name}"'s registerDeps`)
 				}
 				refined = false
+				reordered = false
 				deps = walkDeps(rawDeps, leaf => resolve(nodeId, ownerMemberId, member, leaf))
 				if (recorded)
-					keep(node, index, deps, !refined)
+					keep(node, index, deps, !refined && !reordered)
 			}
 			node.properties.set(name, { name, definition: propertyDefinition, deps })
 		}
@@ -507,9 +532,10 @@ export function resolveDependencies(
 					assertSyncValue(rawDeps, `Method "${name}"'s registerDeps`)
 				}
 				refined = false
+				reordered = false
 				deps = walkDeps(rawDeps, leaf => resolve(nodeId, ownerMemberId, member, leaf))
 				if (recorded)
-					keep(node, slot, deps, !refined)
+					keep(node, slot, deps, !refined && !reordered)
 			}
 			node.methods.set(name, { name, definition: methodDefinition, deps, transitivelyWrites: false, transitivelyEmits: false })
 			if (methodDefinition.emits !== undefined && methodDefinition.emits.length > 0)
@@ -552,6 +578,7 @@ export function resolveDependencies(
 
 			const member: BlueprintDependencyMember = { type: 'watcher', name }
 			const leafByExpression = new Map<AnyDepExpression, CompiledDependency>()
+			reordered = false
 			const deps = walkDeps(rawDeps, (expression) => {
 				// An expression that is registered in two places is one leaf: `on` cannot tell the places apart.
 				let leaf = leafByExpression.get(expression)
@@ -563,7 +590,7 @@ export function resolveDependencies(
 			})
 			// Copied before `on`, which may edit it, and recorded up to here: a Proxy's traps may still read the context.
 			if (called && next !== null) {
-				const data = copyOfData(rawDeps)
+				const data = reordered ? null : copyOfData(rawDeps)
 				keep(node, slot, data, data !== null)
 			}
 			const on = pickTriggers(name, watcherDefinition.on({ deps: rawDeps }), leafByExpression)
