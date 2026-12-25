@@ -398,6 +398,8 @@ describe('the shape of a named type', () => {
 		.join('')
 	it.each([
 		['a recursive one', 'type Shared = number | Shared[]', 'Shared | null', { kind: 'union', members: [{ kind: 'number' }, { kind: 'array', items: { kind: 'ref', name: 'Shared' } }] }],
+		['one that names a recursive type of type arguments', 'interface Tree<T> { children: Tree<T>[], value: T }\ninterface Rule { node?: Tree<Rule> }\ninterface Shared { tree: Tree<Rule> }', 'Rule', { kind: 'object', properties: [expect.objectContaining({ name: 'tree', shape: { kind: 'unknown' } })] }],
+		['one that names two types which name each other', 'interface Left<T> { right: Right<T>, value: T }\ninterface Right<T> { left?: Left<T>, own: string }\ninterface Shared { left: Left<string>, right: Right<string> }', 'Right<string>', { kind: 'object', properties: ['left', 'right'].map(name => expect.objectContaining({ name, shape: { kind: 'unknown' } })) }],
 		['one that is reached deep inside another type', 'interface Shared { a: { b: { c: { d: { e: string } } } } }', `${deep}Shared${' }'.repeat(12)}`, expect.objectContaining({ kind: 'object' })],
 	])('does not depend on where the type is reached first, %s', (_name, declaration, elsewhere, expected) => {
 		const directory = mkdtempSync(join(tmpdir(), 'widget-docs-extract-'))
@@ -420,6 +422,56 @@ describe('the shape of a named type', () => {
 		finally {
 			rmSync(directory, { recursive: true, force: true })
 		}
+	}, 120_000)
+})
+
+describe('types from elsewhere', () => {
+	function extractState(members: Record<string, string>, declarations: readonly string[] = [], lib?: string[]): SystemIr {
+		const directory = mkdtempSync(join(tmpdir(), 'widget-docs-extract-'))
+		try {
+			writeFileSync(join(directory, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, module: 'esnext', moduleResolution: 'bundler', target: 'esnext', ...(lib === undefined ? {} : { lib }), skipLibCheck: true, types: [], paths: { '@deviltea/widget-core': [resolve(root, 'packages/core/dist/index.d.mts')] } } }))
+			writeFileSync(join(directory, 'system.ts'), [
+				'import type { WidgetPlugin, WidgetSystem } from \'@deviltea/widget-core\'',
+				...declarations,
+				`export declare const system: WidgetSystem<readonly [WidgetPlugin<'Probe', { state: { ${Object.entries(members)
+					.map(([name, type]) => `${name}: ${type}`)
+					.join(', ')} } }>]>`,
+				'',
+			].join('\n'))
+			return extractIr({ modulePath: join(directory, 'system.ts'), exportName: 'system', tsconfigPath: join(directory, 'tsconfig.json'), cwd: directory })
+		}
+		finally {
+			rmSync(directory, { recursive: true, force: true })
+		}
+	}
+
+	// `IsBuiltInLeaf` of Core: assignable to `Error`, with a `stack`.
+	it('is an error exactly where Core takes no documentation of the fields', () => {
+		const errors = ['TypeError', '{ name: string, message: string, stack?: string }', 'Omit<Error, \'cause\'>', '{ [K in keyof Error]: string }', 'Error & { status: number }']
+		const others = ['Partial<Error>', '{ [K in keyof Error]-?: boolean }', '{ name: string, message: string }', '{ stack: string }']
+		const members = Object.fromEntries([...errors, ...others].map((type, index) => [`m${index}`, type]))
+		expect(extractState(members).plugins[0]!.state.map(({ shape }) => shape.kind))
+			.toEqual([...errors.map(() => 'unknown'), ...others.map(() => 'object')])
+	}, 120_000)
+
+	it('are read once each, however often they name one another', () => {
+		const [element, event] = extractState({ element: 'HTMLElement | null', event: 'MouseEvent' }, [], ['esnext', 'dom']).plugins[0]!.state
+		expect([element!.shape, event!.shape])
+			.toEqual([{ kind: 'union', members: [{ kind: 'null' }, { kind: 'unknown' }] }, { kind: 'unknown' }])
+	}, 120_000)
+
+	it('may form a long chain of named types', () => {
+		const length = 3000
+		const ir = extractState({ first: 'T0' }, Array.from({ length }, (_, index) => `interface T${index} { next?: T${index + 1}[], id: string }`)
+			.concat(`interface T${length} { end: true }`))
+		expect(Object.keys(ir.types))
+			.toHaveLength(length + 1)
+		expect(ir.plugins[0]!.typeNames)
+			.toHaveLength(length + 1)
+		expect(ir.types.T2999!.shape)
+			.toMatchObject({ kind: 'object', properties: [{ name: 'next', shape: { kind: 'array', items: { kind: 'ref', name: 'T3000' } } }, { name: 'id' }] })
+		expect(emitLlmSchema(ir))
+			.toBeTypeOf('object')
 	}, 120_000)
 })
 

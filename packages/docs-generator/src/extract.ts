@@ -12,6 +12,7 @@ import type { Capability, EventIr, MemberIr, MethodIr, NamedType, PluginIr, Reas
 import { dirname, relative, resolve } from 'node:path'
 import process from 'node:process'
 import ts from 'typescript'
+import { addTypeNames } from './encoding'
 import { CAPABILITIES, emptyDoc } from './ir'
 import { applyPluginDocs } from './prose'
 
@@ -34,12 +35,13 @@ export interface ExtractOptions {
 
 const TYPE_FORMAT = ts.TypeFormatFlags.NoTruncation | ts.TypeFormatFlags.UseAliasDefinedOutsideCurrentScope
 const MAX_DEPTH = 16
+/** How deep the walks of named types nest, each from a member of the one before; the walk of one below that waits. */
+const MAX_NESTED_WALKS = 100
 
 /** Objects whose members are methods: Core documents a value of one by its description only (`BuiltInLeaf` in its `docs.ts`). */
 const BUILT_IN_OBJECTS = new Set([
 	'Date',
 	'RegExp',
-	'Error',
 	'Map',
 	'ReadonlyMap',
 	'Set',
@@ -277,13 +279,25 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 		return `${jsdoc === undefined ? '' : `${jsdoc}\n`}${declaration.getText(file)}`
 	}
 
+	// In the scope of a library file there are only global names.
+	const libraryFile = program.getSourceFiles()
+		.find(file => program.isSourceFileDefaultLibrary(file))
+	const errorSymbol = libraryFile === undefined
+		? undefined
+		: checker.getSymbolsInScope(libraryFile, ts.SymbolFlags.Interface)
+				.find(symbol => symbol.name === 'Error')
+	const errorType = errorSymbol === undefined ? undefined : checker.getDeclaredTypeOfSymbol(errorSymbol)
+
 	/**
-	 * Whether `type` has every member of one of TypeScript's built-in objects: the object itself, a class or interface
-	 * that extends it, or a mapped type over it (`Readonly<Date>`).
+	 * Whether Core documents a value of `type` by its description only (`IsBuiltInLeaf` in its `docs.ts`): one of
+	 * TypeScript's built-in objects, a class or interface that extends it, or a mapped type over it (`Readonly<Date>`).
+	 * An error is, as in Core, whatever is assignable to `Error` and has a `stack`: not `Partial<Error>`.
 	 */
 	function isBuiltInObject(type: ts.Type): boolean {
 		const properties = checker.getPropertiesOfType(type)
 		const names = new Set(properties.map(property => property.escapedName))
+		if (errorType !== undefined && names.has('stack' as ts.__String) && checker.isTypeAssignableTo(type, errorType))
+			return true
 		const asked = new Set<ts.Node>()
 		return properties.some(property => property.declarations?.some(({ parent }) => {
 			if (asked.has(parent) || !ts.isInterfaceDeclaration(parent) || !BUILT_IN_OBJECTS.has(parent.name.text) || !program.isSourceFileDefaultLibrary(parent.getSourceFile()))
@@ -485,9 +499,25 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 		return merged.length === 1 ? merged[0]! : { kind: 'union', members: merged }
 	}
 
-	/** The types whose structural walk is in progress, and those of them the walk reached again (a recursive type). */
-	let walking = new Set<ts.Type>()
-	const recursive = new Set<ts.Type>()
+	/**
+	 * Begins the walk of a member's type, or of a named type. Nothing is kept from one to another, so that a shape does
+	 * not depend on what was walked before.
+	 */
+	function createWalk() {
+		return {
+			/** The types without a name that the walk has entered and that may belong to a cycle (Tarjan's algorithm). */
+			open: [] as ts.Type[],
+			/** The position of each of them in `open`. */
+			positions: new Map<ts.Type, number>(),
+			/** The lowest position reached from the type the walk is in. */
+			lowest: Number.POSITIVE_INFINITY,
+			/** The types of the cycles it found: untyped wherever it reaches them. */
+			cyclic: new Set<ts.Type>(),
+		}
+	}
+	let walk = createWalk()
+	let nestedWalks = 0
+	const waiting: (() => void)[] = []
 
 	/** The shape of `type`; a user-declared named type is registered in `types` and referenced by name. */
 	function shapeOf(type: ts.Type, depth = 0): Shape {
@@ -498,15 +528,32 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 		const named = namedDeclarationOf(type)
 		if (named === null) {
 			// A recursive type without a name of its own (one from a dependency, such as Core's `JsonValue`) cannot be
-			// referenced: the whole type is untyped instead of being expanded to the depth limit.
-			if (walking.has(type)) {
-				recursive.add(type)
+			// referenced: the whole type is untyped instead of being expanded to the depth limit. So is every other type
+			// of the same cycle, whichever of them is reached first.
+			if (walk.cyclic.has(type))
+				return { kind: 'unknown' }
+			const { open, positions } = walk
+			const known = positions.get(type)
+			if (known !== undefined) {
+				walk.lowest = Math.min(walk.lowest, known)
 				return { kind: 'unknown' }
 			}
-			walking.add(type)
+			const position = open.push(type) - 1
+			positions.set(type, position)
+			const outer = walk.lowest
+			walk.lowest = Number.POSITIVE_INFINITY
 			const shape = structuralShape(type, depth)
-			walking.delete(type)
-			return recursive.delete(type) ? { kind: 'unknown' } : shape
+			const reached = walk.lowest
+			walk.lowest = reached < position ? Math.min(outer, reached) : outer
+			// Its cycle began above it, where the result is discarded.
+			if (reached < position)
+				return { kind: 'unknown' }
+			for (const member of open.splice(position)) {
+				positions.delete(member)
+				if (reached === position)
+					walk.cyclic.add(member)
+			}
+			return reached === position ? { kind: 'unknown' } : shape
 		}
 		const existing = namedByDeclaration.get(named.declaration)
 		if (existing !== undefined)
@@ -524,35 +571,20 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 			doc: emptyDoc(),
 		}
 		types[name] = entry
-		// Like a walk of its own, so that the shape does not depend on where the type is reached first.
-		const outer = walking
-		walking = new Set()
-		entry.shape = structuralShape(type, 0)
-		walking = outer
+		// A walk of its own, so that the shape does not depend on where the type is reached first.
+		const walkEntry = (): void => {
+			const outer = walk
+			walk = createWalk()
+			++nestedWalks
+			entry.shape = structuralShape(type, 0)
+			--nestedWalks
+			walk = outer
+		}
+		if (nestedWalks < MAX_NESTED_WALKS)
+			walkEntry()
+		else
+			waiting.push(walkEntry)
 		return { kind: 'ref', name }
-	}
-
-	function refsOf(shape: Shape, into: Set<string>): void {
-		if (shape.kind === 'ref') {
-			if (into.has(shape.name))
-				return
-			into.add(shape.name)
-			refsOf(types[shape.name]!.shape, into)
-		}
-		else if (shape.kind === 'array') {
-			refsOf(shape.items, into)
-		}
-		else if (shape.kind === 'record') {
-			refsOf(shape.value, into)
-		}
-		else if (shape.kind === 'union') {
-			shape.members.forEach(member => refsOf(member, into))
-		}
-		else if (shape.kind === 'object') {
-			shape.properties.forEach(property => refsOf(property.shape, into))
-			if (shape.additional !== undefined)
-				refsOf(shape.additional, into)
-		}
 	}
 
 	function nonNullable(type: ts.Type): { type: ts.Type, hadNull: boolean } {
@@ -624,8 +656,14 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 		const type = (typeArgument as ts.StringLiteralType).value
 		const refs = new Set<string>()
 		const track = (memberType: ts.Type): Shape => {
+			walk = createWalk()
 			const shape = shapeOf(memberType)
-			refsOf(shape, refs)
+			while (waiting.length > 0)
+				waiting.pop()!()
+			addTypeNames(shape, refs)
+			// Grows while it is walked.
+			for (const name of refs)
+				addTypeNames(types[name]!.shape, refs)
 			return shape
 		}
 		const interfacesSymbol = interfaces.aliasSymbol ?? interfaces.getSymbol()

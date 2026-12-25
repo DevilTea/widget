@@ -147,6 +147,22 @@ describe('untyped and recursive values', () => {
 	})
 })
 
+it('the LLM schema leaves out a named type that only a recursive one names', () => {
+	const named = (name: string, ...properties: ReturnType<typeof property>[]) => ({ name, text: '', file: 'test.ts', doc: doc(), shape: { kind: 'object', properties } as Shape })
+	const ir = system(
+		[plugin('Tree', { kind: 'object', properties: [property('root', { kind: 'ref', name: 'Node' }), property('box', { kind: 'ref', name: 'Box' })] })],
+		{
+			Node: named('Node', property('children', { kind: 'array', items: { kind: 'ref', name: 'Node' } }), property('style', { kind: 'ref', name: 'Style' })),
+			Style: named('Style', property('color', { kind: 'string' })),
+			Box: named('Box', property('size', { kind: 'ref', name: 'Size' })),
+			Size: named('Size', property('width', { kind: 'number' })),
+		},
+	)
+	expect(Object.keys(emitLlmSchema(ir).$defs as object)
+		.filter(name => name.startsWith('type_')))
+		.toEqual(['type_Box', 'type_Size'])
+})
+
 describe('a named type that only names a recursive or an untyped one', () => {
 	const alias = (name: string, shape: Shape) => ({ name, text: '', file: 'test.ts', doc: doc(), shape })
 	const ir = system(

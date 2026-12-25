@@ -17,7 +17,7 @@
  */
 
 import type { Doc, NamedType, PluginIr, Shape, SlotIr, SystemIr } from './ir'
-import { recursiveTypeNames, resolveShape, UNION_ENTRIES_KEY } from './encoding'
+import { addTypeNames, recursiveTypeNames, resolveShape, UNION_ENTRIES_KEY } from './encoding'
 
 export { recursiveTypeNames }
 
@@ -422,34 +422,18 @@ export function emitLlmSchema(ir: SystemIr): JsonSchema {
 	}
 
 	const authored = new Set<string>()
-	const reach = (shape: Shape): void => {
-		if (shape.kind === 'ref') {
-			if (authored.has(shape.name) || recursive.has(shape.name) || ir.types[shape.name] === undefined)
-				return
-			authored.add(shape.name)
-			reach(ir.types[shape.name]!.shape)
-		}
-		else if (shape.kind === 'array') {
-			reach(shape.items)
-		}
-		else if (shape.kind === 'record') {
-			reach(shape.value)
-		}
-		else if (shape.kind === 'union') {
-			shape.members.forEach(reach)
-		}
-		else if (shape.kind === 'object') {
-			shape.properties.forEach(property => reach(property.shape))
-			if (shape.additional !== undefined)
-				reach(shape.additional)
-		}
-	}
 	for (const plugin of ir.plugins) {
 		if (plugin.config !== null)
-			reach(plugin.config.rawShape)
+			addTypeNames(plugin.config.rawShape, authored)
+	}
+	// Grows while it is walked.
+	for (const name of authored) {
+		const type = recursive.has(name) ? undefined : ir.types[name]
+		if (type !== undefined)
+			addTypeNames(type.shape, authored)
 	}
 	for (const [name, type] of Object.entries(ir.types)) {
-		if (authored.has(name))
+		if (authored.has(name) && !recursive.has(name))
 			defs[key('type', name)] = describe(llmShape(type.shape), describeDoc(type.doc))
 	}
 	return {

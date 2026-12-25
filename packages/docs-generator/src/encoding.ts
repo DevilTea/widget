@@ -18,32 +18,45 @@
 
 import type { Shape, ShapeProperty, SystemIr } from './ir'
 
+/** Adds the named types that `shape` names to `into`, not those that these name in turn. */
+export function addTypeNames(shape: Shape, into: Set<string>): void {
+	switch (shape.kind) {
+		case 'ref':
+			into.add(shape.name)
+			return
+		case 'array':
+			addTypeNames(shape.items, into)
+			return
+		case 'record':
+			addTypeNames(shape.value, into)
+			return
+		case 'union':
+			shape.members.forEach(member => addTypeNames(member, into))
+			return
+		case 'object':
+			shape.properties.forEach(property => addTypeNames(property.shape, into))
+			if (shape.additional !== undefined)
+				addTypeNames(shape.additional, into)
+	}
+}
+
 /** The names of the named types that reach themselves, which the LLM profile cannot express with `$ref`. */
 export function recursiveTypeNames(ir: SystemIr): Set<string> {
+	const named = new Map(Object.entries(ir.types)
+		.map(([name, type]) => {
+			const names = new Set<string>()
+			addTypeNames(type.shape, names)
+			return [name, names]
+		}))
 	const recursive = new Set<string>()
-	const reaches = (shape: Shape, target: string, seen: Set<string>): boolean => {
-		switch (shape.kind) {
-			case 'ref':
-				if (shape.name === target)
-					return true
-				if (seen.has(shape.name) || ir.types[shape.name] === undefined)
-					return false
-				seen.add(shape.name)
-				return reaches(ir.types[shape.name]!.shape, target, seen)
-			case 'array':
-				return reaches(shape.items, target, seen)
-			case 'record':
-				return reaches(shape.value, target, seen)
-			case 'union':
-				return shape.members.some(member => reaches(member, target, seen))
-			case 'object':
-				return shape.properties.some(property => reaches(property.shape, target, seen)) || (shape.additional !== undefined && reaches(shape.additional, target, seen))
-			default:
-				return false
+	for (const [name, names] of named) {
+		// Grows while it is walked.
+		const reached = new Set(names)
+		for (const other of reached) {
+			named.get(other)
+				?.forEach(next => reached.add(next))
 		}
-	}
-	for (const [name, type] of Object.entries(ir.types)) {
-		if (reaches(type.shape, name, new Set()))
+		if (reached.has(name))
 			recursive.add(name)
 	}
 	return recursive
