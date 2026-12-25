@@ -280,7 +280,8 @@ describe('what a later compile gets', () => {
 			.interfaces<any>() as any).slots({ items: { description } })
 			.done()
 		const system = createWidgetSystem({ plugins: [root, plugin] } as never) as any
-		const document = createWidgetDocument({ system, source: { id: 'r', type: 'root', slots: { items: [{ id: 'x', type: 'w' }] } } })
+		// A patch of `/meta` replaces the root's object, and leaves the parent of `x` as it was.
+		const document = createWidgetDocument({ system, source: { id: 'r', type: 'root', slots: { items: [{ id: 'parent', type: 'root', slots: { items: [{ id: 'x', type: 'w' }] } }] } } })
 		let meta = 0
 		return {
 			scratch: () => system.createBlueprint((document.getSnapshot() as any).blueprint.source) as any,
@@ -369,6 +370,51 @@ describe('what a later compile gets', () => {
 			expect(runsOf(frozen.patched()))
 				.toBe(1)
 		}
+	})
+
+	it.each<[string, (read: any) => void]>([
+		['own `validate`', (read) => {
+			read.validate = () => read
+		}],
+		['prototype', read => Object.setPrototypeOf(read, { mark: true })],
+		['read-only `validate`', read => Object.defineProperty(read, 'validate', { writable: false })],
+	])('gives `on` an expression with the %s that `registerDeps` gave it', (_name, change) => {
+		const { patched } = watching(
+			({ dep }) => {
+				const a = dep.self.state.get('a')
+				change(a)
+				return { list: [a, dep.self.state.get('b')], ...own(dep) }
+			},
+			({ deps }) => deps.list.filter((read: any) => read.mark || read.validate(() => true) === read || !Object.getOwnPropertyDescriptor(read, 'validate')!.writable),
+		)
+		for (let revision = 0; revision < 3; revision++) {
+			expect(runsOf(patched()))
+				.toBe(1)
+		}
+	})
+
+	it.each([
+		['getParent', 99, 101],
+		['getWidget', 99, 101],
+		['getLocation', 49, 51],
+	] as const)('comes from a new call when the earlier one asked %s too often to record', (method, few, many) => {
+		const callsAfterPatches = (reads: number): number => {
+			const { patched, calls } = watching(
+				({ blueprint, widget, dep }) => {
+					for (let read = 0; read < reads; read++)
+						blueprint[method](method === 'getWidget' ? 'x' : widget)
+					return { a: dep.self.state.get('a'), ...own(dep) }
+				},
+				({ deps }) => [deps.a],
+			)
+			for (let revision = 0; revision < 3; revision++) {
+				expect(runsOf(patched()))
+					.toBe(1)
+			}
+			return calls.registerDeps
+		}
+		expect([callsAfterPatches(few), callsAfterPatches(many)])
+			.toEqual([1, 4])
 	})
 
 	it('gives `on` a Proxy that answers keys it does not list', () => {

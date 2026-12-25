@@ -48,6 +48,12 @@ export const FACT_LOCATION = 3
 export type CallFacts = unknown[]
 
 /**
+ * How many slots of {@link CallFacts} one call may fill; a call that reads more is not reused. A call that looks at
+ * every widget of the document would otherwise keep a list as long as the document, for each of its members.
+ */
+const MAX_FACT_SLOTS = 300
+
+/**
  * The records of one node, by member slot: the plugin's Properties, then its Methods, then its watchers, each in
  * declaration order. `facts[slot]` is `undefined` when the member has no record, and `null` when its call read
  * nothing through `blueprint`. `results[slot]` is the compiled dependency tree of a Property or Method, which the
@@ -235,8 +241,23 @@ export interface FactRecorder {
 	active: boolean
 	/** Its reads, allocated by the first one. */
 	list: CallFacts | null
-	/** Set when the call named a node by a value that is not an object: its result cannot be reused. */
+	/**
+	 * Set when the result of the call cannot be reused: it named a node by a value that is not an object, or read more
+	 * than {@link MAX_FACT_SLOTS} allows. Nothing is recorded from then on.
+	 */
 	unreusable: boolean
+}
+
+/** The list for the next read of the call in progress, or `null` when it is not to be recorded. */
+function openList(recorder: FactRecorder): CallFacts | null {
+	if (!recorder.active || recorder.unreusable)
+		return null
+	const list = recorder.list ??= []
+	if (list.length < MAX_FACT_SLOTS)
+		return list
+	recorder.unreusable = true
+	recorder.list = null
+	return null
 }
 
 /** `root`: see the comment at the top. */
@@ -246,9 +267,9 @@ export function recordRoot(recorder: FactRecorder): void {
 }
 
 export function recordWidget(recorder: FactRecorder, id: unknown, result: WorkingNode | null): void {
-	if (!recorder.active)
+	const list = openList(recorder)
+	if (list === null)
 		return
-	const list = recorder.list ??= []
 	if (typeof id !== 'string' || (result !== null && !isObject(result.source)))
 		recorder.unreusable = true
 	else
@@ -256,9 +277,9 @@ export function recordWidget(recorder: FactRecorder, id: unknown, result: Workin
 }
 
 export function recordParent(recorder: FactRecorder, node: WorkingNode, parent: WorkingNode | null): void {
-	if (!recorder.active)
+	const list = openList(recorder)
+	if (list === null)
 		return
-	const list = recorder.list ??= []
 	if (!isObject(node.source))
 		recorder.unreusable = true
 	else
@@ -266,9 +287,9 @@ export function recordParent(recorder: FactRecorder, node: WorkingNode, parent: 
 }
 
 export function recordLocation(recorder: FactRecorder, node: WorkingNode, parent: WorkingNode | null): void {
-	if (!recorder.active)
+	const list = openList(recorder)
+	if (list === null)
 		return
-	const list = recorder.list ??= []
 	if (!isObject(node.source)) {
 		recorder.unreusable = true
 		return
