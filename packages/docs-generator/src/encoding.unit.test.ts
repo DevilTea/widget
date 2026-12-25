@@ -392,6 +392,17 @@ describe('the member of a union that an object value belongs to', () => {
 			.toBe(JSON.stringify(value))
 	})
 
+	it('has the flat form of the likeliest member where no form is read back as the value', () => {
+		const shape: Shape = { kind: 'union', members: [
+			object(property('labels', dictionary), property('names', dictionary)),
+			object(property('labels', { kind: 'union', members: [text, list(text)] }), property('names', dictionary)),
+		] }
+		const { encode } = createValueEncoding(system([plugin('Probe', shape)]))
+		// The known limit: `[]` is read as an empty dictionary. The rest still fits the LLM schema.
+		expect(encode({ labels: [], names: { en: 'x' } }, shape))
+			.toStrictEqual({ labels: [], names: [{ key: 'en', value: 'x' }] })
+	})
+
 	it('is found in a time that does not double with each level, a literal after the children or no literal at all', () => {
 		// A rich text: `content` comes before `type`, as in a document with sorted keys.
 		const block: Shape = { kind: 'ref', name: 'Block' }
@@ -422,6 +433,42 @@ describe('the member of a union that an object value belongs to', () => {
 		}
 		expect(validateSchema(emitFullSchema(ir), tree))
 			.toEqual([])
+	})
+
+	it('of a nested union that nothing fits is reported in one short text, which names the deepest problem', () => {
+		const block: Shape = { kind: 'ref', name: 'Block' }
+		const types: SystemIr['types'] = { Block: { name: 'Block', text: '', file: 'a.ts', doc: doc(), shape: { kind: 'union', members: ['quote', 'list', 'item', 'cell', 'row', 'text'].map(type => object(property('type', { kind: 'literal', value: type }), property('content', list(block), true))) } } }
+		const schema = emitFullSchema(system([plugin('Probe', object(property('body', block)))], types))
+		const errorsOf = (depth: number): string[] => {
+			let body: unknown = { type: 'txt' }
+			for (let level = 0; level < depth; level++)
+				body = { content: [body], type: 'item' }
+			return validateSchema(schema, { id: 'a', type: 'Probe', config: { body } })
+		}
+		const [error, ...others] = errorsOf(20)
+		expect(others)
+			.toEqual([])
+		expect(error!.length)
+			.toBeLessThan(20_000)
+		expect(error)
+			.toContain(`/config/body${'/content/0'.repeat(20)}/type: expected "text"`)
+		// The same where no two branches are of one type.
+		const levels: SystemIr['types'] = {}
+		let wrong: unknown = 5
+		for (let index = 0; index < 14; index++) {
+			const inner: Shape = index === 0 ? dictionary : { kind: 'ref', name: `Level${index - 1}` }
+			levels[`Level${index}`] = { name: `Level${index}`, text: '', file: 'a.ts', doc: doc(), shape: { kind: 'union', members: [list(inner), list({ kind: 'union', members: [inner, { kind: 'null' }] })] } }
+			wrong = [wrong]
+		}
+		const [nested] = validateSchema(emitFullSchema(system([plugin('Probe', object(property('nested', { kind: 'ref', name: 'Level13' })))], levels)), { id: 'a', type: 'Probe', config: { nested: wrong } })
+		expect(nested!.length)
+			.toBeLessThan(20_000)
+		expect(nested)
+			.toContain(`/config/nested${'/0'.repeat(14)}: expected object, got number`)
+		// One level is told as before: the first problem of each branch.
+		expect(errorsOf(0)[0])
+			.toContain(['quote', 'list', 'item', 'cell', 'row', 'text'].map(type => `/config/body/type: expected "${type}"`)
+				.join(' | '))
 	})
 
 	it('is no dictionary for { entries } with a key beside it, which would be lost', () => {
