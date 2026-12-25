@@ -67,14 +67,19 @@ export interface WidgetDocsOptions {
 export const WIDGET_DOCS_PREFIX = 'virtual:widget-docs/'
 const RESOLVED_PREFIX = `\0${WIDGET_DOCS_PREFIX}`
 
+function watchedFiles(result: DocsResult): string[] {
+	return [...result.files, ...result.missing, ...result.absent]
+}
+
 export function widgetDocs(options: WidgetDocsOptions): Plugin {
 	let root = process.cwd()
 	let logger: Logger | undefined
 	let cache: DocsCache | undefined
 	let serving = false
+	let building = false
 	/** Vite's dev watcher; the input files of a System are added to it when the System is loaded. */
 	let server: ViteDevServer | undefined
-	/** System name to the input files and missing import locations of its last generation (absolute, as TypeScript and Vite spell them). */
+	/** System name to the input files, and the locations where a new file would change them, of its last generation (absolute, as TypeScript and Vite spell them). */
 	const inputs = new Map<string, ReadonlySet<string>>()
 	const pending = new Map<string, Promise<DocsResult>>()
 
@@ -100,8 +105,9 @@ export function widgetDocs(options: WidgetDocsOptions): Plugin {
 			sourceTsconfig: system.sourceTsconfig === undefined ? undefined : resolve(root, system.sourceTsconfig),
 		})
 			.then((result) => {
-				inputs.set(name, new Set([...result.files, ...result.missing]))
-				server?.watcher.add([...result.files, ...result.missing])
+				const watched = watchedFiles(result)
+				inputs.set(name, new Set(watched))
+				server?.watcher.add(watched)
 				return result
 			})
 			.finally(() => pending.delete(name))
@@ -114,6 +120,7 @@ export function widgetDocs(options: WidgetDocsOptions): Plugin {
 		configResolved(config) {
 			root = config.root
 			logger = config.logger
+			building = config.command === 'build'
 			serving = config.command === 'serve' && !config.isProduction && config.server.watch !== null
 		},
 		resolveId(id) {
@@ -134,7 +141,8 @@ export function widgetDocs(options: WidgetDocsOptions): Plugin {
 			// In dev `load()` adds the files to Vite's watcher and `watchChange`/`handleHotUpdate` invalidate; in a watched
 			// build Rollup re-runs on these files. A hit reports the problems stored with the docs.
 			if (!serving) {
-				for (const file of [...result.files, ...result.missing])
+				// A dev server that watches nothing (`vitest run`) resolves these paths as imports: only files that exist.
+				for (const file of building ? watchedFiles(result) : result.files)
 					this.addWatchFile(file)
 			}
 			if (!result.check.ok)

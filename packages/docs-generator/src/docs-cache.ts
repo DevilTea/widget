@@ -19,9 +19,13 @@
  * not exist yet, a `paths` alias to nothing) is not cached: creating the file changes no hashed input. Its result lists
  * the locations TypeScript looked at (`missing`), and the Vite plugin watches them.
  *
+ * A file created where TypeScript looked before it found an import (`./config` resolved to `config/index.ts`, then
+ * `config.ts` is created) changes what the import resolves to and no hashed input either: the manifest lists these
+ * locations (`absent`), and a file at one of them is a miss.
+ *
  * Layout under `cacheDir` (by default `node_modules/.cache/widget-docs`):
- * - `<name>.manifest.json`: `{ key, fixed, files }`, the input file list of the last generation of System `<name>`.
- *   A hit is "hash the listed files, compare with `key`": no program is built to find the inputs.
+ * - `<name>.manifest.json`: `{ key, fixed, files, absent }`, the input file list of the last generation of System `<name>`.
+ *   A hit is "no file at an `absent` location; hash the listed files, compare with `key`": no program is built to find the inputs.
  * - `<key>.json`: `{ key, docs, check }`: the docs and the `--check` result, so a hit reports the same problems.
  * Both are written atomically (temporary file and rename). An unreadable, corrupt or mismatching entry or manifest
  * is a miss: the System is generated again and both files are rewritten. Delete the directory to clear the cache.
@@ -36,7 +40,7 @@ import type { WidgetDocs } from './docs-types'
 import type { RuntimeFacts } from './ir'
 import type { RuntimeImportOptions } from './runtime-facts'
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
@@ -89,6 +93,11 @@ export interface DocsResult {
 	 * of them changes the program. Such a result is never cached. Empty on a hit.
 	 */
 	missing: string[]
+	/**
+	 * Where TypeScript looked outside `node_modules` before it found an import it did resolve: a file created there takes
+	 * the place of the one it found.
+	 */
+	absent: string[]
 	key: string
 	/** `true` when the result came from the cache, with no program built. */
 	hit: boolean
@@ -100,6 +109,7 @@ interface Manifest {
 	key: string
 	fixed: string
 	files: string[]
+	absent: string[]
 }
 
 const NAME = /^[\w.-]+$/
@@ -237,17 +247,24 @@ function nearestPackageJson(file: string, known: Map<string, string | null>): st
 	return found
 }
 
+function isFile(path: string): boolean {
+	return statSync(path, { throwIfNoEntry: false })
+		?.isFile() === true
+}
+
 /**
- * The locations TypeScript looked at for the imports of the program's non-`node_modules` files that it could not
- * resolve, outside `node_modules`. An unresolved bare import that only looked under `node_modules` is not listed: an
- * install that adds the package changes the lockfile or the installed state.
+ * The locations outside `node_modules` where TypeScript looked for the imports of the program's non-`node_modules`
+ * files and found no file: `missing` for the imports it could not resolve, `absent` for those it found elsewhere. An
+ * unresolved bare import that only looked under `node_modules` is not listed: an install that adds the package changes
+ * the lockfile or the installed state.
  */
-export function unresolvedImportLocations(program: ts.Program, compilerOptions: ts.CompilerOptions): string[] {
+function failedImportLocations(program: ts.Program, compilerOptions: ts.CompilerOptions): { missing: string[], absent: string[] } {
 	const ambient = new Set(program.getTypeChecker()
 		.getAmbientModules()
 		.map(symbol => symbol.name.replace(/^"|"$/g, '')))
 	const cache = ts.createModuleResolutionCache(program.getCurrentDirectory(), name => name, compilerOptions)
-	const locations = new Set<string>()
+	const missing = new Set<string>()
+	const absent = new Set<string>()
 	for (const sourceFile of program.getSourceFiles()) {
 		const file = resolve(sourceFile.fileName)
 		if (isNodeModules(file) || program.isSourceFileDefaultLibrary(sourceFile))
@@ -256,19 +273,18 @@ export function unresolvedImportLocations(program: ts.Program, compilerOptions: 
 			if (ambient.has(specifier))
 				continue
 			const result = ts.resolveModuleName(specifier, file, compilerOptions, ts.sys, cache)
-			if (result.resolvedModule !== undefined)
-				continue
 			// `failedLookupLocations` is not in the public typings, but it is what the compiler watches for the same reason.
 			const failed = ((result as { failedLookupLocations?: readonly string[] }).failedLookupLocations ?? [])
 				.map(location => resolve(location))
 				.filter(location => !isNodeModules(location))
-			if (failed.length === 0 && (specifier.startsWith('.') || specifier.startsWith('/')))
+			const resolved = result.resolvedModule !== undefined
+			if (!resolved && failed.length === 0 && (specifier.startsWith('.') || specifier.startsWith('/')))
 				failed.push(resolve(dirname(file), specifier))
 			for (const location of failed)
-				locations.add(location)
+				(resolved ? absent : missing).add(location)
 		}
 	}
-	return [...locations].sort()
+	return { missing: [...missing].sort(), absent: [...absent].sort() }
 }
 
 /** The `paths` of `compilerOptions` with absolute targets (relative to `baseUrl`, or to the tsconfig that declared them). */
@@ -323,6 +339,8 @@ export function createDocsCache(options: DocsCacheOptions): DocsCache {
 		const manifest = readJson(join(cacheDir, `${name}.manifest.json`)) as Partial<Manifest> | undefined
 		if (typeof manifest !== 'object' || manifest === null || manifest.fixed !== fixed || typeof manifest.key !== 'string' || !Array.isArray(manifest.files) || !manifest.files.every(file => typeof file === 'string'))
 			return null
+		if (!Array.isArray(manifest.absent) || manifest.absent.some(file => typeof file !== 'string' || isFile(file)))
+			return null
 		let key: string
 		try {
 			key = sha256(fixed, hashFiles(manifest.files, readText))
@@ -338,7 +356,7 @@ export function createDocsCache(options: DocsCacheOptions): DocsCache {
 			return null
 		if (typeof entry.check !== 'object' || entry.check === null || typeof entry.check.ok !== 'boolean' || !Array.isArray(entry.check.problems))
 			return null
-		return { docs: entry.docs, files: manifest.files, missing: [], key, hit: true, check: entry.check }
+		return { docs: entry.docs, files: manifest.files, missing: [], absent: manifest.absent, key, hit: true, check: entry.check }
 	}
 
 	async function generate(name: string, system: DocsSystem, fixed: string): Promise<DocsResult> {
@@ -395,7 +413,7 @@ export function createDocsCache(options: DocsCacheOptions): DocsCache {
 				contents.set(manifest, readText(manifest))
 		}
 		const files = [...contents.keys()].sort()
-		const missing = unresolvedImportLocations(program, config.compilerOptions)
+		const { missing, absent } = failedImportLocations(program, config.compilerOptions)
 		const key = sha256(fixed, hashFiles(files, file => contents.get(file)!))
 
 		// A missing file would not change the key when it is created: such a result is never stored.
@@ -405,7 +423,7 @@ export function createDocsCache(options: DocsCacheOptions): DocsCache {
 				const manifestPath = join(cacheDir, `${name}.manifest.json`)
 				const previous = readJson(manifestPath) as Partial<Manifest> | undefined
 				writeAtomically(join(cacheDir, `${key}.json`), JSON.stringify({ key, docs, check }))
-				writeAtomically(manifestPath, `${JSON.stringify({ key, fixed, files } satisfies Manifest, null, '\t')}\n`)
+				writeAtomically(manifestPath, `${JSON.stringify({ key, fixed, files, absent } satisfies Manifest, null, '\t')}\n`)
 				// The entry the manifest pointed at before belongs to no manifest any more.
 				if (typeof previous?.key === 'string' && previous.key !== key && NAME.test(previous.key))
 					rmSync(join(cacheDir, `${previous.key}.json`), { force: true })
@@ -419,7 +437,7 @@ export function createDocsCache(options: DocsCacheOptions): DocsCache {
 				}
 			}
 		}
-		return { docs, files, missing, key, hit: false, check }
+		return { docs, files, missing, absent, key, hit: false, check }
 	}
 
 	return {

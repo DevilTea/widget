@@ -271,6 +271,33 @@ describe('createDocsCache', () => {
 			.toEqual([true, 3])
 	}, 120_000)
 
+	it('misses when a new file takes the place of the one an import resolved to', async () => {
+		const cacheDir = mkdtempSync(join(scratch, 'cache-'))
+		const { directory, system } = writableSystem()
+		mkdirSync(join(directory, 'size'))
+		writeFileSync(join(directory, 'size/index.ts'), 'export type Size = number\n')
+		writeFileSync(system.module, `${readFileSync(system.module, 'utf8')}export type { Size } from './size'\n`)
+		const load = () => createDocsCache({ cacheDir, root: directory, runtime: false })
+			.load('badge', system)
+		const first = await load()
+		expect(first.files)
+			.toContain(join(directory, 'size/index.ts'))
+		expect(first.absent)
+			.toContain(join(directory, 'size.ts'))
+		const second = await load()
+		expect([second.hit, second.absent])
+			.toEqual([true, first.absent])
+
+		writeFileSync(join(directory, 'size.ts'), 'export type Size = string\n')
+		const shadowed = await load()
+		expect(shadowed.hit)
+			.toBe(false)
+		expect(shadowed.files)
+			.toContain(join(directory, 'size.ts'))
+		expect((await load()).hit)
+			.toBe(true)
+	}, 120_000)
+
 	it('misses when the installed state, the JavaScript next to a declaration file or a package.json changes', async () => {
 		const cacheDir = mkdtempSync(join(scratch, 'cache-'))
 		const { directory, system } = writableSystem()
@@ -551,12 +578,56 @@ describe('widgetDocs in a dev server with its real watcher', () => {
 			const created = await loadUntil(server, docs => 'Extra' in docs.types)
 			expect(fieldsOf(created))
 				.toEqual(['Extra', 'Label'])
+			// A file that takes the place of the one an import resolved to.
+			mkdirSync(join(directory, 'extra'))
+			writeFileSync(join(directory, 'extra/index.ts'), 'export interface Extra {\n\tmoved?: string\n}\n')
+			rmSync(join(directory, 'extra.ts'))
+			const extraFields = (docs: WidgetDocs): string[] => Object.keys(docs.types.Extra?.fields ?? {})
+			await loadUntil(server, docs => extraFields(docs)
+				.includes('moved'))
+			writeFileSync(join(directory, 'extra.ts'), 'export interface Extra {\n\tshadowing?: string\n}\n')
+			expect(extraFields(await loadUntil(server, docs => extraFields(docs)
+				.includes('shadowing'))))
+				.toEqual(['shadowing'])
 			// Once every import resolves, the result is cached.
 			expect(readdirSync(join(directory, 'cache')))
 				.toContain('badge.manifest.json')
 		}
 		finally {
 			await server.close()
+		}
+	}, 120_000)
+})
+
+describe('widgetDocs in a server that watches nothing', () => {
+	it('serves a System with an import that does not resolve, and one with an import found in the second place TypeScript looked', async () => {
+		const { directory, system } = writableSystem()
+		mkdirSync(join(directory, 'size'))
+		writeFileSync(join(directory, 'size/index.ts'), 'export type Size = number\n')
+		writeFileSync(join(directory, 'entry.js'), 'import docs from \'virtual:widget-docs/badge\'\n\nconsole.log(docs)\n')
+		const source = readFileSync(system.module, 'utf8')
+		for (const line of ['export type { Later } from \'./later\'\n', 'export type { Size } from \'./size\'\n']) {
+			writeFileSync(system.module, `${source}${line}`)
+			// As `vitest run` starts it.
+			const server = await createServer({
+				configFile: false,
+				root: directory,
+				logLevel: 'silent',
+				appType: 'custom',
+				server: { middlewareMode: true, hmr: false, ws: false, watch: null },
+				plugins: [widgetDocs({ systems: { badge: { module: 'system.ts', export: 'system', tsconfig: 'tsconfig.json' } }, cacheDir: false, runtime: false })],
+			})
+			try {
+				const { default: docs } = await server.ssrLoadModule('virtual:widget-docs/badge') as { default: WidgetDocs }
+				expect(Object.keys(docs.types))
+					.toEqual(['Label'])
+				// Vite's import analysis resolves what `addWatchFile` was given, once another module imports the docs.
+				await server.transformRequest('/entry.js')
+				await expect(server.transformRequest('virtual:widget-docs/badge')).resolves.not.toBeNull()
+			}
+			finally {
+				await server.close()
+			}
 		}
 	}, 120_000)
 })
