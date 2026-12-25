@@ -18,8 +18,8 @@
  * result is kept for `on`), is code the call left behind, which can read the context after the call, where nothing
  * records it, and which keeps the compile it came from alive (and through its reused results every compile before
  * it). A Property's or Method's result is kept as the compiled tree, which its getters were read into while the call
- * was recorded. A Proxy can pass for data; it keeps at most one earlier compile per watcher alive, since a watcher's
- * raw result is kept only in the records, never in a Blueprint.
+ * was recorded. A watcher's is kept as a copy of its containers, and `on` of a later compile gets a copy of that copy:
+ * `on` may edit the `deps` it is given (pick with `splice`, `sort` in place), and a Proxy that passes for data is not kept.
  *
  * Source objects name nodes only while each node has its own object and its facade does not depend on its
  * position, so a compile in which a source object stands for two nodes, repeats an ancestor or is cut off by
@@ -48,8 +48,8 @@ export type CallFacts = unknown[]
  * The records of one node, by member slot: the plugin's Properties, then its Methods, then its watchers, each in
  * declaration order. `facts[slot]` is `undefined` when the member has no record, and `null` when its call read
  * nothing through `blueprint`. `results[slot]` is the compiled dependency tree of a Property or Method, which the
- * Blueprint holds anyway and which keeps the shape and every leaf's reference and refinements, and what `registerDeps`
- * returned for a watcher, whose `on` picks from those very expressions.
+ * Blueprint holds anyway and which keeps the shape and every leaf's reference and refinements, and for a watcher a copy
+ * ({@link copyOfData}) of what `registerDeps` returned, since `on` picks from those very expressions.
  */
 export interface NodeRecord {
 	/** The node of this source object in the compile that made the record. */
@@ -84,36 +84,60 @@ export function indexNodesBySource(nodes: readonly WorkingNode[]): ReuseRecords 
 }
 
 /**
- * Whether a watcher's `registerDeps` result is data (see the comment at the top): its expressions carry no refinement,
- * and every container around them is a plain object or array of data properties. A Proxy trap that throws makes it
- * no data, so that the check never fails a compile that would succeed from scratch.
+ * A copy of a watcher's `registerDeps` result, or `null` when it is not data (see the comment at the top): the same
+ * expressions, none of which carries a refinement, in new containers of the same shape, each a plain object or array
+ * of data properties. Containers the result holds in two places stay one container, and property attributes are kept, so
+ * `on` cannot tell the copy from the original. A Proxy trap that throws makes the result no data, so that the copy never
+ * fails a compile that would succeed from scratch.
  */
-export function isPlainResult(value: unknown): boolean {
+export function copyOfData(value: unknown): object | null {
 	try {
-		return isData(value)
+		return copy(value, new Map())
 	}
 	catch {
-		return false
+		return null
 	}
 }
 
-function isData(value: unknown): boolean {
+function copy(value: unknown, copies: Map<object, object>): object | null {
 	if (isDepExpression(value))
-		return readDepExpression(value).refinements.length === 0
+		return readDepExpression(value).refinements.length === 0 ? value : null
 	if (value === null || typeof value !== 'object')
-		return false
+		return null
+	const copied = copies.get(value)
+	if (copied !== undefined)
+		return copied
 	const prototype = Object.getPrototypeOf(value)
 	const isArray = Array.isArray(value)
 	if (prototype !== (isArray ? Array.prototype : Object.prototype) && prototype !== null)
-		return false
+		return null
+	const result: object = isArray ? [] : {}
+	if (prototype === null)
+		Object.setPrototypeOf(result, null)
+	copies.set(value, result)
 	for (const key of Reflect.ownKeys(value)) {
-		if (isArray && key === 'length')
-			continue
 		const descriptor = Object.getOwnPropertyDescriptor(value, key)!
-		if (!('value' in descriptor) || !isData(descriptor.value))
-			return false
+		if (!isArray || key !== 'length') {
+			// A Proxy may answer a read with something else than its descriptor says.
+			if (!('value' in descriptor) || (value as Record<PropertyKey, unknown>)[key] !== descriptor.value)
+				return null
+			descriptor.value = copy(descriptor.value, copies)
+			if (descriptor.value === null)
+				return null
+			// The same as the definition below, which is several times slower.
+			if (descriptor.writable && descriptor.enumerable && descriptor.configurable && key !== '__proto__') {
+				(result as Record<PropertyKey, unknown>)[key] = descriptor.value
+				continue
+			}
+		}
+		else if (descriptor.writable && (result as unknown[]).length === descriptor.value) {
+			continue
+		}
+		Object.defineProperty(result, key, descriptor)
 	}
-	return true
+	if (!Object.isExtensible(value))
+		Object.preventExtensions(result)
+	return result
 }
 
 function isObject(value: unknown): value is object {

@@ -9,7 +9,9 @@
  * and `source`, and `config`. Each one names what it read in the keys of its result, so that a stale result shows in
  * the dependencies that inspection lists even when it registers the same targets: a key always holds a dependency,
  * since inspection lists only leaves. Some members leave code behind that reads the context after the call (a
- * refinement of a Property, a Method and a watcher, and a watcher result's getter), which a reuse must not keep.
+ * refinement of a Property, a Method and a watcher, and a watcher result's getter), which a reuse must not keep. The
+ * leaf's Property, Method and watcher have plain results, which a reuse keeps, and its watcher's `on` edits the `deps` it
+ * is given in place.
  */
 
 import type { WidgetSystemBlueprint } from './index'
@@ -29,16 +31,44 @@ function counted<T>(key: string, widget: { id: string }, result: T): T {
 	return result
 }
 
+function callsOfLeaf(id: string): Record<string, number> {
+	return { [`twice:${id}`]: 1, [`raise:${id}`]: 1, [`mirror:${id}`]: 1 }
+}
+
 const leaf = (createWidgetPlugin('leaf')
 	.description(description)
 	.interfaces<any>() as any)
-	.state((state: any) => state.v(number))
+	.state((state: any) => state.v(number)
+		.w(number))
 	.properties((properties: any) => properties.twice({
 		description,
 		registerDeps: ({ widget, dep }: any) => counted('twice', widget, { v: dep.self.state.get('v') }),
 		compute: ({ deps }: any) => {
 			const v = deps.v()
 			return v.ok ? v.value * 2 : -1
+		},
+	}))
+	.methods((methods: any) => methods.raise({
+		description,
+		validateArgs: (args: readonly unknown[]) => args.length === 0,
+		registerDeps: ({ widget, dep }: any) => counted('raise', widget, { get: dep.self.state.get('v'), set: dep.self.state.set('v') }),
+		execute: ({ deps }: any) => deps.set(deps.get().value + 1).ok,
+	}))
+	.watchers((watchers: any) => watchers.mirror({
+		description,
+		registerDeps: ({ widget, dep }: any) => {
+			const reads = [dep.self.state.get('v'), dep.self.properties.get('twice')]
+			return counted('mirror', widget, { reads, set: dep.self.state.set('w'), same: reads })
+		},
+		// Takes its trigger out of `deps`, and relies on `same` being the same array.
+		on: ({ deps }: any) => {
+			const picked = deps.reads.splice(0, 1)
+			if (deps.same.length !== 1)
+				throw new Error('expected one array in two places')
+			return picked
+		},
+		execute: ({ deps }: any) => {
+			deps.set(deps.reads[1]().value)
 		},
 	}))
 	.done()
@@ -410,9 +440,37 @@ describe('a WidgetDocument that reuses registerDeps results', () => {
 		})
 		expect(document.applyPatch([{ op: 'add', path: '/slots/items/1/id', value: 'c' }]).ok)
 			.toBe(true)
-		// `a` kept its source object and `twice` reads nothing outside it; `c` is a new object, and so is the root.
+		// `a` kept its source object and its members read nothing outside it; `c` is a new object, and so is the root.
 		expect(Object.fromEntries(calls))
-			.toEqual({ 'twice:a': 1, 'twice:b': 1, 'twice:c': 1, 'viaSlot:r': 2, 'viaRefinement:r': 2, 'bump:r': 2, 'lazy:r': 2, 'refined:r': 2, 'classy:r': 2, 'proxied:r': 2 })
+			.toEqual({ ...callsOfLeaf('a'), ...callsOfLeaf('b'), ...callsOfLeaf('c'), 'viaSlot:r': 2, 'viaRefinement:r': 2, 'bump:r': 2, 'lazy:r': 2, 'refined:r': 2, 'classy:r': 2, 'proxied:r': 2 })
+	})
+
+	it('keeps a reused result over any number of patches, and still resolves it against the widgets of each', () => {
+		calls.clear()
+		const document = createWidgetDocument({
+			system,
+			source: { id: 'r', type: 'box', slots: { items: [{ id: 'a', type: 'leaf' }] } },
+		})
+		// Each new widget comes before `a`, so `a` is another node in every compile.
+		for (const [index, name] of ['b', 'c', 'd', 'e'].entries()) {
+			expect(document.applyPatch([{ op: 'add', path: '/slots/items/0', value: { id: name, type: 'leaf' } }]).ok)
+				.toBe(true)
+			const blueprint = document.getSnapshot().blueprint as any
+			expect(observe(blueprint))
+				.toEqual(observe(system.createBlueprint(blueprint.source)))
+			const runtime = blueprint.createRuntime()
+			runtime.getWidget('a').methods.raise()
+			expect(runtime.getWidget('a').state.v.get())
+				.toBe(1)
+			expect(runtime.getWidget('a').state.w.get())
+				.toBe(2)
+			expect(runtime.getWidget(name).state.v.get())
+				.toBe(0)
+			runtime.dispose()
+			// The compile from scratch above calls each once more.
+			expect(Object.fromEntries([...calls].filter(([key]) => key.endsWith(':a'))))
+				.toEqual({ 'twice:a': index + 2, 'raise:a': index + 2, 'mirror:a': index + 2 })
+		}
 	})
 
 	it('calls registerDeps again for a result that holds a refinement, or a watcher result that is no data, even where a patch did not reach', () => {

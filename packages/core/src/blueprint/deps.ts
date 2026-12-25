@@ -24,7 +24,7 @@ import { compiledDependencyBrand, isCompiledDependency } from '../internal/contr
 import { readWidgetPluginDefinition } from '../plugin'
 import { assertSyncValue } from '../runtime/sync'
 import { dependencyDiagnostic, sharedWidgetLocation, widgetLocation } from './diagnostics'
-import { factsHold, indexNodesBySource, isPlainResult } from './reuse'
+import { copyOfData, factsHold, indexNodesBySource } from './reuse'
 
 /** What {@link resolveDependencies}'s `earlierResult` returns when no earlier result holds. */
 const NOT_REUSED: unique symbol = Symbol('not reused')
@@ -332,10 +332,10 @@ function resolveLeaf(
  * widget's own slot, in Blueprint order. An unresolved child has no widget to depend on and is left out. A
  * name the plugin does not declare is a contract violation.
  */
-function slotChildTargets(nodes: readonly WorkingNode[], node: WorkingNode, scope: string, slotName: unknown): readonly unknown[] {
+function slotChildTargets(nodes: readonly WorkingNode[], node: WorkingNode, owner: 'Property' | 'Method' | 'Watcher', name: string, slotName: unknown): readonly unknown[] {
 	const children = typeof slotName === 'string' ? node.semanticSlots.get(slotName) : undefined
 	if (children === undefined)
-		throw new TypeError(`${scope}: slot(${typeof slotName === 'string' ? JSON.stringify(slotName) : typeof slotName}) names a slot that plugin "${node.type}" does not declare. This is a plugin implementation bug.`)
+		throw new TypeError(`${owner} "${name}"'s registerDeps: slot(${typeof slotName === 'string' ? JSON.stringify(slotName) : typeof slotName}) names a slot that plugin "${node.type}" does not declare. This is a plugin implementation bug.`)
 
 	const targets: unknown[] = []
 	for (const childNodeId of children) {
@@ -344,6 +344,14 @@ function slotChildTargets(nodes: readonly WorkingNode[], node: WorkingNode, scop
 			targets.push(createWidgetDependencyTarget(child.id))
 	}
 	return Object.freeze(targets)
+}
+
+/**
+ * The `slot` of a `registerDeps` context. Made here, not inside `resolveDependencies`: a refinement may keep it as long as
+ * the Blueprint lives, and with it the scope it was made in, which holds the previous compile's records.
+ */
+function slotReader(nodes: readonly WorkingNode[], node: WorkingNode, owner: 'Property' | 'Method' | 'Watcher', name: string): (slotName: unknown) => readonly unknown[] {
+	return slotName => slotChildTargets(nodes, node, owner, name, slotName)
 }
 
 export function resolveDependencies(
@@ -448,7 +456,7 @@ export function resolveDependencies(
 						compileFacade.facadeForNodeId(nodeId),
 						compileFacade.view,
 						createDependencyBuilder<never, 'property'>(),
-						(slotName: unknown) => slotChildTargets(nodes, node, `Property "${name}"'s registerDeps`, slotName),
+						slotReader(nodes, node, 'Property', name),
 					))
 					assertSyncValue(rawDeps, `Property "${name}"'s registerDeps`)
 				}
@@ -493,7 +501,7 @@ export function resolveDependencies(
 						compileFacade.facadeForNodeId(nodeId),
 						compileFacade.view,
 						createDependencyBuilder<never, 'method'>(),
-						(slotName: unknown) => slotChildTargets(nodes, node, `Method "${name}"'s registerDeps`, slotName),
+						slotReader(nodes, node, 'Method', name),
 					))
 					assertSyncValue(rawDeps, `Method "${name}"'s registerDeps`)
 				}
@@ -525,14 +533,18 @@ export function resolveDependencies(
 			const slot = (definition.properties?.size ?? 0) + (definition.methods?.size ?? 0) + index
 			let rawDeps: unknown = next === null ? NOT_REUSED : earlierResult(node, slot)
 			const called = rawDeps === NOT_REUSED
-			if (called) {
+			if (!called) {
+				// `on` may edit what it gets, and the record is for the next compile.
+				rawDeps = copyOfData(rawDeps)
+			}
+			else {
 				rawDeps = watcherDefinition.registerDeps(registerDepsContext(
 					node,
 					hasConfig,
 					compileFacade.facadeForNodeId(nodeId),
 					compileFacade.view,
 					createDependencyBuilder<never, 'method'>(),
-					(slotName: unknown) => slotChildTargets(nodes, node, `Watcher "${name}"'s registerDeps`, slotName),
+					slotReader(nodes, node, 'Watcher', name),
 				))
 				assertSyncValue(rawDeps, `Watcher "${name}"'s registerDeps`)
 			}
@@ -548,10 +560,12 @@ export function resolveDependencies(
 				}
 				return leaf
 			})
+			// Copied before `on`, which may edit it, and recorded up to here: a Proxy's traps may still read the context.
+			if (called && next !== null) {
+				const data = copyOfData(rawDeps)
+				keep(node, slot, data, data !== null)
+			}
 			const on = pickTriggers(name, watcherDefinition.on({ deps: rawDeps }), leafByExpression)
-			// Recorded up to here: `walkDeps` and `on` read the result, whose getters may still read the context.
-			if (called && next !== null)
-				keep(node, slot, rawDeps, isPlainResult(rawDeps))
 			node.watchers.set(name, { nodeId, name, definition: watcherDefinition, deps, on })
 		}
 	}
