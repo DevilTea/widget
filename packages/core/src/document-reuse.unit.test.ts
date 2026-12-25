@@ -7,7 +7,9 @@
  * The plugins below read through every part of a `registerDeps` context that can reach another node: `slot`,
  * `blueprint.getChildrenAt`, `getChildren`, `getParent`, `getLocation`, `getWidget`, `root`, the facade's `slots`
  * and `source`, and `config`. Each one names what it read in the keys of its result, so that a stale result shows in
- * the dependencies that inspection lists even when it registers the same targets.
+ * the dependencies that inspection lists even when it registers the same targets: a key always holds a dependency,
+ * since inspection lists only leaves. Two members leave code behind that reads the context after the call (a
+ * refinement, and a watcher result's getter), which a reuse must not keep.
  */
 
 import type { WidgetSystemBlueprint } from './index'
@@ -64,8 +66,8 @@ const box = (createWidgetPlugin('box')
 	.properties((properties: any) => properties
 		.viaSlot({
 			description,
-			registerDeps: ({ slot }: any) => slot('items')
-				.map((child: any) => child.state.get('v')),
+			registerDeps: ({ widget, slot }: any) => counted('viaSlot', widget, slot('items')
+				.map((child: any) => child.state.get('v'))),
 			compute: ({ deps }: any) => deps.map((read: any) => read().ok),
 		})
 		.viaChildrenAt({
@@ -79,7 +81,7 @@ const box = (createWidgetPlugin('box')
 				const parent = blueprint.getParent(widget)
 				return parent !== null && parent.resolved && parent.type === 'box'
 					? { [`parent ${parent.id}`]: dep.parent.properties.get('viaChildrenAt'), grand: readsOfResolved(dep, blueprint.getChildren(parent)) }
-					: { [`parent ${parent?.id}`]: [] }
+					: { [`parent ${parent?.id}`]: dep.self.state.get('w') }
 			},
 			compute: () => 0,
 		})
@@ -88,9 +90,9 @@ const box = (createWidgetPlugin('box')
 			registerDeps: ({ widget, blueprint, dep }: any) => {
 				const location = blueprint.getLocation(widget)
 				if (location === null || location.type === 'root')
-					return { [`at ${location?.type}`]: [] }
+					return { [`at ${location?.type}`]: dep.self.state.get('w') }
 				const sibling = location.parent.slots?.[location.slot]?.[location.index - 1]
-				return { [`at ${location.parent.id} ${location.type} ${location.slot} ${location.index} after ${sibling?.id}`]: sibling === undefined ? [] : readsOfResolved(dep, [sibling]) }
+				return { [`at ${location.parent.id} ${location.type} ${location.slot} ${location.index} after ${sibling?.id}`]: sibling === undefined ? dep.self.state.get('w') : readsOfResolved(dep, [sibling]) }
 			},
 			compute: () => 0,
 		})
@@ -127,12 +129,19 @@ const box = (createWidgetPlugin('box')
 			// Reads that name a node by something other than its source object: an id that is no string, and the
 			// parent and location of a child that is no object.
 			description,
-			registerDeps: ({ widget, blueprint }: any) => ({
+			registerDeps: ({ widget, blueprint, dep }: any) => ({
 				[`numeric id ${blueprint.getWidget(1) === null}`]: blueprint.getChildren(widget)
 					.filter((child: any) => typeof child.source !== 'object')
-					.map((child: any) => ({ [`${blueprint.getParent(child)?.id} ${blueprint.getLocation(child)?.index}`]: [] })),
+					.map((child: any) => ({ [`${blueprint.getParent(child)?.id} ${blueprint.getLocation(child)?.index}`]: dep.self.state.get('w') })),
 			}),
 			compute: () => 0,
+		})
+		.viaRefinement({
+			// A refinement that reads `blueprint` when the Runtime reads the dependency, after the call.
+			description,
+			registerDeps: ({ widget, blueprint, dep }: any) => counted('viaRefinement', widget, { v: dep.self.state.get('v')
+				.validate(() => blueprint.getWidget('a') !== null) }),
+			compute: ({ deps }: any) => deps.v().ok,
 		}))
 	.methods((methods: any) => methods.bump({
 		description,
@@ -146,15 +155,32 @@ const box = (createWidgetPlugin('box')
 			return deps.target.length
 		},
 	}))
-	.watchers((watchers: any) => watchers.sync({
+	.watchers((watchers: any) => watchers.lazy({
+		// A result whose getter reads `blueprint` when the compile reads it, after the call.
 		description,
-		registerDeps: ({ slot, dep }: any) => ({ self: dep.self.state.get('v'), children: slot('items')
-			.map((child: any) => child.state.get('v')), set: dep.self.state.set('w') }),
-		on: ({ deps }: any) => [deps.self, ...deps.children],
-		execute: ({ deps }: any) => {
-			deps.set(deps.children.length)
+		registerDeps: ({ widget, blueprint, dep }: any) => {
+			let trigger: unknown
+			return counted('lazy', widget, {
+				get trigger() {
+					return trigger ??= blueprint.getWidget('b') === null
+						? dep.self.state.get('w')
+						: dep.widget('b')
+								.optional().state.get('v')
+				},
+			})
 		},
-	}))
+		on: ({ deps }: any) => [deps.trigger],
+		execute: () => {},
+	})
+		.sync({
+			description,
+			registerDeps: ({ slot, dep }: any) => ({ self: dep.self.state.get('v'), children: slot('items')
+				.map((child: any) => child.state.get('v')), set: dep.self.state.set('w') }),
+			on: ({ deps }: any) => [deps.self, ...deps.children],
+			execute: ({ deps }: any) => {
+				deps.set(deps.children.length)
+			},
+		}))
 	.done()
 
 const system = createWidgetSystem({ plugins: [box, leaf] } as never) as any
@@ -175,7 +201,7 @@ function observe(blueprint: WidgetSystemBlueprint): unknown {
 
 /** Every Property and the result of every Method of a Runtime, and the State after each. */
 function observeRuntime(blueprint: any): unknown {
-	if (blueprint.status !== 'valid' || !blueprint.canCreateRuntime)
+	if (blueprint.status !== 'valid')
 		return null
 	const runtime = blueprint.createRuntime()
 	const log: unknown[] = []
@@ -327,6 +353,23 @@ describe('a WidgetDocument that reuses registerDeps results', () => {
 		}
 	})
 
+	it('moves a widget whose source is no plain object below the depth limit like a compile from scratch', () => {
+		// A SourcePatch moves an object that is neither plain nor an array without copying it, so the moved widget keeps
+		// its source object at a depth where the compile cuts it off. Box `x` reads it through `getWidget`.
+		let deep: any = { id: 'd85', type: 'box', slots: { items: [] } }
+		for (let level = 84; level >= 1; level--)
+			deep = { id: `d${level}`, type: 'box', slots: { items: [deep] } }
+		const opaque = Object.assign(Object.create({ kind: 'opaque' }), { id: 'o', type: 'leaf' })
+		const document = createWidgetDocument({ system, source: { id: 'r', type: 'box', slots: { items: [opaque, { id: 'x', type: 'box', config: { target: 'o' } }, deep] } } })
+		expect(document.applyPatch([{ op: 'move', from: '/slots/items/0', path: `/slots/items/1${'/slots/items/0'.repeat(84)}/slots/items/-` }]))
+			.toEqual({ ok: true, changed: true })
+		const blueprint = document.getSnapshot().blueprint
+		expect(blueprint.getSourcePath(blueprint.getWidget('o')!)?.length)
+			.toBe(258)
+		expect(observe(blueprint))
+			.toEqual(observe(system.createBlueprint(blueprint.source)))
+	})
+
 	it('calls registerDeps again only for the members a patch reached', () => {
 		calls.clear()
 		const document = createWidgetDocument({
@@ -335,8 +378,27 @@ describe('a WidgetDocument that reuses registerDeps results', () => {
 		})
 		expect(document.applyPatch([{ op: 'add', path: '/slots/items/1/id', value: 'c' }]).ok)
 			.toBe(true)
-		// `a` kept its source object and `twice` reads nothing outside it; `c` is a new object.
+		// `a` kept its source object and `twice` reads nothing outside it; `c` is a new object, and so is the root.
 		expect(Object.fromEntries(calls))
-			.toEqual({ 'twice:a': 1, 'twice:b': 1, 'twice:c': 1 })
+			.toEqual({ 'twice:a': 1, 'twice:b': 1, 'twice:c': 1, 'viaSlot:r': 2, 'viaRefinement:r': 2, 'lazy:r': 2 })
+	})
+
+	it('calls registerDeps again for a result that holds a refinement or a getter, even where a patch did not reach', () => {
+		calls.clear()
+		const document = createWidgetDocument({
+			system,
+			source: { id: 'r', type: 'box', slots: { items: [{ id: 'p', type: 'box', slots: { items: [{ id: 'x', type: 'leaf' }] } }, { id: 'a', type: 'leaf' }] } },
+		})
+		expect(document.applyPatch([{ op: 'replace', path: '/slots/items/1/id', value: 'c' }]).ok)
+			.toBe(true)
+		// `p` kept its source object: its `viaSlot` is reused, while the refinement and the getter, which read
+		// `blueprint` after the call, run again. The getter's read (`b`) still holds, so only the rule tells it.
+		expect(Object.fromEntries([...calls].filter(([key]) => key.endsWith(':p'))))
+			.toEqual({ 'viaSlot:p': 1, 'viaRefinement:p': 2, 'lazy:p': 2 })
+		const blueprint = document.getSnapshot().blueprint
+		expect(blueprint.status)
+			.toBe('valid')
+		expect(observe(blueprint))
+			.toEqual(observe(system.createBlueprint(blueprint.source)))
 	})
 })

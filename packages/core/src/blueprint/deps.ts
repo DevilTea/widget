@@ -24,7 +24,7 @@ import { compiledDependencyBrand, isCompiledDependency } from '../internal/contr
 import { readWidgetPluginDefinition } from '../plugin'
 import { assertSyncValue } from '../runtime/sync'
 import { dependencyDiagnostic, sharedWidgetLocation, widgetLocation } from './diagnostics'
-import { factsHold, indexNodesBySource } from './reuse'
+import { factsHold, indexNodesBySource, isPlainResult } from './reuse'
 
 /** What {@link resolveDependencies}'s `earlierResult` returns when no earlier result holds. */
 const NOT_REUSED: unique symbol = Symbol('not reused')
@@ -385,10 +385,13 @@ export function resolveDependencies(
 		return NOT_REUSED
 	}
 
-	/** Ends the recording of the call just made, and keeps its result unless it read something a later compile cannot check. */
-	function keep(node: WorkingNode, slot: number, result: unknown): void {
+	/**
+	 * Ends the recording of the call just made, and keeps its result when it is data (`reusable`) and the call read
+	 * nothing a later compile cannot check.
+	 */
+	function keep(node: WorkingNode, slot: number, result: unknown, reusable: boolean): void {
 		recorder.active = false
-		if (!recorder.unreusable) {
+		if (reusable && !recorder.unreusable) {
 			const record = next!.get(node.source as object)!
 			record.results[slot] = result
 			record.facts[slot] = recorder.list
@@ -398,8 +401,12 @@ export function resolveDependencies(
 	const edgeKeys = new Set<number>()
 	const directEffects = new Uint8Array(memberIds.count)
 
+	// Whether a leaf that `resolve` met since the last reset has a refinement: a result that holds one is not reused.
+	let refined = false
 	const resolve = (ownerNodeId: InternalNodeId, ownerMemberId: number, member: BlueprintDependencyMember, leaf: AnyDepExpression): CompiledDependency => {
 		const { reference, refinements } = readDepExpression(leaf)
+		if (refinements.length !== 0)
+			refined = true
 		return resolveLeaf(nodes, nodeIdsByWidgetId, rootNodeId, ownerNodeId, ownerMemberId, member, reference, refinements, finalDiagnostics, memberIds, edges, edgeKeys, directEffects)
 	}
 	const resolveAgain = (ownerNodeId: InternalNodeId, ownerMemberId: number, member: BlueprintDependencyMember, tree: unknown): CompiledDependencyTree =>
@@ -445,9 +452,10 @@ export function resolveDependencies(
 					))
 					assertSyncValue(rawDeps, `Property "${name}"'s registerDeps`)
 				}
+				refined = false
 				deps = walkDeps(rawDeps, leaf => resolve(nodeId, ownerMemberId, member, leaf))
 				if (recorded)
-					keep(node, index, deps)
+					keep(node, index, deps, !refined)
 			}
 			node.properties.set(name, { name, definition: propertyDefinition, deps })
 		}
@@ -489,9 +497,10 @@ export function resolveDependencies(
 					))
 					assertSyncValue(rawDeps, `Method "${name}"'s registerDeps`)
 				}
+				refined = false
 				deps = walkDeps(rawDeps, leaf => resolve(nodeId, ownerMemberId, member, leaf))
 				if (recorded)
-					keep(node, slot, deps)
+					keep(node, slot, deps, !refined)
 			}
 			node.methods.set(name, { name, definition: methodDefinition, deps, transitivelyWrites: false, transitivelyEmits: false })
 			if (methodDefinition.emits !== undefined && methodDefinition.emits.length > 0)
@@ -515,7 +524,8 @@ export function resolveDependencies(
 			index++
 			const slot = (definition.properties?.size ?? 0) + (definition.methods?.size ?? 0) + index
 			let rawDeps: unknown = next === null ? NOT_REUSED : earlierResult(node, slot)
-			if (rawDeps === NOT_REUSED) {
+			const called = rawDeps === NOT_REUSED
+			if (called) {
 				rawDeps = watcherDefinition.registerDeps(registerDepsContext(
 					node,
 					hasConfig,
@@ -525,8 +535,6 @@ export function resolveDependencies(
 					(slotName: unknown) => slotChildTargets(nodes, node, `Watcher "${name}"'s registerDeps`, slotName),
 				))
 				assertSyncValue(rawDeps, `Watcher "${name}"'s registerDeps`)
-				if (next !== null)
-					keep(node, slot, rawDeps)
 			}
 
 			const member: BlueprintDependencyMember = { type: 'watcher', name }
@@ -541,6 +549,9 @@ export function resolveDependencies(
 				return leaf
 			})
 			const on = pickTriggers(name, watcherDefinition.on({ deps: rawDeps }), leafByExpression)
+			// Recorded up to here: `walkDeps` and `on` read the result, whose getters may still read the context.
+			if (called && next !== null)
+				keep(node, slot, rawDeps, isPlainResult(rawDeps))
 			node.watchers.set(name, { nodeId, name, definition: watcherDefinition, deps, on })
 		}
 	}

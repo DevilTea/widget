@@ -14,16 +14,21 @@
  *   committed patch replaces, so a call that reads it is never reused. `getChildren` and `getChildrenAt` answer from
  *   the subtree of their argument, which the call already reached through a recorded fact.
  *
+ * A result is kept only when it is data: a refinement (`validate`) or an accessor is code the call left behind, which
+ * can read the context after the call, where nothing records it, and which keeps the compile it came from alive (and
+ * through its reused results every compile before it).
+ *
  * Source objects name nodes only while each node has its own object and its facade does not depend on its
  * position, so a compile in which a source object stands for two nodes, repeats an ancestor or is cut off by
- * depth neither records nor reuses anything. The last two cannot change a reused result today (a repeat is also a
- * second node of one object, and a patch keeps an object only at the same depth, since `add`, `replace`, `move`
- * and `copy` copy their values), so the check only guards against a patch operation that would one day move one.
+ * depth neither records nor reuses anything. A repeat is also a second node of one object, but depth is not:
+ * a patch copies the plain objects and arrays it moves, yet keeps any other object, which can so reach a depth the
+ * compile cuts off.
  */
 
 import type { InternalNodeId } from '../internal/contract'
 import type { WidgetId } from '../types'
 import type { WorkingNode } from './recovery'
+import { isDepExpression, readDepExpression } from '../dep'
 import { MAX_JSON_DEPTH } from '../json'
 
 export const FACT_WIDGET = 1
@@ -73,6 +78,29 @@ export function indexNodesBySource(nodes: readonly WorkingNode[]): ReuseRecords 
 		bySource.set(source, { nodeId: node.nodeId, results: [], facts: [] })
 	}
 	return bySource
+}
+
+/**
+ * Whether a watcher's `registerDeps` result is data (see the comment at the top): its expressions carry no refinement,
+ * and every container around them is a plain object or array of data properties.
+ */
+export function isPlainResult(value: unknown): boolean {
+	if (isDepExpression(value))
+		return readDepExpression(value).refinements.length === 0
+	if (value === null || typeof value !== 'object')
+		return false
+	const prototype = Object.getPrototypeOf(value)
+	const isArray = Array.isArray(value)
+	if (prototype !== (isArray ? Array.prototype : Object.prototype) && prototype !== null)
+		return false
+	for (const key of Reflect.ownKeys(value)) {
+		if (isArray && key === 'length')
+			continue
+		const descriptor = Object.getOwnPropertyDescriptor(value, key)!
+		if (!('value' in descriptor) || !isPlainResult(descriptor.value))
+			return false
+	}
+	return true
 }
 
 function isObject(value: unknown): value is object {
