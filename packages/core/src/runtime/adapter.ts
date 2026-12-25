@@ -20,15 +20,19 @@
  *    listener never runs while alien-signals is evaluating, checking or flushing (see {@link deliverWhenIdle});
  *    the isolated exceptions of 3. reach a host-supplied handler the same way (see {@link setIsolatedErrorHandler}).
  *
+ * 6. keep the effect of a subscription in reach of later writes when its own listener wrote what it observes (see
+ *    {@link keepInReach}).
+ *
  * None of this is a parallel reactive engine: it is a pure call-order wrapper around `effect()`,
  * `startBatch()`/`endBatch()` and the exported active-subscriber seam. alien-signals still owns every
- * queue, every dirty flag and every notification decision.
+ * queue and every notification decision; Core touches its flags only as ALIEN-SIGNALS COUPLING in `./property` lists.
  */
 
 import type { RuntimeContext } from './context'
 import { effect, endBatch, getActiveSub, getBatchDepth, setActiveSub, startBatch } from 'alien-signals'
 import { WidgetSystemRuntimeReentrancyError } from '../diagnostic'
 import { callbackScope } from './context'
+import { markUnheardStale } from './overflow'
 
 /**
  * `queueMicrotask` is a host global (browser + Node), not part of the ECMAScript lib this
@@ -324,8 +328,22 @@ export const MAX_WAITING_DELIVERIES = 300_000
  *
  * `changes` counts the changed States of all Runtimes, and `reevaluations` the overflows that were evaluated again, from
  * the start (see {@link createTrackedSubscription}).
+ *
+ * `unheard` lists the Runtimes with an overflow that a write made stale and whose next evaluation, a read, overflowed
+ * again (a list through `nextUnheard`, see {@link markUnheardStale}).
  */
-export const hostCall = { hasWork: false, number: 1, round: 0, threw: false, reevaluated: false, idleRounds: 0, evaluating: 0, changes: 0, reevaluations: 0 }
+export const hostCall = {
+	hasWork: false,
+	number: 1,
+	round: 0,
+	threw: false,
+	reevaluated: false,
+	idleRounds: 0,
+	evaluating: 0,
+	changes: 0,
+	reevaluations: 0,
+	unheard: null as RuntimeContext | null,
+}
 
 /**
  * How many rounds may begin in one host call while no State changes. Without a bound, Properties that overflow and
@@ -415,6 +433,15 @@ function describeSubscription(subject: SubscriptionSubject, owner: SubscriptionO
 }
 
 /**
+ * Whether an evaluation in progress was started by a read that the operation in progress made. alien-signals flushes in
+ * the outermost operation alone, so what it evaluates for an effect it checks runs at depth `1`, and a read is an
+ * operation of its own.
+ */
+export function isReadWithinOperation(): boolean {
+	return operationDepth > 1
+}
+
+/**
  * Closes every batch level opened inside the outermost Runtime operation, letting alien-signals flush the
  * notifications it already queued.
  *
@@ -433,8 +460,17 @@ function describeSubscription(subject: SubscriptionSubject, owner: SubscriptionO
  * but any other alien effect sharing the realm can; such a throw must not leave alien-signals permanently
  * batched (every later flush in the realm would be silently suspended), so the remaining levels are
  * closed before the throw is rethrown.
+ *
+ * Then the same once more for what {@link markUnheardStale} marks, if a Runtime is listed.
  */
 function releaseBatches(): void {
+	if (getBatchDepth() > entryBatchDepth)
+		closeBatches()
+	if (hostCall.unheard !== null)
+		releaseUnheard()
+}
+
+function closeBatches(): void {
 	while (getBatchDepth() > entryBatchDepth) {
 		beginOverflowRound()
 		try {
@@ -444,6 +480,20 @@ function releaseBatches(): void {
 			releaseBatches()
 			throw error
 		}
+	}
+}
+
+/** Apart from {@link releaseBatches}, which every read runs and which stays small enough for the engine to inline. */
+function releaseUnheard(): void {
+	while (hostCall.unheard !== null) {
+		startBatch()
+		try {
+			markUnheardStale()
+		}
+		catch {
+			// The host left no stack for it: they stay unheard. The level just opened must be closed all the same.
+		}
+		closeBatches()
 	}
 }
 
@@ -947,6 +997,45 @@ export function endBatchDeferringFlush(): void {
 	endBatch()
 }
 
+/** The fields of an alien-signals@3.2.1 node that {@link keepInReach} uses (see ALIEN-SIGNALS COUPLING in `./property`). */
+interface AlienNode {
+	readonly deps?: AlienLink | undefined
+	flags: number
+}
+
+interface AlienLink {
+	readonly dep: AlienNode
+	readonly nextDep: AlienLink | undefined
+}
+
+/** alien-signals@3.2.1 `ReactiveFlags.Recursed`: a write is passed on although the node is stale already. */
+const ALIEN_RECURSED = 8
+
+/** alien-signals@3.2.1 `ReactiveFlags.Dirty | ReactiveFlags.Pending`. */
+const ALIEN_STALE = 16 | 32
+
+/**
+ * Called when the run of the effect `node` ends and a write made during it has made what the effect reads stale.
+ * alien-signals does not queue the effect for that write, and passes a later one through a stale computed only when that
+ * is marked `Recursed`. It is after a write that arrived there once, but not after two arrived: two writes, or one
+ * through two dependencies. Then no later write would reach the effect until something else reads the computed. So every
+ * stale computed below the effect is marked here.
+ */
+function keepInReach(node: AlienNode): void {
+	const seen = new Set<AlienNode>()
+	const waiting = [node]
+	for (let reader = waiting.pop(); reader !== undefined; reader = waiting.pop()) {
+		for (let link = reader.deps; link !== undefined; link = link.nextDep) {
+			const { dep } = link
+			if (dep.deps === undefined || (dep.flags & ALIEN_STALE) === 0 || seen.has(dep))
+				continue
+			seen.add(dep)
+			dep.flags |= ALIEN_RECURSED
+			waiting.push(dep)
+		}
+	}
+}
+
 /** Whether two results of a Property are the same one, or both completed with the same value and no diagnostics. */
 function isSameResult(value: unknown, seen: unknown): boolean {
 	if (value === seen)
@@ -996,7 +1085,7 @@ export function createTrackedSubscription<Value>(
 	let seenChanges = 0
 	let seenReevaluations = 0
 
-	const rawDispose = effect(() => {
+	const notify = (): void => {
 		let value: Value
 		try {
 			value = read()
@@ -1039,6 +1128,17 @@ export function createTrackedSubscription<Value>(
 
 		invokeListenerIsolated(listener, value)
 		beginOverflowRound()
+	}
+	const rawDispose = effect(() => {
+		const node = getActiveSub() as AlienNode
+		notify()
+		if ((node.flags & ALIEN_STALE) === 0)
+			return
+		// Not by a write: a read of the listener evaluated an overflow again that a Property below had caught. Once only,
+		// since a listener that causes this on every notification would never come to an end.
+		if (hostCall.reevaluations !== seenReevaluations && hostCall.changes === seenChanges)
+			notify()
+		keepInReach(node)
 	})
 
 	return context.registerSubscription(rawDispose)
@@ -1049,7 +1149,8 @@ export function createTrackedSubscription<Value>(
  * but whose value changes less often: a run whose value is the one last delivered (initially `initial`) neither
  * calls the listener nor counts towards the limit. A separate function with the same body, so that the other
  * subscriptions store and test nothing for this filter and the aggregate allocates no filter closure. Keep the two
- * bodies identical apart from the filter.
+ * bodies identical apart from the filter, and from what only a `read()` of a Property needs: the comparison of an
+ * overflow that was evaluated again, and {@link keepInReach}. This one reads a plain signal.
  */
 export function createDistinctTrackedSubscription<Value>(
 	context: RuntimeContext,

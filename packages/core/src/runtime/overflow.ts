@@ -4,6 +4,7 @@
  * it: any changed State of the Runtime may.
  */
 
+import type { RuntimeContext } from './context'
 import type { StatePrimitive } from './state'
 import { startBatch } from 'alien-signals'
 import { endBatchDeferringFlush, hostCall, isEngineStackOverflow } from './adapter'
@@ -22,6 +23,8 @@ export interface ComputeException {
 	call: number
 	/** The round of it (see `beginOverflowRound`). */
 	round: number
+	/** Whether a State changed since the evaluation ended, and no evaluation after that has overflowed. */
+	isUnheard: boolean
 }
 
 /** The part of a Property's cell that this module works on. */
@@ -56,16 +59,18 @@ export function writeStateValue(s: StatePrimitive, value: unknown, previous: unk
 	startBatch()
 	try {
 		s.value(value)
-		markOverflowedStale(s)
+		markOverflowedStale(s.context, true)
 	}
 	finally {
 		endBatchDeferringFlush()
 	}
 }
 
-function markOverflowedStale({ context }: StatePrimitive): void {
+/** `isWrite`: whether a State changed. Otherwise see {@link markUnheardStale}. */
+function markOverflowedStale(context: RuntimeContext, isWrite: boolean): void {
 	let next = context.thrown
 	context.thrown = null
+	// Two passes: marking one marks what depends on it, which then looks as if the write had reached it.
 	while (next !== null) {
 		const p: ThrownProperty = next
 		next = p.nextThrown!
@@ -73,17 +78,35 @@ function markOverflowedStale({ context }: StatePrimitive): void {
 		const { thrown } = p
 		if (thrown === null || !isEngineStackOverflow(thrown[computeExceptionKey]))
 			continue
-		if ((((p.currentNode as { flags: number } | null)?.flags ?? ALIEN_STALE) & ALIEN_STALE) !== 0) {
-			// Reached by the write, so its dependents are marked too: evaluated like after any other change. Or stale since
-			// an earlier write, below, and nothing tells whether this one reached it: then the same.
-			p.unfinishedRetry = null
-			continue
-		}
-		// One that overflows again is no change (see `reevaluate` in `./property`).
-		p.unfinishedRetry = thrown
-		p.retrySignal!(++p.retries)
+		// One that overflows again is no change (see `reevaluate` in `./property`), unless it is stale already: then the
+		// write reached it, or an earlier one did, or what it depends on is evaluated again, and nothing tells which.
+		const isStale = (((p.currentNode as { flags: number } | null)?.flags ?? ALIEN_STALE) & ALIEN_STALE) !== 0
+		p.unfinishedRetry = isStale ? null : thrown
 		// Stays in the list, for another write before it is evaluated.
 		p.nextThrown = context.thrown
 		context.thrown = p
+	}
+	for (let p = context.thrown as ThrownProperty | null | undefined; p; p = p.nextThrown) {
+		p.thrown!.isUnheard = isWrite
+		p.retrySignal!(++p.retries)
+	}
+}
+
+/**
+ * An evaluation that overflows again is no change, so alien-signals tells nobody. When a write made the Property stale and
+ * the first to read it was deep in a recursion, a subscriber that could evaluate it would not hear of the write. So the
+ * overflowed Properties of its Runtime (`hostCall.unheard`) are marked stale once more, for those who wait for them. All
+ * of them, as by a write: one that is evaluated again by the read of another's `compute`, while alien-signals checks what
+ * depends on both, would not be noticed.
+ *
+ * When the operation ends and no effect runs any more, since alien-signals does not queue an effect for what is marked
+ * while it runs. That comes to an end: only another write lets a Runtime be listed again.
+ */
+export function markUnheardStale(): void {
+	while (hostCall.unheard !== null) {
+		const context: RuntimeContext = hostCall.unheard
+		hostCall.unheard = context.nextUnheard!
+		context.nextUnheard = undefined
+		markOverflowedStale(context, false)
 	}
 }

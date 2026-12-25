@@ -12,6 +12,7 @@
  */
 
 import type { WidgetChild } from '../types'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { createWidgetPlugin, createWidgetSystem, undocumented } from '../index'
 
@@ -236,4 +237,87 @@ describe('when the subscribers of a write made by a listener are notified', () =
 				.toEqual(['a listener (7)', 'set returned'])
 		})
 	}
+})
+
+/**
+ * "Writing from a listener" in the guide leaves open only whether a listener hears of its own write. A later write that
+ * no listener reacts to reaches every subscriber of what it changes, however the listeners wrote and read before.
+ */
+describe('a subscriber whose listener wrote back what it observes', () => {
+	const STATES = 3
+	/** Each Property adds up States and earlier Properties with positive weights, so that a higher State raises each one that depends on it. */
+	const graph = fc.array(fc.array(fc.record({ state: fc.boolean(), index: fc.nat(8) }), { minLength: 1, maxLength: 4 }), { minLength: 1, maxLength: 7 })
+	const action = fc.record({ write: fc.boolean(), index: fc.nat(8) })
+	const subscriptions = fc.array(fc.record({ property: fc.nat(8), actions: fc.array(action, { maxLength: 3 }) }), { minLength: 1, maxLength: 4 })
+	const steps = fc.array(fc.record({ busy: fc.nat(STATES - 1), budget: fc.nat(5), quiet: fc.nat(STATES - 1) }), { minLength: 1, maxLength: 5 })
+
+	it('hears of every later write', async () => {
+		await fc.assert(fc.property(graph, subscriptions, steps, (reads, subscribers, writes) => {
+			const sources = reads.map((list, property) => list.map(({ state, index }) => state || property === 0
+				? { state: true, index: index % STATES }
+				: { state: false, index: index % property }))
+			const plugin = (createWidgetPlugin('graph')
+				.description(undocumented)
+				.interfaces<any>() as any)
+				.state((state: any) => Array.from({ length: STATES })
+					.reduce((phase: any, _, index) => phase[`s${index}`]({
+						description: undocumented,
+						validate: (input: unknown) => typeof input === 'number',
+						default: () => 0,
+					}), state))
+				.properties((properties: any) => sources.reduce((phase: any, list, property) => phase[`p${property}`]({
+					description: undocumented,
+					registerDeps: ({ dep }: any) => list.map(({ state, index }) => state ? dep.self.state.get(`s${index}`) : dep.self.properties.get(`p${index}`)),
+					compute: ({ deps }: any) => deps.reduce((sum: number, read: any) => sum + read().value, 0),
+				}), properties))
+				.done()
+			const { state, properties } = (createWidgetSystem({ plugins: [plugin] } as never) as any)
+				.createBlueprint({ id: 'graph', type: 'graph' })
+				.createRuntime()
+				.getWidget('graph')
+			const stateOf = (index: number): any => state[`s${index % STATES}`]
+			const propertyOf = (index: number): any => properties[`p${index % sources.length}`]
+			let budget = 0
+			const heard: unknown[] = []
+			subscribers.forEach(({ property, actions }, subscriber) => propertyOf(property)
+				.subscribe((result: any) => {
+					heard[subscriber] = result.value
+					for (const { write, index } of actions) {
+						if (!write) {
+							propertyOf(index)
+								.get()
+						}
+						else if (budget-- > 0) {
+							stateOf(index)
+								.set(stateOf(index)
+									.get() + 1)
+						}
+					}
+				}))
+			let next = 100
+			for (const { busy, budget: allowed, quiet } of writes) {
+				budget = allowed
+				stateOf(busy)
+					.set(next += 100)
+				budget = 0
+				heard.fill(undefined)
+				stateOf(quiet)
+					.set(next += 100)
+				const after = heard.slice()
+				const dependents = new Set<number>()
+				sources.forEach((list, property) => {
+					if (list.some(source => source.state ? source.index === quiet : dependents.has(source.index)))
+						dependents.add(property)
+				})
+				// A listener may hear only now of its own last write, so nothing is said about the others.
+				subscribers.forEach(({ property }, subscriber) => {
+					if (dependents.has(property % sources.length)) {
+						expect(after[subscriber])
+							.toBe(propertyOf(property)
+								.get().value)
+					}
+				})
+			}
+		}))
+	})
 })

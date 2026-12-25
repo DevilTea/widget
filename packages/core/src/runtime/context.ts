@@ -108,6 +108,8 @@ export interface RuntimeContext {
 	 * that adding one takes assignments alone, on whatever stack is left; see `./overflow`).
 	 */
 	thrown: ThrownProperty | null
+	/** The next Runtime of `hostCall.unheard` (see `./overflow`); `undefined` while this one is not in that list. */
+	nextUnheard: RuntimeContext | null | undefined
 	/**
 	 * Registers an alien-signals disposal handle created for a Runtime-owned public subscription.
 	 * Returns an idempotent unsubscribe function safe to call before or after Runtime disposal.
@@ -144,6 +146,7 @@ export function createRuntimeContext(): RuntimeContext {
 		emitNesting: { depth: 0, unwinding: null },
 		watchers: null,
 		thrown: null,
+		nextUnheard: undefined,
 
 		registerSubscription(rawDispose) {
 			let unsubscribed = false

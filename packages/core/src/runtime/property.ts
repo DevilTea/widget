@@ -48,7 +48,7 @@ import type { PrimitiveRegistryEntry } from './deps'
 import type { ComputeException, ThrownProperty } from './overflow'
 import { computed, getActiveSub, setActiveSub, signal } from 'alien-signals'
 import { EMPTY_DIAGNOSTICS } from '../diagnostic'
-import { beginOverflowRound, createTrackedSubscription, deliverWhenIdle, hostCall, invokeListenerIsolated, isEngineStackOverflow, runRuntimeOperation, runRuntimeOperationWith, writeDeferringFlush } from './adapter'
+import { beginOverflowRound, createTrackedSubscription, deliverWhenIdle, hostCall, invokeListenerIsolated, isEngineStackOverflow, isReadWithinOperation, runRuntimeOperation, runRuntimeOperationWith, writeDeferringFlush } from './adapter'
 import { createOperationCollector } from './collector'
 import { callbackScope } from './context'
 import { materializeDependencyTree } from './deps'
@@ -93,6 +93,9 @@ type ActiveSubscriber = ReturnType<typeof getActiveSub>
  * 6. `flags`, with `Pending` = 32: a write that reaches a computed through a dependency it has already read in the
  *    evaluation in progress leaves it `Pending` when the getter returns, and is not passed on to what reads it. Its
  *    next read checks its dependencies again (`needsAnotherRead`).
+ * 7. `flags`, with `Recursed` = 8, and the `dep` of each link: a write made while an effect runs marks what the effect
+ *    reads `Pending` without queueing the effect, and a later write passes through such a computed only when it is
+ *    `Recursed` (`keepInReach` in `./adapter`).
  *
  * Observed hazard, not relied on: an engine stack overflow thrown inside alien-signals' own bookkeeping (when
  * it calls the getter, or between a computed's update and the marking of its readers) can leave a computed
@@ -179,7 +182,7 @@ const ABANDONMENT: Error = Object.freeze(new Error('widget-core: internal — th
  * One shared object, recognized by identity: an ABANDONMENT that plugin code keeps and throws later is cached
  * as an ordinary compute exception.
  */
-const ABANDONED_OUTCOME: ComputeException = Object.freeze({ [computeExceptionKey]: ABANDONMENT, call: 0, round: 0 })
+const ABANDONED_OUTCOME: ComputeException = Object.freeze({ [computeExceptionKey]: ABANDONMENT, call: 0, round: 0, isUnheard: false })
 
 /**
  * Evaluation-nesting bookkeeping of the current stack segment. A segment is the stretch of the stack between
@@ -998,6 +1001,12 @@ function bindPropertyFunctions(p: PropertyCell): void {
 					if (isEngineStackOverflow(error)) {
 						retried.call = hostCall.number
 						retried.round = hostCall.round
+						// No change, so those that the write made wait for it hear nothing. When it was a read, that may have been
+						// deeper than theirs; otherwise alien-signals evaluates it for one of them.
+						if (retried.isUnheard && p.context.nextUnheard === undefined && isReadWithinOperation()) {
+							p.context.nextUnheard = hostCall.unheard
+							hostCall.unheard = p.context
+						}
 						keepsLinks = true
 						return retried
 					}
@@ -1006,7 +1015,7 @@ function bindPropertyFunctions(p: PropertyCell): void {
 					// No stack left for that call: another outcome, as for a first evaluation.
 				}
 			}
-			return p.thrown = { [computeExceptionKey]: error, call: hostCall.number, round: hostCall.round }
+			return p.thrown = { [computeExceptionKey]: error, call: hostCall.number, round: hostCall.round, isUnheard: false }
 		}
 		finally {
 			// The outermost evaluation of the segment ends the unwinding, so evaluations that start later on this
