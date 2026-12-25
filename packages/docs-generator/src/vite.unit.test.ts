@@ -311,6 +311,24 @@ describe('createDocsCache', () => {
 			.toBe(true)
 	}, 120_000)
 
+	it('caches a program whose tsconfig takes every package of a type root, and misses when one is added', async () => {
+		const { directory, system } = writableSystem()
+		const config = JSON.parse(readFileSync(system.tsconfig!, 'utf8')) as { compilerOptions: object }
+		writeFileSync(system.tsconfig!, JSON.stringify({ compilerOptions: { ...config.compilerOptions, types: ['*'], typeRoots: ['./types'] } }))
+		const load = () => createDocsCache({ cacheDir: join(directory, 'cache'), root: directory, runtime: false })
+			.load('badge', system)
+		for (const name of ['first', 'second']) {
+			const file = join(directory, 'types', name, 'index.d.ts')
+			mkdirSync(dirname(file), { recursive: true })
+			writeFileSync(file, 'interface Globals { a: 1 }\n')
+			const added = await load()
+			expect([added.hit, added.missing, added.files.includes(file)])
+				.toEqual([false, [], true])
+			expect((await load()).hit)
+				.toBe(true)
+		}
+	}, 120_000)
+
 	it('takes the start of a computed `import()` for no import', async () => {
 		const { directory, system } = writableSystem()
 		writeFileSync(system.module, `${readFileSync(system.module, 'utf8')}export const load = async (name: string): Promise<unknown> => [import('./locales/' + name), import("./text-" + name), import('./'.concat(name))]\n`)

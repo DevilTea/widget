@@ -115,6 +115,8 @@ interface Manifest {
 	fixed: string
 	files: string[]
 	absent: string[]
+	/** See {@link searchedTypeRoots}. */
+	typeRoots: string[]
 }
 
 const NAME = /^[\w.-]+$/
@@ -427,7 +429,8 @@ function readImports(program: ts.Program, compilerOptions: ts.CompilerOptions, b
 		}
 	}
 	const { configFilePath } = compilerOptions as { configFilePath?: string }
-	for (const name of compilerOptions.types ?? [])
+	// With `*` replaced by the packages it stands for.
+	for (const name of compilerOptions.types === undefined ? [] : ts.getAutomaticTypeDirectiveNames(compilerOptions, ts.sys))
 		visitTypes(name, join(configFilePath === undefined ? program.getCurrentDirectory() : dirname(configFilePath), '__inferred type names__.ts'), missing)
 	for (const sourceFile of program.getSourceFiles()) {
 		const file = resolve(sourceFile.fileName)
@@ -528,6 +531,26 @@ function readInputs(program: ts.Program, config: ProgramConfig, others: readonly
 	return { contents, stamps, changed }
 }
 
+/** The directories outside `node_modules` of which every package is in the program: `*` in the tsconfig's `types`. */
+function searchedTypeRoots(compilerOptions: ts.CompilerOptions): string[] {
+	if (compilerOptions.types?.includes('*') !== true)
+		return []
+	return (ts.getEffectiveTypeRoots(compilerOptions, ts.sys) ?? []).map(directory => resolve(directory))
+		.filter(directory => !isNodeModules(directory))
+}
+
+/** The names in `directory`; none when it does not exist. */
+function listingOf(directory: string): string {
+	try {
+		return readdirSync(directory)
+			.sort()
+			.join('\0')
+	}
+	catch {
+		return ''
+	}
+}
+
 function hashFiles(files: readonly string[], contentOf: (file: string) => string): string {
 	return sha256(...[...files].sort()
 		.flatMap(file => [file, sha256(contentOf(file))]))
@@ -575,9 +598,11 @@ export function createDocsCache(options: DocsCacheOptions): DocsCache {
 			return null
 		if (!Array.isArray(manifest.absent) || manifest.absent.some(file => typeof file !== 'string' || isFile(file)))
 			return null
+		if (!Array.isArray(manifest.typeRoots) || manifest.typeRoots.some(directory => typeof directory !== 'string'))
+			return null
 		let key: string
 		try {
-			key = sha256(fixed, hashFiles(manifest.files, readText))
+			key = sha256(fixed, hashFiles(manifest.files, readText), ...manifest.typeRoots.map(listingOf))
 		}
 		catch {
 			// A listed file is gone or unreadable.
@@ -624,7 +649,9 @@ export function createDocsCache(options: DocsCacheOptions): DocsCache {
 			absent.push(...nearerConfigFiles(modulePath, config.tsconfigPath))
 		const { contents, stamps, changed: edited } = readInputs(program, config, [...others, ...manifests], read)
 		let changed = edited || found || absent.some(isFile)
-		for (const location of [...missing, ...absent])
+		const typeRoots = searchedTypeRoots(config.compilerOptions)
+		const listings = typeRoots.map(listingOf)
+		for (const location of [...missing, ...absent, ...typeRoots])
 			stamps.set(location, stampOf(location))
 		const isStale = (): boolean => changed || [...stamps].some(([file, stamp]) => stampOf(file) !== stamp)
 
@@ -669,7 +696,7 @@ export function createDocsCache(options: DocsCacheOptions): DocsCache {
 		if (stale && !last)
 			return null
 		const files = [...contents.keys()].sort()
-		const key = sha256(fixed, hashFiles(files, file => contents.get(file)!))
+		const key = sha256(fixed, hashFiles(files, file => contents.get(file)!), ...listings)
 
 		// A missing file would not change the key when it is created: such a result is never stored. Nor is one of inputs
 		// that changed while it was made, which may be of neither version.
@@ -679,7 +706,7 @@ export function createDocsCache(options: DocsCacheOptions): DocsCache {
 				const manifestPath = join(cacheDir, `${name}.manifest.json`)
 				const previous = readJson(manifestPath) as Partial<Manifest> | undefined
 				writeAtomically(join(cacheDir, `${key}.json`), JSON.stringify({ key, docs, check }))
-				writeAtomically(manifestPath, `${JSON.stringify({ key, fixed, files, absent } satisfies Manifest, null, '\t')}\n`)
+				writeAtomically(manifestPath, `${JSON.stringify({ key, fixed, files, absent, typeRoots } satisfies Manifest, null, '\t')}\n`)
 				// The entry the manifest pointed at before belongs to no manifest any more.
 				if (typeof previous?.key === 'string' && previous.key !== key && NAME.test(previous.key))
 					rmSync(join(cacheDir, `${previous.key}.json`), { force: true })
