@@ -1,9 +1,12 @@
+import type { DepsReuse, ReuseRecords } from './blueprint/reuse'
 import type { WidgetSystemBlueprint } from './internal/contract'
 import type { AnyWidgetPluginTuple } from './plugin'
 import type { SourcePatch, SourcePatchOperationFailure } from './source-patch'
 import type { WidgetSystem } from './system'
+import { compileBlueprint } from './blueprint/index'
 import { invokeListenerIsolated } from './runtime/adapter'
 import { applySourcePatch } from './source-patch'
+import { isCoreWidgetSystem } from './system'
 
 export interface WidgetDocumentSnapshot<Plugins extends AnyWidgetPluginTuple = AnyWidgetPluginTuple> {
 	readonly revision: number
@@ -74,7 +77,22 @@ export interface CreateWidgetDocumentOptions<Plugins extends AnyWidgetPluginTupl
 export function createWidgetDocument<const Plugins extends AnyWidgetPluginTuple>(
 	options: CreateWidgetDocumentOptions<Plugins>,
 ): WidgetDocument<Plugins> {
-	let blueprint = options.system.createBlueprint(options.source)
+	// A System that Core made compiles with the records of the previous compile, so a patch reuses the `registerDeps`
+	// results its change did not reach (`blueprint/reuse.ts`). Any other object keeps its own `createBlueprint`.
+	const reusing = isCoreWidgetSystem(options.system)
+	let records: ReuseRecords | null = null
+	let pendingRecords: ReuseRecords | null = null
+	function compile(source: unknown): WidgetSystemBlueprint<Plugins> {
+		if (!reusing)
+			return options.system.createBlueprint(source)
+		const reuse: DepsReuse = { previous: records, next: null }
+		const compiled = compileBlueprint(options.system, source, false, reuse)
+		pendingRecords = reuse.next
+		return compiled
+	}
+
+	let blueprint = compile(options.source)
+	records = pendingRecords
 	let snapshot: WidgetDocumentSnapshot<Plugins> = Object.freeze({ revision: 0, blueprint })
 	let phase: 'idle' | 'applying' | 'notifying' = 'idle'
 	const subscribers: Subscriber<Plugins>[] = []
@@ -117,9 +135,10 @@ export function createWidgetDocument<const Plugins extends AnyWidgetPluginTuple>
 			// Compilation is deliberately inside the atomic boundary but happens only once after all
 			// mechanical operations have succeeded. A callback contract violation throws and leaves the old
 			// snapshot committed because the assignment below has not happened yet.
-			const nextBlueprint = options.system.createBlueprint(result.value.source)
+			const nextBlueprint = compile(result.value.source)
 			const previous = snapshot
 			blueprint = nextBlueprint
+			records = pendingRecords
 			snapshot = Object.freeze({ revision: snapshot.revision + 1, blueprint: nextBlueprint })
 			const committed = snapshot
 			const commit: WidgetDocumentCommit<Plugins> = Object.freeze({ previous, patch })

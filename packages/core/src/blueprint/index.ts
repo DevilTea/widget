@@ -28,6 +28,7 @@ import type { AnyWidgetPluginTuple } from '../plugin'
 import type { WidgetSystem } from '../system'
 import type { WidgetId, WidgetMemberKey } from '../types'
 import type { WorkingNode } from './recovery'
+import type { DepsReuse } from './reuse'
 import { EMPTY_DIAGNOSTICS } from '../diagnostic'
 import { blueprintInternals } from '../internal/contract'
 import { inspectJsonValue, inspectParsedJsonValue } from '../json'
@@ -102,19 +103,24 @@ function buildCompiledNodes(nodes: readonly WorkingNode[], diagnosticsByNode: Re
  *
  * Compile-time plugin callbacks (config, structure, `registerDeps`) own no dependency or `emit` callables,
  * so a Blueprint compiled while a Method runs must not let them use that Method's (see `callbackScope`).
+ *
+ * `reuse` is given by a `WidgetDocument` only: the compile reuses `registerDeps` results of the previous compile
+ * whose facts still hold, and leaves its own records in `reuse.next` (see `reuse.ts`).
  */
 export function compileBlueprint<Plugins extends AnyWidgetPluginTuple>(
 	system: WidgetSystem<Plugins>,
 	definition: unknown,
 	sourceJsonProven = false,
+	reuse?: DepsReuse,
 ): WidgetSystemBlueprint<Plugins> {
-	return runOutsideCallbacks(() => compileBlueprintOutsideCallbacks(system, definition, sourceJsonProven))
+	return runOutsideCallbacks(() => compileBlueprintOutsideCallbacks(system, definition, sourceJsonProven, reuse))
 }
 
 function compileBlueprintOutsideCallbacks<Plugins extends AnyWidgetPluginTuple>(
 	system: WidgetSystem<Plugins>,
 	definition: unknown,
 	sourceJsonProven: boolean,
+	reuse: DepsReuse | undefined,
 ): WidgetSystemBlueprint<Plugins> {
 	const recovery = recoverBlueprint(system, definition)
 	const { nodes, rootNodeId, nodeIdByPublicNode, nodeIdsByWidgetId, finalDiagnostics, diagnosticsByNode } = recovery
@@ -135,7 +141,7 @@ function compileBlueprintOutsideCallbacks<Plugins extends AnyWidgetPluginTuple>(
 
 	runStructureValidation(system as unknown as WidgetSystem<AnyWidgetPluginTuple>, nodes, semanticOrder, compileFacade, finalDiagnostics)
 
-	const { edges, memberCount, directEffects, methodId } = resolveDependencies(nodes, semanticOrder, rootNodeId, nodeIdsByWidgetId, compileFacade, finalDiagnostics)
+	const { edges, memberCount, directEffects, methodId } = resolveDependencies(nodes, semanticOrder, rootNodeId, nodeIdsByWidgetId, compileFacade, finalDiagnostics, reuse)
 
 	const analysis = runGraphAnalysis(nodes, semanticOrder, edges, memberCount, directEffects, methodId, finalDiagnostics)
 

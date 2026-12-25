@@ -1612,9 +1612,13 @@ and it must have no side effects.
   different dependency graph.
 - A watcher's `on` still runs once per Blueprint, over that Blueprint's result
   of `registerDeps`.
-- Core `0.6` does not reuse results yet: it still calls `registerDeps` once per
-  member and Blueprint. The rule is stated now, so that a later release can
-  reuse results without another breaking change.
+- A [`WidgetDocument`](#widgetdocument-and-sourcepatch) reuses results. After
+  a patch it calls `registerDeps` again only for a member whose node's source
+  subtree the patch changed, or whose call read through `blueprint` something
+  the patch changed (`root`, `getWidget`, `getParent`, `getLocation`). A
+  patch changes the source of every widget on the path to what it edits, so the
+  root's members, and every call that reads `blueprint.root`, always run again. `system.createBlueprint`,
+  `createBlueprintFromJson` and `blueprint.recompile` always call it.
 
 #### Depending on slot children: `slot(name)`
 
@@ -2173,6 +2177,11 @@ revision does not advance and subscribers are not notified. Equality is
 JSON-domain equality (numbers by SameValueZero), independent of object
 prototypes. A changing patch compiles the next Blueprint once after all
 operations succeed, commits it at `revision + 1`, then notifies subscribers.
+That compile reuses the `registerDeps` results of the previous revision that
+the patch did not reach (see [When `registerDeps` runs](#when-registerdeps-runs)),
+so a patch to one widget costs less than compiling the whole source. It needs a
+System from `createWidgetSystem`, and a source in which every widget is its own
+object.
 `failure.code` is one of:
 
 - `reentrant-apply`: `applyPatch()` was called while the Document was applying

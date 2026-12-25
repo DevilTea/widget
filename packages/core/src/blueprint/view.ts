@@ -30,7 +30,9 @@ import type {
 import type { AnyWidgetPluginTuple } from '../plugin'
 import type { WidgetId, WidgetMemberKey } from '../types'
 import type { WorkingNode } from './recovery'
+import type { FactRecorder } from './reuse'
 import { readWidgetPluginDefinition } from '../plugin'
+import { recordLocation, recordParent, recordRoot, recordWidget } from './reuse'
 
 const EMPTY_CHILDREN: readonly BlueprintWidgetNode[] = Object.freeze([])
 const EMPTY_FACADE_CHILDREN: readonly BlueprintWidgetNodeView[] = Object.freeze([])
@@ -121,6 +123,8 @@ export interface CompileFacade<Plugins extends AnyWidgetPluginTuple = AnyWidgetP
 	readonly facadeForNodeId: (nodeId: InternalNodeId) => BlueprintWidgetNodeView<Plugins>
 	/** Resolves either a facade node (the common case) or a real node back to its internal node id. */
 	readonly resolveNodeId: (node: unknown) => InternalNodeId | undefined
+	/** Records what `view` answers while its list is set (see `reuse.ts`). */
+	readonly recorder: FactRecorder
 }
 
 /**
@@ -137,6 +141,7 @@ export function createCompileFacade<Plugins extends AnyWidgetPluginTuple>(
 	const facadeByNodeId = new Map<InternalNodeId, BlueprintWidgetNodeView>()
 	const nodeIdByFacade = new Map<BlueprintWidgetNodeView, InternalNodeId>()
 	const facadeLocationByNodeId = new Map<InternalNodeId, WidgetLocationView | null>()
+	const recorder: FactRecorder = { active: false, list: null, unreusable: false }
 
 	function facadeForNodeId(nodeId: InternalNodeId): BlueprintWidgetNodeView {
 		const cached = facadeByNodeId.get(nodeId)
@@ -214,13 +219,17 @@ export function createCompileFacade<Plugins extends AnyWidgetPluginTuple>(
 
 	const view: BlueprintCompileView<Plugins> = {
 		get root() {
+			recordRoot(recorder)
 			return facadeForNodeId(rootNodeId) as BlueprintWidgetNodeView<Plugins>
 		},
 
 		getWidget(id) {
 			const ids = nodeIdsByWidgetId.get(id)
-			if (ids === undefined || ids.length !== 1)
+			if (ids === undefined || ids.length !== 1) {
+				recordWidget(recorder, id, null)
 				return null
+			}
+			recordWidget(recorder, id, nodes[ids[0]!]!)
 			return facadeForNodeId(ids[0]!) as BlueprintWidgetNodeView<Plugins>
 		},
 
@@ -229,6 +238,7 @@ export function createCompileFacade<Plugins extends AnyWidgetPluginTuple>(
 			if (nodeId === undefined)
 				return null
 			const parentNodeId = nodes[nodeId]!.parentNodeId
+			recordParent(recorder, nodes[nodeId]!, parentNodeId === null ? null : nodes[parentNodeId]!)
 			return parentNodeId === null ? null : (facadeForNodeId(parentNodeId) as BlueprintWidgetNodeView<Plugins>)
 		},
 
@@ -236,6 +246,8 @@ export function createCompileFacade<Plugins extends AnyWidgetPluginTuple>(
 			const nodeId = resolveNodeId(node)
 			if (nodeId === undefined)
 				return null
+			const parentNodeId = nodes[nodeId]!.parentNodeId
+			recordLocation(recorder, nodes[nodeId]!, parentNodeId === null ? null : nodes[parentNodeId]!)
 			return facadeLocationForNodeId(nodeId) as WidgetLocationView<Plugins> | null
 		},
 
@@ -269,5 +281,6 @@ export function createCompileFacade<Plugins extends AnyWidgetPluginTuple>(
 		view,
 		facadeForNodeId: nodeId => facadeForNodeId(nodeId) as BlueprintWidgetNodeView<Plugins>,
 		resolveNodeId,
+		recorder,
 	}
 }
