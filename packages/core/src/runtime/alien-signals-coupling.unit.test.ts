@@ -14,6 +14,9 @@ interface ComputedNode { deps: Link | undefined, depsTail: Link | undefined, fla
 /** alien-signals@3.2.1 `ReactiveFlags.Dirty`. */
 const DIRTY = 16
 
+/** alien-signals@3.2.1 `ReactiveFlags.Pending`. */
+const PENDING = 32
+
 function lastLink(node: ComputedNode): Link | undefined {
 	let link = node.depsTail ?? node.deps
 	while (link?.nextDep !== undefined)
@@ -167,5 +170,29 @@ describe('alien-signals internals Core relies on (ALIEN-SIGNALS COUPLING in prop
 		expect(readerHolder.node!.deps!.dep)
 			.not
 			.toBe(undefined)
+	})
+
+	it('6: leaves a computed `Pending` when a dependency it has already read is written while it is evaluated, tells no reader, and checks it again when read', () => {
+		const shared = signal(0)
+		const early = computed(() => shared())
+		const holder: { node: ComputedNode | null } = { node: null }
+		let writes = 1
+		const reader = computed(function (this: ComputedNode) {
+			holder.node = this
+			const value = early()
+			if (writes-- > 0)
+				shared(value + 1)
+			return value
+		})
+		const outer = computed(() => reader())
+
+		expect(outer())
+			.toBe(0)
+		expect(holder.node!.flags & PENDING)
+			.toBe(PENDING)
+		expect(outer())
+			.toBe(0)
+		expect(reader())
+			.toBe(1)
 	})
 })

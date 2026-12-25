@@ -520,9 +520,10 @@ later occurrence is de-identified with its available subtree preserved.
 - A throwing Property `compute` never makes a writer (`state.set`, a Method call,
   `loadState()`, `resetState()`) throw and never suppresses other subscribers; it is reported
   separately, while `get()` and dependency reads still rethrow. The exception
-  stays cached until a dependency changes — except a stack overflow (a first
-  read of a chain of on the order of a thousand Properties), which the next read
-  evaluates again, so a long chain can be warmed bottom-up.
+  stays cached until a dependency changes — except a stack overflow (a `compute`
+  that recurses too deep, or a host that calls with almost no stack left), which a
+  read of a later call into the Runtime evaluates again. The length of a chain of
+  Properties does not cause one.
 - `runtime.snapshotState()` returns the current State as a plain
   `Record<WidgetId, Record<string, unknown>>` (`null` members omitted unless
   `includeNull: true`), and `runtime.loadState(values)` sets such a record as one

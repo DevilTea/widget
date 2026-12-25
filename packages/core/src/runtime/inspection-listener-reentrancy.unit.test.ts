@@ -586,6 +586,26 @@ describe('state inspection listeners that write the State they observe', () => {
 				.fill(-2))
 	})
 
+	it('may cause as many notifications in every host call as in the first', async () => {
+		const chain = createChain(1)
+		const n = chain.link(0).state.n
+		let calls = 0
+		chain.inspectState(0)
+			.subscribe((snapshot) => {
+				calls++
+				// Settles: two notifications of its own for each write of the host.
+				if ((snapshot.value as number) % 3 !== 0)
+					n.set((snapshot.value as number) + 1)
+			})
+		for (let index = 0; index < MAX_NOTIFICATIONS_PER_CALL; index++)
+			n.set(index * 3 + 4)
+		expect(calls)
+			.toBe(MAX_NOTIFICATIONS_PER_CALL * 3)
+		await new Promise(resolve => setTimeout(resolve))
+		expect(reported)
+			.toEqual([])
+	})
+
 	it('are called for every write of one host call that no listener made', () => {
 		const chain = createChain(1)
 		let calls = 0

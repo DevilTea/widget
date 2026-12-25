@@ -78,7 +78,9 @@ const computeExceptionKey: unique symbol = Symbol('@deviltea/widget-core:compute
 interface ComputeException {
 	readonly [computeExceptionKey]: unknown
 	/** The host call in which the evaluation ended (see {@link hostCall}). */
-	readonly call: number
+	call: number
+	/** Whether that call was notifying watchers and subscribers by then. */
+	released: boolean
 }
 
 type PropertyOutcome = ExecutionResult<unknown, RuntimePropertyDiagnostic> | ComputeException
@@ -103,6 +105,9 @@ type ActiveSubscriber = ReturnType<typeof getActiveSub>
  * 4. Tearing a computed down (its last subscriber unlinked) empties its `deps` (`hasCompletedLinks`).
  * 5. Reading a computed with no active subscriber links nothing, and a computed's reader is linked only when the
  *    read returns (`readFromProperty`, `readAtBoundary`).
+ * 6. `flags`, with `Pending` = 32: a write that reaches a computed through a dependency it has already read in the
+ *    evaluation in progress leaves it `Pending` when the getter returns, and is not passed on to what reads it. Its
+ *    next read checks its dependencies again (`needsAnotherRead`).
  *
  * Observed hazard, not relied on: an engine stack overflow thrown inside alien-signals' own bookkeeping (when
  * it calls the getter, or between a computed's update and the marking of its readers) can leave a computed
@@ -125,6 +130,9 @@ interface AlienComputedNode {
 
 /** alien-signals@3.2.1 `ReactiveFlags.Dirty`. */
 const ALIEN_DIRTY = 16
+
+/** alien-signals@3.2.1 `ReactiveFlags.Pending`: a dependency may have changed. */
+const ALIEN_PENDING = 32
 
 /**
  * Makes the evaluation running for `node`, which is abandoned, leave the computed dirty, so that its next read
@@ -186,7 +194,7 @@ const ABANDONMENT: Error = Object.freeze(new Error('widget-core: internal — th
  * One shared object, recognized by identity: an ABANDONMENT that plugin code keeps and throws later is cached
  * as an ordinary compute exception.
  */
-const ABANDONED_OUTCOME: ComputeException = Object.freeze({ [computeExceptionKey]: ABANDONMENT, call: 0 })
+const ABANDONED_OUTCOME: ComputeException = Object.freeze({ [computeExceptionKey]: ABANDONMENT, call: 0, released: false })
 
 /**
  * Evaluation-nesting bookkeeping of the current stack segment. A segment is the stretch of the stack between
@@ -217,7 +225,9 @@ const segment: {
 	 * than restoring it, so a Property is never retained past it.
 	 */
 	recordedTarget: PropertyCell | null
-} = { nesting: 0, abandonedAt: null, recordedTarget: null }
+	/** How many overflows of an earlier host call were evaluated again, ever (see {@link needsAnotherRead}). Not saved. */
+	reevaluations: number
+} = { nesting: 0, abandonedAt: null, recordedTarget: null, reevaluations: 0 }
 
 /**
  * Ends what a Property's `compute` does after one of its reads was abandoned: a `compute` that catches everything goes
@@ -240,14 +250,27 @@ let drives = 0
 const MAX_DRIVE_STALLS = 256
 
 /**
- * Whether `outcome` is an engine stack overflow to evaluate again: one of an earlier host call. One of the call in
- * progress is an outcome like any other. Evaluating it again while a Property that has read it is still evaluating, or a
- * flush is running, would mark dependents dirty that completed a moment ago, and alien-signals does not pass a later
- * write on through a computed that is dirty already: they would keep a stale value, and a subscription above them would
- * hear of nothing.
+ * Whether `outcome` is an engine stack overflow to evaluate again: one of an earlier host call, or one from before
+ * the call in progress began to notify watchers and subscribers, which it does from the stack the host called it on: the
+ * overflow may be that of a Method's own recursion, and they would miss what the call wrote. Any other one is an outcome
+ * like a completed one, so that each is evaluated again twice per call at most. Evaluating it again marks the dependents
+ * that caught it, also those a Property still evaluating has read already (see {@link needsAnotherRead}).
  */
 function isStaleOverflow(outcome: ComputeException): boolean {
-	return outcome.call !== hostCall.number && isEngineStackOverflow(outcome[computeExceptionKey])
+	return (outcome.call !== hostCall.number || (!outcome.released && hostCall.releasedIn === hostCall.number))
+		&& isEngineStackOverflow(outcome[computeExceptionKey])
+}
+
+/**
+ * Whether `p`, just read, has to be read again: an overflow of an earlier host call was evaluated again meanwhile
+ * (`seen` is the count before the read), after `p` had read a Property that caught it. alien-signals leaves `p` marked
+ * for a check then, but what read `p` is not: it would hold a value made of both outcomes, and since a write is not
+ * passed on through a computed that is marked already, it would hear of no later one. The read checks `p` and its
+ * dependencies again. It ends: every round needs another overflow of an earlier call.
+ */
+function needsAnotherRead(p: PropertyCell, seen: number): boolean {
+	return segment.reevaluations !== seen
+		&& (((p.currentNode as AlienComputedNode | null)?.flags ?? 0) & (ALIEN_DIRTY | ALIEN_PENDING)) !== 0
 }
 
 /**
@@ -401,6 +424,8 @@ export interface PropertyPrimitive extends CallbackOwner {
 	deps: unknown
 	retries: number
 	retrySignal: { (): number, (value: number): void } | null
+	/** The overflow that {@link reevaluate} is evaluating again, else `null`. */
+	retried: ComputeException | null
 
 	/**
 	 * The current result computed is replaced (see {@link replaceComputed}) when it has no outcome, or when its cached
@@ -443,6 +468,7 @@ type PropertyCell = PropertyPrimitive
  * argument slot either.
  */
 function readFromProperty(this: PropertyCell): ExecutionResult<unknown, RuntimePropertyDiagnostic> {
+	const { reevaluations } = segment
 	if (this.cachedAbandoned && abandonedWithoutReevaluation(this))
 		replaceComputed(this)
 	let result: PropertyOutcome | undefined
@@ -452,11 +478,13 @@ function readFromProperty(this: PropertyCell): ExecutionResult<unknown, RuntimeP
 		result = runRuntimeOperation(read) as PropertyOutcome | undefined
 		if (result !== undefined) {
 			if (computeExceptionKey in result && this.evaluations === evaluationsBefore && isStaleOverflow(result))
-				result = runRuntimeOperation(reevaluate, this)
+				result = reevaluateFromProperty(this, result)
 			// Replaced while it evaluated (code it ran read this Property again, see `replaceComputed`): the
 			// reader links the fresh computed too, since the replaced one drops its dependency links.
 			else if (this.resultComputed !== read)
 				result = runRuntimeOperation(this.resultComputed) as PropertyOutcome
+			if (segment.reevaluations !== reevaluations)
+				result = readUntilSettled(this, result, reevaluations)
 			return finishReadFromProperty(this, result)
 		}
 		replaceComputed(this)
@@ -475,7 +503,7 @@ function readFromProperty(this: PropertyCell): ExecutionResult<unknown, RuntimeP
 			result = runRuntimeOperation(this.resultComputed) as PropertyOutcome
 		}
 		else if (computeExceptionKey in result && this.evaluations === evaluationsBefore && isStaleOverflow(result)) {
-			result = runRuntimeOperation(reevaluate, this)
+			result = reevaluateFromProperty(this, result)
 		}
 	}
 	finally {
@@ -485,7 +513,22 @@ function readFromProperty(this: PropertyCell): ExecutionResult<unknown, RuntimeP
 	// here, as any tracked read would.
 	if (result !== ABANDONED_OUTCOME)
 		result = runRuntimeOperation(this.resultComputed) as PropertyOutcome
+	if (segment.reevaluations !== reevaluations)
+		result = readUntilSettled(this, result, reevaluations)
 	return finishReadFromProperty(this, result)
+}
+
+function reevaluateFromProperty(p: PropertyCell, overflow: ComputeException): PropertyOutcome {
+	return runRuntimeOperation(() => reevaluate(p, overflow))
+}
+
+/** Reads `p` again, tracked by the reading Property, while {@link needsAnotherRead} says so. */
+function readUntilSettled(p: PropertyCell, result: PropertyOutcome, seen: number): PropertyOutcome {
+	while (result !== ABANDONED_OUTCOME && needsAnotherRead(p, seen)) {
+		seen = segment.reevaluations
+		result = runRuntimeOperation(attempt, p)
+	}
+	return result
 }
 
 /**
@@ -571,8 +614,13 @@ function replaceComputed(p: PropertyCell): void {
  * operation leaves, like any write made while an evaluation may run. A computed no write reaches any more
  * is replaced instead (see {@link isUnreachable}; only reachable after an engine stack overflow; not covered
  * by a deterministic test).
+ *
+ * An evaluation that overflows again returns the same outcome object, which is no change: the Properties that caught
+ * it are not evaluated again, and nobody is notified. Otherwise a subscriber that reads this Property and one that
+ * caught its overflow, each read a host call of its own (a Vue component that renders both), would notify itself forever.
  */
-function reevaluate(p: PropertyCell): PropertyOutcome {
+function reevaluate(p: PropertyCell, overflow: ComputeException): PropertyOutcome {
+	++segment.reevaluations
 	if (isUnreachable(p)) {
 		replaceComputed(p)
 	}
@@ -580,7 +628,13 @@ function reevaluate(p: PropertyCell): PropertyOutcome {
 		const signal = p.retrySignal!
 		writeDeferringFlush(() => signal(++p.retries))
 	}
-	return p.resultComputed()
+	p.retried = overflow
+	try {
+		return p.resultComputed()
+	}
+	finally {
+		p.retried = null
+	}
 }
 
 /**
@@ -610,7 +664,7 @@ function attempt(p: PropertyCell): PropertyOutcome {
 		if (result === ABANDONED_OUTCOME)
 			return readAbandonedAgain(p)
 		if (isStaleOverflow(result))
-			return reevaluate(p)
+			return reevaluate(p, result)
 	}
 	return result
 }
@@ -627,14 +681,23 @@ function attempt(p: PropertyCell): PropertyOutcome {
  * operation leaves (see {@link publishInspectionCompletion}), never from the caller's frame after it returned.
  */
 function readAtBoundary(p: PropertyCell, subscriber: ActiveSubscriber): PropertyOutcome {
-	// {@link attempt}, with its rare branches out of line: every warm read takes this path.
+	// {@link attempt}, with its rare branches out of line.
 	const evaluationsBefore = p.evaluations
+	let { reevaluations } = segment
 	let outcome = p.resultComputed() as PropertyOutcome | undefined
+	// The warm read: the result already published, which every evaluation replaces.
+	if (outcome === p.lastPublishedResult && subscriber === undefined)
+		return outcome as PropertyOutcome
 	if (outcome === undefined || computeExceptionKey in outcome)
 		outcome = completeBoundaryOutcome(p, outcome, evaluationsBefore)
+	while (needsAnotherRead(p, reevaluations)) {
+		reevaluations = segment.reevaluations
+		outcome = attempt(p)
+		if (outcome === ABANDONED_OUTCOME)
+			outcome = driveAbandonedRead(p)
+	}
 	if (subscriber !== undefined)
 		outcome = linkSubscriber(p, subscriber, outcome)
-	// A warm read returns the result already published: one identity comparison.
 	if (outcome !== p.lastPublishedResult && !(computeExceptionKey in outcome)) {
 		p.lastPublishedResult = outcome
 		publishInspectionCompletion(p)
@@ -679,7 +742,7 @@ function completeBoundaryOutcome(p: PropertyCell, outcome: PropertyOutcome | und
 			outcome = readAbandonedAgain(p)
 		}
 		else if (isStaleOverflow(outcome as ComputeException)) {
-			outcome = reevaluate(p)
+			outcome = reevaluate(p, outcome as ComputeException)
 		}
 	}
 	return outcome === ABANDONED_OUTCOME ? driveAbandonedRead(p) : outcome
@@ -768,6 +831,7 @@ export function createPropertyPrimitive(context: RuntimeContext, params: CreateP
 		deps: undefined,
 		retries: 0,
 		retrySignal: null,
+		retried: null,
 		currentNode: null,
 		cachedAbandoned: false,
 		inProgress: 0,
@@ -908,7 +972,21 @@ function bindPropertyFunctions(p: PropertyCell): void {
 			// the exception used to propagate out of the computed.
 			// Without a call: the stack may be exhausted here.
 			hostCall.hasWork = true
-			return { [computeExceptionKey]: error, call: hostCall.number }
+			hostCall.threwIn = hostCall.number
+			const released = hostCall.releasedIn === hostCall.number
+			if (p.retried !== null) {
+				try {
+					if (isEngineStackOverflow(error)) {
+						p.retried.call = hostCall.number
+						p.retried.released = released
+						return p.retried
+					}
+				}
+				catch {
+					// No stack left for that call: another outcome, as for a first evaluation.
+				}
+			}
+			return { [computeExceptionKey]: error, call: hostCall.number, released }
 		}
 		finally {
 			// The outermost evaluation of the segment ends the unwinding, so evaluations that start later on this

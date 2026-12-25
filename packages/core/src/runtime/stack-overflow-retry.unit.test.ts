@@ -157,8 +157,148 @@ describe('a stack overflow outcome', () => {
 		})
 		expect(control.computeRuns)
 			.toBe(1)
+		// A later call evaluates it once too, however often it reads it.
+		control.throwing = engineOverflow
+		runRuntimeOperation(() => {
+			for (let read = 0; read < 3; read++) {
+				expect(() => widget.properties.flaky.get())
+					.toThrow(engineOverflow as Error)
+			}
+		})
+		expect(control.computeRuns)
+			.toBe(2)
+		control.throwing = null
 		expect(widget.properties.dependent.get())
 			.toEqual({ ok: true, value: 11 })
+	})
+
+	it.each(['caught', 'thrown', 'in a listener'])('of a Method\'s own deep read hides nothing from the watchers and subscribers of the call (%s)', (how) => {
+		let deep = false
+		let runs = 0
+		const number = { description: undocumented, validate: (input: unknown): input is number => typeof input === 'number', default: () => 0 }
+		const plugin = (createWidgetPlugin('host')
+			.description(undocumented)
+			.interfaces<any>() as any)
+			.state((state: any) => state.n(number)
+				.copy(number))
+			.properties((properties: any) => properties.total({
+				description: undocumented,
+				registerDeps: ({ dep }: any) => ({ n: dep.self.state.get('n') }),
+				compute: ({ deps }: any) => {
+					runs++
+					const { value } = deps.n()
+					if (deep)
+						throw engineOverflow
+					return value * 10
+				},
+			}))
+			.methods((methods: any) => methods.update({
+				description: undocumented,
+				params: [undocumented],
+				emits: ['step'],
+				validateArgs: () => true,
+				registerDeps: ({ dep }: any) => ({ set: dep.self.state.set('n'), total: dep.self.properties.get('total') }),
+				execute: ({ deps, args, emit }: any) => {
+					deps.set(args[0])
+					// Stands for a read from so deep in the Method's own recursion that only there the stack ends.
+					deep = true
+					try {
+						if (how === 'in a listener')
+							emit.step()
+						deps.total()
+					}
+					catch (error) {
+						if (how === 'thrown')
+							throw error
+					}
+					finally {
+						deep = false
+					}
+				},
+			}))
+			.watchers((watchers: any) => watchers.follow({
+				description: undocumented,
+				registerDeps: ({ dep }: any) => ({ total: dep.self.properties.get('total'), copy: dep.self.state.set('copy') }),
+				on: ({ deps }: any) => [deps.total],
+				execute: ({ deps }: any) => deps.copy(deps.total().value),
+			}))
+			.events({ step: { description: undocumented } })
+			.done()
+		const widget = (createWidgetSystem({ plugins: [plugin] } as never) as any).createBlueprint({ id: 'host', type: 'host' })
+			.createRuntime()
+			.getWidget('host')
+		const heard: unknown[] = []
+		const caught: unknown[] = []
+		widget.properties.total.subscribe((result: any) => heard.push(result.value))
+		widget.events.step.subscribe(() => {
+			try {
+				widget.properties.total.get()
+			}
+			catch (error) {
+				caught.push(error)
+			}
+		})
+		widget.state.n.set(1)
+		runs = 0
+		if (how === 'thrown') {
+			expect(() => widget.methods.update(2))
+				.toThrow(engineOverflow as Error)
+		}
+		else {
+			expect(widget.methods.update(2).ok)
+				.toBe(true)
+		}
+		expect([heard, widget.state.copy.get(), caught.length])
+			.toEqual([[10, 20], 20, how === 'in a listener' ? 1 : 0])
+		// Once where it overflowed, and once for the watcher and the subscriber.
+		expect(runs)
+			.toBe(2)
+	})
+
+	it('is evaluated again once for all watchers and subscribers of the call, and not when it was one of theirs', () => {
+		const runs = { early: 0, late: 0 }
+		const property = (name: 'early' | 'late') => ({
+			description: undocumented,
+			registerDeps: ({ dep }: any) => ({ n: dep.self.state.get('n') }),
+			compute: ({ deps }: any) => {
+				runs[name]++
+				if (deps.n().value > 0)
+					throw engineOverflow
+				return 0
+			},
+		})
+		const plugin = (createWidgetPlugin('host')
+			.description(undocumented)
+			.interfaces<any>() as any)
+			.state((state: any) => state.n({ description: undocumented, validate: (input: unknown): input is number => typeof input === 'number', default: () => 0 }))
+			.properties((properties: any) => properties.early(property('early'))
+				.late(property('late')))
+			.done()
+		const widget = (createWidgetSystem({ plugins: [plugin] } as never) as any).createBlueprint({ id: 'host', type: 'host' })
+			.createRuntime()
+			.getWidget('host')
+		const reads: string[] = []
+		for (let subscriber = 0; subscriber < 3; subscriber++) {
+			widget.state.n.subscribe(() => {
+				for (const name of ['early', 'late']) {
+					try {
+						widget.properties[name].get()
+					}
+					catch {
+						reads.push(name)
+					}
+				}
+			})
+		}
+		runRuntimeOperation(() => {
+			widget.state.n.set(1)
+			expect(() => widget.properties.early.get())
+				.toThrow(engineOverflow as Error)
+		})
+		expect(reads)
+			.toEqual(['early', 'late', 'early', 'late', 'early', 'late'])
+		expect(runs)
+			.toEqual({ early: 2, late: 1 })
 	})
 
 	it('notifies a subscriber once the retried evaluation completes', () => {
@@ -453,6 +593,145 @@ describe('properties that catch the overflow of one they share', () => {
 			.createRuntime()
 			.getWidget('diamond')
 	}
+
+	it.each([false, true])('keep up with later writes when a Property that reads several of them is evaluated again in a later call (recovered: %s)', (recovers) => {
+		let healthy = false
+		const guarded = (read: () => any): string => {
+			try {
+				return read().value
+			}
+			catch (error) {
+				if (error !== engineOverflow)
+					throw error
+				return 'fallback'
+			}
+		}
+		const plugin = (createWidgetPlugin('shared')
+			.description(undocumented)
+			.interfaces<any>() as any)
+			.state((state: any) => state.n({ ...number, default: () => 0 })
+				.m({ ...number, default: () => 0 }))
+			.properties((properties: any) => properties
+				.deep({
+					description: undocumented,
+					compute: () => {
+						if (!healthy)
+							throw engineOverflow
+						return 'fine'
+					},
+				})
+				.safe({
+					description: undocumented,
+					registerDeps: ({ dep }: any) => ({ deep: dep.self.properties.get('deep'), m: dep.self.state.get('m') }),
+					compute: ({ deps }: any) => `${guarded(deps.deep)}/${deps.m().value}`,
+				})
+				.join({
+					description: undocumented,
+					registerDeps: ({ dep }: any) => ({ n: dep.self.state.get('n'), safe: dep.self.properties.get('safe'), deep: dep.self.properties.get('deep') }),
+					compute: ({ deps }: any) => `${deps.n().value}: ${deps.safe().value} + ${guarded(deps.deep)}`,
+				})
+				.top({
+					description: undocumented,
+					registerDeps: ({ dep }: any) => ({ n: dep.self.state.get('n'), join: dep.self.properties.get('join') }),
+					compute: ({ deps }: any) => `${deps.n().value} [${deps.join().value}]`,
+				}))
+			.done()
+		// Read from `top`, which `join` is a dependency of, and from `join` itself; read by the host and by a subscription.
+		for (const name of ['top', 'join']) {
+			for (const subscribed of [false, true]) {
+				healthy = false
+				const { state, properties } = (createWidgetSystem({ plugins: [plugin] } as never) as any).createBlueprint({ id: 'shared', type: 'shared' })
+					.createRuntime()
+					.getWidget('shared')
+				const received: string[] = []
+				const textOf = (n: number, m: number, deep: string): string => {
+					const join = `${n}: ${deep}/${m} + ${deep}`
+					return name === 'join' ? join : `${n} [${join}]`
+				}
+				if (subscribed)
+					properties[name].subscribe((result: any) => received.push(result.value))
+				expect(properties[name].get().value)
+					.toBe(textOf(0, 0, 'fallback'))
+				healthy = recovers
+				const deep = recovers ? 'fine' : 'fallback'
+				const expected: string[] = []
+				for (const [member, value] of [['n', 1], ['m', 1], ['m', 2], ['n', 2], ['m', 3]] as const) {
+					state[member].set(value)
+					expected.push(textOf(state.n.get(), state.m.get(), deep))
+					expect(properties[name].get().value)
+						.toBe(expected.at(-1))
+					expect(received)
+						.toEqual(subscribed ? expected : [])
+				}
+			}
+		}
+	})
+
+	it('keep up with later writes when one that recovers uncovers another that overflowed', () => {
+		let healthy = false
+		const guarded = (read: () => any): string => {
+			try {
+				return read().value
+			}
+			catch (error) {
+				if (error !== engineOverflow)
+					throw error
+				return 'fallback'
+			}
+		}
+		const property = (names: string[], compute: (deps: any) => unknown) => ({
+			description: undocumented,
+			registerDeps: ({ dep }: any) => Object.fromEntries(names.map(name => [name, name === 'm' ? dep.self.state.get('m') : dep.self.properties.get(name)])),
+			compute: ({ deps }: any) => compute(deps),
+		})
+		const plugin = (createWidgetPlugin('two')
+			.description(undocumented)
+			.interfaces<any>() as any)
+			.state((state: any) => state.m({ ...number, default: () => 0 }))
+			.properties((properties: any) => properties
+				.first(property([], () => {
+					if (!healthy)
+						throw engineOverflow
+					return 'fine'
+				}))
+				.second(property([], () => {
+					throw engineOverflow
+				}))
+				.early(property(['second', 'm'], deps => `${guarded(deps.second)}/${deps.m().value}`))
+				.late(property(['first', 'second'], deps => guarded(deps.first) === 'fine' ? guarded(deps.second) : 'waiting'))
+				.join(property(['early', 'late', 'first'], deps => `${deps.early().value} ${deps.late().value} ${guarded(deps.first)}`))
+				.top(property(['join'], deps => deps.join().value)))
+			.done()
+		const { state, properties } = (createWidgetSystem({ plugins: [plugin] } as never) as any).createBlueprint({ id: 'two', type: 'two' })
+			.createRuntime()
+			.getWidget('two')
+		expect([properties.early.get().value, properties.late.get().value])
+			.toEqual(['fallback/0', 'waiting'])
+		healthy = true
+		// The first read of `join`: `first` recovers after `late` was read, which then reads `second` after `early` was read.
+		expect(properties.top.get().value)
+			.toBe('fallback/0 fallback fine')
+		for (const m of [1, 2]) {
+			state.m.set(m)
+			expect(properties.top.get().value)
+				.toBe(`fallback/${m} fallback fine`)
+		}
+	})
+
+	it('are not evaluated again, and notify nobody, when a read of the shared one overflows again', () => {
+		const { state, properties } = createDiamond(1)
+		const received: string[] = []
+		properties.link0.subscribe((result: any) => received.push(result.value))
+		for (let read = 0; read < 3; read++) {
+			expect(() => properties.deep.get())
+				.toThrow(engineOverflow)
+		}
+		expect(received)
+			.toEqual([])
+		state.head.set(1)
+		expect(received)
+			.toEqual(['fine/0 + fine'])
+	})
 
 	// Longer than one and two segments of nested evaluations, too.
 	it.each([1, 5, 11, 12, 13, 30])('keep up with later writes, read or subscribed at the end of a chain of %i', (length) => {

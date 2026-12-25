@@ -309,8 +309,12 @@ export const MAX_CAUSED_DELIVERIES = 100_000
  * another one in the next call (a subscription that counted a notification, a Property whose evaluation overflowed the
  * engine stack). One flag for all, so that the check every outermost operation makes when it leaves is one load and one
  * test while there is none, the common case. Fields rather than functions, for a reader that has no stack left for a call.
+ *
+ * `threwIn` is the last call in which a Property's evaluation threw, and `releasedIn` the last of those that began to
+ * notify watchers and subscribers ({@link releaseBatches}, {@link endBatchDeferringFlush}): what overflowed before that did so on a stack that may have
+ * been much deeper, in a Method's own recursion.
  */
-export const hostCall = { hasWork: false, number: 1 }
+export const hostCall = { hasWork: false, number: 1, threwIn: 0, releasedIn: 0 }
 
 /**
  * How many times one subscription's listener is notified within one host call into the Runtime, the deliveries
@@ -390,6 +394,8 @@ function describeSubscription(subject: SubscriptionSubject, owner: SubscriptionO
  */
 function releaseBatches(): void {
 	while (getBatchDepth() > entryBatchDepth) {
+		if (hostCall.threwIn === hostCall.number)
+			hostCall.releasedIn = hostCall.number
 		try {
 			endBatch()
 		}
@@ -878,6 +884,8 @@ export function writeDeferringFlush(write: () => void): void {
 export function endBatchDeferringFlush(): void {
 	if (operationDepth > 1)
 		return
+	if (hostCall.threwIn === hostCall.number)
+		hostCall.releasedIn = hostCall.number
 	endBatch()
 }
 
