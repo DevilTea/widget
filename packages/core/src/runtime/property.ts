@@ -250,9 +250,9 @@ let drives = 0
 const MAX_DRIVE_STALLS = 256
 
 /**
- * Whether `outcome` is an engine stack overflow to evaluate again: one of an earlier host call, or one from before an
- * operation that wrote State began to notify (see `beginOverflowRound`). Any other one is an outcome like a completed
- * one, so that each is evaluated again at most once per call and per such operation. Evaluating it again marks the
+ * Whether `outcome` is an engine stack overflow to evaluate again: one of an earlier host call, or one from before the
+ * watcher or subscriber that is notified now (see `beginOverflowRound`). Any other one is an outcome like a completed
+ * one, so that each is evaluated again at most once per call and per notification. Evaluating it again marks the
  * dependents that caught it, also those a Property still evaluating has read already (see {@link needsAnotherRead}).
  */
 function isStaleOverflow(outcome: ComputeException): boolean {
@@ -989,12 +989,14 @@ function bindPropertyFunctions(p: PropertyCell): void {
 			// Without a call: the stack may be exhausted here.
 			hostCall.hasWork = true
 			hostCall.threw = true
-			if (p.retried !== null) {
+			// Or one that alien-signals evaluates for a dependent, after a read whose evaluation was abandoned.
+			const retried = p.retried ?? p.unfinishedRetry
+			if (retried !== null) {
 				try {
 					if (isEngineStackOverflow(error)) {
-						p.retried.call = hostCall.number
-						p.retried.round = hostCall.round
-						return p.retried
+						retried.call = hostCall.number
+						retried.round = hostCall.round
+						return retried
 					}
 				}
 				catch {

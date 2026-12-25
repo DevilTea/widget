@@ -311,26 +311,35 @@ export const MAX_CAUSED_DELIVERIES = 100_000
  * test while there is none, the common case. Fields rather than functions, for a reader that has no stack left for a call.
  *
  * `round` numbers the stretches of all calls between which an engine stack overflow that a Property caches is evaluated
- * again (see {@link beginOverflowRound}); `threw` and `wrote` say whether a Property's evaluation threw, and a State
- * changed, since the last one began.
+ * again (see {@link beginOverflowRound}), and `threw` says whether a Property's evaluation threw since the last one began.
+ * `idleRounds` counts those that began in this call since a State changed.
  */
-export const hostCall = { hasWork: false, number: 1, round: 0, threw: false, wrote: false }
+export const hostCall = { hasWork: false, number: 1, round: 0, threw: false, idleRounds: 0 }
 
 /**
- * Called before watchers and subscribers see what an operation wrote, and between two subscribers for what the listener
- * of the first wrote. When a Property overflowed the engine stack meanwhile, that may have been deep in the operation's
- * own recursion (a Method's, a State inspection listener's), and they would miss the write if they were given the
+ * How many rounds may begin in one host call while no State changes. Without a bound, Properties that overflow and
+ * invoke Methods, or are read by the listener of a diagnostic such a Method commits, could evaluate one another again
+ * for ever. More subscribers than this that each overflow a Property in their own recursion, and write nothing, are not
+ * to be expected.
+ */
+const MAX_IDLE_OVERFLOW_ROUNDS = 100
+
+/**
+ * Called before watchers and subscribers see what an operation wrote, and between two of them. When a Property
+ * overflowed the engine stack meanwhile, that may have been deep in a recursion (of the operation's Method, a State
+ * inspection listener, the watcher or subscriber before), and the next one would miss the write if it were given the
  * overflow. So a read evaluates it again from here on (`isStaleOverflow` in `./property`).
  *
  * Not where a nested operation ends, which can be at the bottom of such a recursion: evaluating there again only
- * overflows alien-signals' own bookkeeping. Only after a write, so that each round needs one: Properties that invoke
- * Methods do not evaluate one another again and again. Never inside a `compute`, which must not write.
+ * overflows alien-signals' own bookkeeping. Never inside a `compute`, which must not write.
  */
 export function beginOverflowRound(): void {
-	if (hostCall.threw && hostCall.wrote && callbackScope.owner?.kind !== 'property') {
+	if (!hostCall.threw || callbackScope.owner?.kind === 'property')
+		return
+	if (hostCall.idleRounds < MAX_IDLE_OVERFLOW_ROUNDS) {
+		++hostCall.idleRounds
 		++hostCall.round
 		hostCall.threw = false
-		hostCall.wrote = false
 	}
 }
 
@@ -528,8 +537,10 @@ export function runRuntimeOperationWith<Result, Argument, Argument2>(fn: (argume
  *
  * A separate entry rather than a parameter of {@link runRuntimeOperation}, so that a read, outermost or nested,
  * executes nothing for this; and a copy of its body rather than a call to it, so that an outermost write executes
- * exactly what it did before. Keep the two bodies identical apart from the nested entry and the second argument,
- * which lets a State write pass its State and its candidate to a function that already exists.
+ * exactly what it did before. Keep the two bodies identical apart from the entries and the second argument,
+ * which lets a State write pass its State and its candidate to a function that already exists. An outermost write
+ * notifies when it writes, so its overflow round begins on entry: one that the listener of a queued delivery makes
+ * belongs to a call in which Properties may have overflowed already.
  */
 export function runRuntimeWrite<Result, Argument = undefined, Argument2 = undefined>(fn: (argument: Argument, argument2: Argument2) => Result, argument?: Argument, argument2?: Argument2): Result {
 	// The nested case first: then the outermost case executes the same bytecodes as `runRuntimeOperation`'s, with
@@ -540,6 +551,8 @@ export function runRuntimeWrite<Result, Argument = undefined, Argument2 = undefi
 	}
 	else {
 		entryBatchDepth = getBatchDepth()
+		if (hostCall.threw)
+			beginOverflowRound()
 	}
 	++operationDepth
 	try {
@@ -600,6 +613,7 @@ function finishHostCall(): void {
 	}
 	finally {
 		hostCall.hasWork = false
+		hostCall.idleRounds = 0
 		++hostCall.number
 	}
 }
