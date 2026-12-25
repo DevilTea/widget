@@ -280,11 +280,19 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 		}
 		if (checker.isArrayType(type))
 			return { kind: 'array', items: shapeOf(checker.getTypeArguments(type as ts.TypeReference)[0]!, depth + 1) }
+		if (type.isIntersection()) {
+			// `string & {}` (which keeps the literals beside it in the editor's completions), or a branded primitive: the
+			// value is the primitive.
+			const primitive = type.types.find(member => member.flags & (ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike))
+			if (primitive !== undefined)
+				return shapeOf(primitive, depth + 1)
+		}
 		if (flags & (ts.TypeFlags.Object | ts.TypeFlags.Intersection)) {
 			if (type.getCallSignatures().length > 0)
 				return { kind: 'unknown' }
 			const properties = checker.getPropertiesOfType(type)
-			const index = checker.getIndexInfoOfType(type, ts.IndexKind.String)
+			// The keys of a value are strings, also where the type says `Record<number, T>`.
+			const index = checker.getIndexInfoOfType(type, ts.IndexKind.String) ?? checker.getIndexInfoOfType(type, ts.IndexKind.Number)
 			if (properties.length === 0 && index !== undefined)
 				return { kind: 'record', value: shapeOf(index.type, depth + 1) }
 			const object: Shape = { kind: 'object', properties: properties.map(property => propertyOf(property, depth)) }

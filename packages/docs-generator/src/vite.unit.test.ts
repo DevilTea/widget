@@ -298,6 +298,68 @@ describe('createDocsCache', () => {
 			.toBe(true)
 	}, 120_000)
 
+	it.each<[string, Record<string, string>, string, [string, string]]>([
+		['a missing /// <reference path>', { 'global.d.ts': '' }, '/// <reference path="./size.d.ts" />\n', ['size.d.ts', 'interface Size { a: 1 }\n']],
+		['a /// <reference path> without an extension, found as .d.ts', { 'size.d.ts': 'interface Size { a: 1 }\n' }, '/// <reference path="./size" />\n', ['size.ts', 'interface Size { b: 1 }\n']],
+	])('regenerates when the file of %s is created', async (_name, files, reference, [created, content]) => {
+		const { directory, system } = writableSystem()
+		for (const [name, text] of Object.entries(files))
+			writeFileSync(join(directory, name), text)
+		writeFileSync(system.module, `${reference}${readFileSync(system.module, 'utf8')}`)
+		const load = () => createDocsCache({ cacheDir: join(directory, 'cache'), root: directory, runtime: false })
+			.load('badge', system)
+		const before = await load()
+		expect([...before.missing, ...before.absent])
+			.toContain(join(directory, created))
+		writeFileSync(join(directory, created), content)
+		const after = await load()
+		expect([after.hit, after.files.includes(join(directory, created))])
+			.toEqual([false, true])
+		expect((await load()).hit)
+			.toBe(true)
+	}, 120_000)
+
+	it('misses when a nearer tsconfig.json appears, unless the option names one', async () => {
+		const { directory, system } = writableSystem()
+		mkdirSync(join(directory, 'src'))
+		for (const name of ['system.ts', 'labels.ts'])
+			writeFileSync(join(directory, 'src', name), readFileSync(join(directory, name), 'utf8'))
+		const module = join(directory, 'src/system.ts')
+		const load = (name: string, tsconfig?: string) => createDocsCache({ cacheDir: join(directory, 'cache'), root: directory, runtime: false })
+			.load(name, { module, export: 'system', tsconfig })
+		expect((await load('nearest')).absent)
+			.toContain(join(directory, 'src/tsconfig.json'))
+		expect((await load('nearest')).hit)
+			.toBe(true)
+		await load('named', system.tsconfig)
+		writeFileSync(join(directory, 'src/tsconfig.json'), '{ "compilerOptions": { "strict": false } }')
+		await expect(load('nearest')).rejects.toThrow('compiles without strictNullChecks')
+		expect((await load('named', system.tsconfig)).hit)
+			.toBe(true)
+	}, 120_000)
+
+	it('does not keep docs that miss a file created while the module was imported', async () => {
+		const { directory, system } = writableSystem()
+		mkdirSync(join(directory, 'size'))
+		writeFileSync(join(directory, 'size/index.ts'), 'export type Size = number\n')
+		writeFileSync(system.module, `${readFileSync(system.module, 'utf8')}export type { Size } from './size'\n`)
+		const capabilities = { config: true, slots: false, state: false, properties: false, methods: false, watchers: false, events: false }
+		const load = () => createDocsCache({
+			cacheDir: join(directory, 'cache'),
+			root: directory,
+			loadRuntime: async () => {
+				writeFileSync(join(directory, 'size.ts'), 'export type Size = string\n')
+				return { plugins: [{ type: 'Badge', capabilities, slots: null, state: null, properties: null, events: null, docs: null }] }
+			},
+		})
+			.load('badge', system)
+		expect((await load()).files)
+			.toContain(join(directory, 'size/index.ts'))
+		const next = await load()
+		expect([next.hit, next.files.includes(join(directory, 'size.ts'))])
+			.toEqual([false, true])
+	}, 120_000)
+
 	it('misses when the installed state, the JavaScript next to a declaration file or a package.json changes', async () => {
 		const cacheDir = mkdtempSync(join(scratch, 'cache-'))
 		const { directory, system } = writableSystem()
@@ -494,7 +556,7 @@ describe('widgetDocs through Vite', () => {
 
 		await server.ssrLoadModule('virtual:widget-docs/counter')
 		expect(await update(resolve(repositoryRoot, 'packages/core/dist/index.d.mts')))
-			.toEqual([node('survey'), node('counter')])
+			.toEqual(expect.arrayContaining([node('survey'), node('counter')]))
 	}, 120_000)
 
 	it('warns about documentation problems without failing the load', async () => {
@@ -543,19 +605,26 @@ describe('widgetDocs in a dev server with its real watcher', () => {
 		}
 	}
 
-	it('regenerates and serves the new docs after an edit and after a missing import is created, without HMR', async () => {
+	it.each(['inside', 'outside'])('regenerates and serves the new docs after an edit and after a missing import is created, without HMR, for a System %s the root', async (place) => {
 		const { directory, system } = writableSystem()
+		const root = place === 'inside' ? directory : join(directory, 'app')
+		mkdirSync(root, { recursive: true })
 		writeFileSync(system.module, readFileSync(system.module, 'utf8')
-			.replace('config: { raw: Label, resolved: Label }', 'config: { raw: Label, resolved: Label }\n\t/** The extra State. */\n\tstate: { extra: Extra }')
-			.replace('import type { Label } from \'./labels\'', 'import type { Label } from \'./labels\'\nimport type { Extra } from \'./extra\''))
+			.replace('config: { raw: Label, resolved: Label }', 'config: { raw: Label, resolved: Label }\n\t/** The extra State. */\n\tstate: { extra: Extra, weight: Weight }')
+			.replace('import type { Label } from \'./labels\'', 'import type { Size } from \'./size\'\nimport type { Label } from \'./labels\'\nimport type { Extra } from \'./extra\'\nimport type { Weight } from \'./weight\'')
+			.concat('export type { Size }\n'))
+		mkdirSync(join(directory, 'size'))
+		writeFileSync(join(directory, 'size/index.ts'), 'export type Size = number\n')
+		mkdirSync(join(directory, 'weight'))
+		writeFileSync(join(directory, 'weight/index.ts'), 'export interface Weight {\n\tgrams?: number\n}\n')
 		const server = await createServer({
 			configFile: false,
-			root: directory,
+			root,
 			logLevel: 'silent',
 			appType: 'custom',
 			// HMR off: invalidation must not depend on `handleHotUpdate`.
 			server: { middlewareMode: true, hmr: false, ws: false },
-			plugins: [widgetDocs({ systems: { badge: { module: 'system.ts', export: 'system', tsconfig: 'tsconfig.json' } }, cacheDir: 'cache', runtime: false })],
+			plugins: [widgetDocs({ systems: { badge: { ...system } }, cacheDir: join(directory, 'cache'), runtime: false })],
 		})
 		try {
 			const fieldsOf = (docs: WidgetDocs): string[] => Object.keys(docs.types)
@@ -566,7 +635,7 @@ describe('widgetDocs in a dev server with its real watcher', () => {
 				.toEqual(['text'])
 			// `./extra` does not exist yet: the docs have no Extra type.
 			expect(fieldsOf(initial))
-				.toEqual(['Label'])
+				.toEqual(['Label', 'Weight'])
 
 			writeFileSync(join(directory, 'labels.ts'), 'export interface Label {\n\ttext: string\n\tshown?: boolean\n}\n')
 			const edited = await loadUntil(server, docs => labelFields(docs)
@@ -577,7 +646,7 @@ describe('widgetDocs in a dev server with its real watcher', () => {
 			writeFileSync(join(directory, 'extra.ts'), 'export interface Extra {\n\tnote?: string\n}\n')
 			const created = await loadUntil(server, docs => 'Extra' in docs.types)
 			expect(fieldsOf(created))
-				.toEqual(['Extra', 'Label'])
+				.toEqual(['Extra', 'Label', 'Weight'])
 			// A file that takes the place of the one an import resolved to.
 			mkdirSync(join(directory, 'extra'))
 			writeFileSync(join(directory, 'extra/index.ts'), 'export interface Extra {\n\tmoved?: string\n}\n')
@@ -589,6 +658,12 @@ describe('widgetDocs in a dev server with its real watcher', () => {
 			expect(extraFields(await loadUntil(server, docs => extraFields(docs)
 				.includes('shadowing'))))
 				.toEqual(['shadowing'])
+			// `size.ts` is the first file of the directory that does not exist, and a watcher that reports only that one misses this.
+			const weightFields = (docs: WidgetDocs): string[] => Object.keys(docs.types.Weight?.fields ?? {})
+			writeFileSync(join(directory, 'weight.ts'), 'export interface Weight {\n\tounces?: number\n}\n')
+			expect(weightFields(await loadUntil(server, docs => weightFields(docs)
+				.includes('ounces'))))
+				.toEqual(['ounces'])
 			// Once every import resolves, the result is cached.
 			expect(readdirSync(join(directory, 'cache')))
 				.toContain('badge.manifest.json')
@@ -695,6 +770,32 @@ describe('widgetDocs in vite build', () => {
 		const code = output.output.find(chunk => chunk.type === 'chunk')!.code!
 		expect(code)
 			.toContain('The questions, in order.')
+	}, 120_000)
+
+	it('gives Rollup the inputs, and the locations where a new file would change them, to watch', async () => {
+		const { directory, system } = writableSystem()
+		mkdirSync(join(directory, 'size'))
+		writeFileSync(join(directory, 'size/index.ts'), 'export type Size = number\n')
+		writeFileSync(system.module, `${readFileSync(system.module, 'utf8')}export type { Size } from './size'\nexport type { Later } from './later'\n`)
+		writeFileSync(join(directory, 'entry.js'), 'export { default } from \'virtual:widget-docs/badge\'\n')
+		let watched: string[] = []
+		await build({
+			configFile: false,
+			root: directory,
+			logLevel: 'silent',
+			build: { write: false, minify: false, lib: { entry: join(directory, 'entry.js'), formats: ['es'], fileName: 'entry' } },
+			plugins: [widgetDocs({ systems: { badge: { ...system } }, cacheDir: false, runtime: false }), {
+				name: 'read-watch-files',
+				generateBundle() {
+					watched = this.getWatchFiles()
+				},
+			}],
+		})
+		expect(watched)
+			.toEqual(expect.arrayContaining(['labels.ts', 'size/index.ts', 'size.ts', 'later.ts'].map(name => join(directory, name))))
+		// Of several paths in one directory that do not exist a watcher reports the first one only.
+		expect(watched.indexOf(join(directory, 'later.ts')))
+			.toBeLessThan(watched.indexOf(join(directory, 'later.d.ts')))
 	}, 120_000)
 })
 

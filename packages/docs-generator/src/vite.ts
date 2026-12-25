@@ -13,14 +13,17 @@
  *
  * In dev, the input files of each System, and the locations of its unresolved imports, are added to Vite's watcher.
  * A change to one of them (an edit, a created or deleted file) invalidates only the virtual modules of the Systems that
- * read it, also without HMR (`watchChange`). On an edit Vite also updates their importers (HMR, or a reload when an
- * importer does not accept the update); after a created or deleted file the next load regenerates. A change to any
+ * read it, also without HMR (`watchChange`). Outside Vite's root the directories of the files that do not exist are
+ * watched by the plugin itself: of several such paths in one directory Vite's watcher notices only one. On an edit Vite
+ * also updates their importers (HMR, or a reload when an importer does not accept the update); after a created or deleted file the next load regenerates. A change to any
  * other file regenerates nothing.
  */
 
+import type { FSWatcher } from 'node:fs'
 import type { HmrContext, Logger, ModuleNode, Plugin, ViteDevServer } from 'vite'
 import type { DocsCache, DocsCacheOptions, DocsResult } from './docs-cache'
-import { resolve } from 'node:path'
+import { watch } from 'node:fs'
+import { dirname, join, relative, resolve } from 'node:path'
 import process from 'node:process'
 import { formatCheck } from './check'
 import { slimDocs } from './docs'
@@ -82,8 +85,43 @@ export function widgetDocs(options: WidgetDocsOptions): Plugin {
 	/** System name to the input files, and the locations where a new file would change them, of its last generation (absolute, as TypeScript and Vite spell them). */
 	const inputs = new Map<string, ReadonlySet<string>>()
 	const pending = new Map<string, Promise<DocsResult>>()
+	/** The directories outside Vite's root in which a new file would change a System, with their watchers. */
+	const directories = new Map<string, FSWatcher>()
 
 	const systemOf = (name: string) => Object.hasOwn(options.systems, name) ? options.systems[name] : undefined
+
+	/** Invalidates the virtual modules of the Systems that `file` is an input of. */
+	function invalidate(devServer: ViteDevServer, file: string): void {
+		for (const [name, files] of inputs) {
+			if (!files.has(file))
+				continue
+			for (const environment of Object.values(devServer.environments)) {
+				const module = environment.moduleGraph.getModuleById(`${RESOLVED_PREFIX}${name}`)
+				if (module !== undefined)
+					environment.moduleGraph.invalidateModule(module)
+			}
+		}
+	}
+
+	function watchDirectories(devServer: ViteDevServer, files: readonly string[]): void {
+		for (const directory of new Set(files.map(file => dirname(file)))) {
+			if (directories.has(directory) || !relative(root, directory)
+				.startsWith('..')) {
+				continue
+			}
+			try {
+				const watcher = watch(directory, { persistent: false }, (_event, name) => {
+					if (name !== null)
+						invalidate(devServer, join(directory, name))
+				})
+				watcher.on('error', () => {})
+				directories.set(directory, watcher)
+			}
+			catch {
+				// The directory does not exist, or the system allows no more watchers.
+			}
+		}
+	}
 
 	function load(name: string): Promise<DocsResult> {
 		const running = pending.get(name)
@@ -108,6 +146,8 @@ export function widgetDocs(options: WidgetDocsOptions): Plugin {
 				const watched = watchedFiles(result)
 				inputs.set(name, new Set(watched))
 				server?.watcher.add(watched)
+				if (serving && server !== undefined)
+					watchDirectories(server, [...result.missing, ...result.absent])
 				return result
 			})
 			.finally(() => pending.delete(name))
@@ -156,18 +196,13 @@ export function widgetDocs(options: WidgetDocsOptions): Plugin {
 		// Runs for every watched change, with or without HMR, and for created and deleted files (`handleHotUpdate`
 		// only sees edits, and only with HMR on).
 		watchChange(id) {
-			if (server === undefined)
-				return
-			const file = resolve(id)
-			for (const [name, files] of inputs) {
-				if (!files.has(file))
-					continue
-				for (const environment of Object.values(server.environments)) {
-					const module = environment.moduleGraph.getModuleById(`${RESOLVED_PREFIX}${name}`)
-					if (module !== undefined)
-						environment.moduleGraph.invalidateModule(module)
-				}
-			}
+			if (server !== undefined)
+				invalidate(server, resolve(id))
+		},
+		closeBundle() {
+			for (const watcher of directories.values())
+				watcher.close()
+			directories.clear()
 		},
 		handleHotUpdate(context: HmrContext) {
 			const file = resolve(context.file)

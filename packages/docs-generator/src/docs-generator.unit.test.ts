@@ -1,6 +1,7 @@
 import type { JsonSchema, RuntimeFacts, Shape, SystemIr } from './index'
-import { readdirSync, readFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { inspectPlugin } from '@deviltea/widget-core/inspection'
 import { beforeAll, describe, expect, it } from 'vitest'
@@ -330,6 +331,33 @@ function profileViolations(schema: JsonSchema): string[] {
 	}
 	return violations
 }
+
+describe('types that say how strings and keys are used', () => {
+	it('are the string, number and dictionary their values are', () => {
+		const directory = mkdtempSync(join(tmpdir(), 'widget-docs-extract-'))
+		try {
+			writeFileSync(join(directory, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, module: 'esnext', moduleResolution: 'bundler', target: 'esnext', skipLibCheck: true, types: [], paths: { '@deviltea/widget-core': [resolve(root, 'packages/core/dist/index.d.mts')] } } }))
+			writeFileSync(join(directory, 'system.ts'), [
+				'import type { WidgetPlugin, WidgetSystem } from \'@deviltea/widget-core\'',
+				'interface Config { tone: \'info\' | \'warn\' | (string & {}), id: string & { readonly brand: \'Id\' }, size: number & {}, rows: Record<number, string> }',
+				'export declare const system: WidgetSystem<readonly [WidgetPlugin<\'Probe\', { config: { raw: Config, resolved: Config } }>]>',
+				'',
+			].join('\n'))
+			const probe = extractIr({ modulePath: join(directory, 'system.ts'), exportName: 'system', tsconfigPath: join(directory, 'tsconfig.json'), cwd: directory })
+			const shapeOf = (name: string) => {
+				const shape = probe.types.Config!.shape
+				return shape.kind === 'object' ? shape.properties.find(property => property.name === name)!.shape : null
+			}
+			expect(shapeOf('tone'))
+				.toEqual({ kind: 'union', members: [{ kind: 'literal', value: 'info' }, { kind: 'literal', value: 'warn' }, { kind: 'string' }] })
+			expect([shapeOf('id'), shapeOf('size'), shapeOf('rows')])
+				.toEqual([{ kind: 'string' }, { kind: 'number' }, { kind: 'record', value: { kind: 'string' } }])
+		}
+		finally {
+			rmSync(directory, { recursive: true, force: true })
+		}
+	}, 120_000)
+})
 
 describe('shapes: named types behind optional properties, recursion, widget references, no constraint keywords', () => {
 	let shapesIr: SystemIr

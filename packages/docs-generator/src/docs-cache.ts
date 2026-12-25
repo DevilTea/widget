@@ -256,7 +256,10 @@ function isFile(path: string): boolean {
  * The locations outside `node_modules` where TypeScript looked for the imports of the program's non-`node_modules`
  * files and found no file: `missing` for the imports it could not resolve, `absent` for those it found elsewhere. An
  * unresolved bare import that only looked under `node_modules` is not listed: an install that adds the package changes
- * the lockfile or the installed state.
+ * the lockfile or the installed state. A `/// <reference path>` is an import here.
+ *
+ * In the order TypeScript looks (`cfg.ts` before `cfg.d.ts`): of several paths in one directory that do not exist, Vite's
+ * watcher notices the creation of the first one only.
  */
 function failedImportLocations(program: ts.Program, compilerOptions: ts.CompilerOptions): { missing: string[], absent: string[] } {
 	const ambient = new Set(program.getTypeChecker()
@@ -269,7 +272,15 @@ function failedImportLocations(program: ts.Program, compilerOptions: ts.Compiler
 		const file = resolve(sourceFile.fileName)
 		if (isNodeModules(file) || program.isSourceFileDefaultLibrary(sourceFile))
 			continue
-		for (const { fileName: specifier } of ts.preProcessFile(sourceFile.text, true, true).importedFiles) {
+		const { importedFiles, referencedFiles } = ts.preProcessFile(sourceFile.text, true, true)
+		for (const { fileName: reference } of referencedFiles) {
+			const path = resolve(dirname(file), reference)
+			const locations = /\.[cm]?[jt]sx?$/.test(path) ? [path] : ['.ts', '.tsx', '.d.ts'].map(extension => path + extension)
+			const found = locations.findIndex(isFile)
+			for (const location of found === -1 ? locations : locations.slice(0, found))
+				(found === -1 ? missing : absent).add(location)
+		}
+		for (const { fileName: specifier } of importedFiles) {
 			if (ambient.has(specifier))
 				continue
 			const result = ts.resolveModuleName(specifier, file, compilerOptions, ts.sys, cache)
@@ -284,7 +295,20 @@ function failedImportLocations(program: ts.Program, compilerOptions: ts.Compiler
 				(resolved ? absent : missing).add(location)
 		}
 	}
-	return { missing: [...missing].sort(), absent: [...absent].sort() }
+	return { missing: [...missing], absent: [...absent] }
+}
+
+/** Where a `tsconfig.json` nearer to `modulePath` than `tsconfigPath` would be found first. */
+function nearerConfigFiles(modulePath: string, tsconfigPath: string | undefined): string[] {
+	const locations: string[] = []
+	for (let directory = dirname(modulePath); ; directory = dirname(directory)) {
+		const location = join(directory, 'tsconfig.json')
+		if (tsconfigPath !== undefined && resolve(tsconfigPath) === location)
+			return locations
+		locations.push(location)
+		if (dirname(directory) === directory)
+			return locations
+	}
 }
 
 /** The `paths` of `compilerOptions` with absolute targets (relative to `baseUrl`, or to the tsconfig that declared them). */
@@ -371,6 +395,10 @@ export function createDocsCache(options: DocsCacheOptions): DocsCache {
 		}
 		const config = readProgramConfig(extractOptions)
 		const program = createExtractionProgramWith(extractOptions, config, sourceFiles)
+		// Looked up before the module is imported, which may take long: a file created since the program was built is one it did not read.
+		const { missing, absent } = failedImportLocations(program, config.compilerOptions)
+		if (system.tsconfig === undefined)
+			absent.push(...nearerConfigFiles(modulePath, config.tsconfigPath))
 		// With a source tsconfig, tsx gets the same `paths` the type checker used, so both read the same files.
 		const facts = runtime
 			? await loadRuntime(modulePath, system.export, {
@@ -413,7 +441,6 @@ export function createDocsCache(options: DocsCacheOptions): DocsCache {
 				contents.set(manifest, readText(manifest))
 		}
 		const files = [...contents.keys()].sort()
-		const { missing, absent } = failedImportLocations(program, config.compilerOptions)
 		const key = sha256(fixed, hashFiles(files, file => contents.get(file)!))
 
 		// A missing file would not change the key when it is created: such a result is never stored.
