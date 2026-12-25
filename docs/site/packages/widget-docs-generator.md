@@ -297,6 +297,8 @@ wrote `widget-plugin-authoring`; it no longer does.
 - Two array types in one union, or two object types that no literal property tells apart, can share a flat form when one
   of them holds a dictionary or JSON text: `[[]]` is `[{}]` of `Record<string, string>[]` and `[[]]` of `string[][]`. The
   one that would come back as the other is written differently: it converts back, but may not fit the LLM schema.
+- Beside a dictionary, an object type whose `entries` is itself a list of `{ key, value }` objects has the flat form of
+  the dictionary: `flatToTree` reads what a model writes for the dictionary as that object. Rename the key.
 - A value that fits no member of a union can look like the flat form of another member's value, and then comes back as
   that one. So can a value of a member with an index signature, or of one of several dictionaries.
 - Method effects (State written, Events emitted) are not in the output: Core's inspection does not expose them.

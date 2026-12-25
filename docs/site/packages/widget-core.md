@@ -4670,8 +4670,8 @@ runtime.dispose()
   handling in one pass, with its own `RangeError`. Once that limit is reached,
   the reports caused by the handler's handling that are still queued (up to
   about 10,000) are all rethrown in microtasks, and in Node the first one ends
-  the process when no `uncaughtException` handler is installed. What an inspection listener throws while it
-  receives a notification that the handler's handling caused counts as an independent report: the inspection
+  the process when no `uncaughtException` handler is installed. What a Property inspection listener throws while
+  it receives a notification that the handler's handling caused counts as an independent report: the inspection
   delivery bound ends such a loop. All these limits are internal and may change. When the
   inspection delivery bound stops a pass, the reports still waiting are handed
   over, not dropped, followed by that bound's `RangeError`; what the handler's
@@ -4801,11 +4801,14 @@ questions (the shape is described under the table below), at stack sizes of
 256 KB, 512 KB, 1 MiB (the engine default) and 4 MiB. 256 KB is the smallest
 size verified, not a minimum; smaller sizes were not measured.
 
-The one effect a plugin author can see is cost: within one read, a Property's
+The main effect a plugin author can see is cost: within one read, a Property's
 `compute` may run more than once, roughly twice per Property on a long chain. A
 Property that directly reads K dependencies that are each long chains may run up
 to about K times. `compute` must already be free of side effects, so this only
-matters for how much work it does.
+matters for how much work it does. A `compute` that catches what a dependency
+read throws can also catch an internal exception that ends such a run: what it
+returns then is discarded, a Method it invokes then throws without running, and
+the `compute` runs again later. Let exceptions it does not know pass.
 
 The stack still limits these cases:
 
