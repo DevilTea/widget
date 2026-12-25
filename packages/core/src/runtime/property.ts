@@ -47,7 +47,7 @@ import type { ActiveDiagnosticSink, CallbackOwner, RuntimeContext } from './cont
 import type { PrimitiveRegistryEntry } from './deps'
 import { computed, getActiveSub, setActiveSub, signal } from 'alien-signals'
 import { EMPTY_DIAGNOSTICS } from '../diagnostic'
-import { createTrackedSubscription, deliverWhenIdle, invokeListenerIsolated, isEngineStackOverflow, runRuntimeOperation, runRuntimeOperationWith, writeDeferringFlush } from './adapter'
+import { createTrackedSubscription, currentHostCall, deliverWhenIdle, invokeListenerIsolated, isEngineStackOverflow, runRuntimeOperation, runRuntimeOperationWith, writeDeferringFlush } from './adapter'
 import { createOperationCollector } from './collector'
 import { callbackScope } from './context'
 import { materializeDependencyTree } from './deps'
@@ -551,16 +551,44 @@ function replaceComputed(p: PropertyCell): void {
  * operation leaves, like any write made while an evaluation may run. A computed no write reaches any more
  * is replaced instead (see {@link isUnreachable}; only reachable after an engine stack overflow; not covered
  * by a deterministic test).
+ *
+ * At most {@link MAX_OVERFLOW_RETRIES_PER_CALL} times per host call: the write also queues every other subscription that
+ * observes this Property, each of which reads an overflow it did not produce and would come here again, so two
+ * subscriptions of a `compute` that overflows whatever the stack depth would keep each other going forever. Beyond the
+ * limit the cached overflow is the outcome until the call returns.
  */
 function reevaluate(p: PropertyCell): PropertyOutcome {
 	if (isUnreachable(p)) {
 		replaceComputed(p)
 	}
-	else {
+	else if (retryAllowed(p)) {
 		const signal = p.retrySignal!
 		writeDeferringFlush(() => signal(++p.retries))
 	}
 	return p.resultComputed()
+}
+
+/**
+ * How many times one Property evaluates a cached engine stack overflow again within one host call. More than once, so
+ * that a Method that catches the overflow can still read the Property from a shallower frame. Internal, not configurable.
+ */
+const MAX_OVERFLOW_RETRIES_PER_CALL = 10
+
+/** The retries of each Property in host call `overflowRetriesIn`: outside the cell, since almost no Property needs it. */
+let overflowRetries = new WeakMap<PropertyCell, number>()
+let overflowRetriesIn = 0
+
+function retryAllowed(p: PropertyCell): boolean {
+	const call = currentHostCall()
+	if (overflowRetriesIn !== call) {
+		overflowRetriesIn = call
+		overflowRetries = new WeakMap()
+	}
+	const retries = overflowRetries.get(p) ?? 0
+	if (retries >= MAX_OVERFLOW_RETRIES_PER_CALL)
+		return false
+	overflowRetries.set(p, retries + 1)
+	return true
 }
 
 /**

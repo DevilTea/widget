@@ -2587,7 +2587,9 @@ read a `compute` may run more than once. See
 remain. An engine stack overflow can still happen, for example when the host
 itself calls from a deep stack. It is the one exception that is not kept as a
 cached outcome: it reflects how deep the read was, not the Property's inputs, so
-a later read evaluates again.
+a later read evaluates again. Within one call into the Runtime a Property that
+keeps overflowing is evaluated again only a few times, so that several
+subscriptions to it cannot keep each other evaluating it.
 
 ### Runtime Methods
 

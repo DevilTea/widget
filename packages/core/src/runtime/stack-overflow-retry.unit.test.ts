@@ -160,6 +160,66 @@ describe('a stack overflow outcome', () => {
 	})
 })
 
+describe('a stack overflow that persists, with several subscriptions', () => {
+	type Harness = ReturnType<typeof createHarness>
+	const { flaky, dependent } = { flaky: (h: Harness) => h.widget.properties.flaky, dependent: (h: Harness) => h.widget.properties.dependent }
+
+	/** Ends a call that would never return: the exception cannot be mistaken for the overflow under test. */
+	function boundRuns(control: Harness['control']): void {
+		let runs = 0
+		Object.defineProperty(control, 'throwing', {
+			configurable: true,
+			get: () => {
+				if (++runs > 1000) {
+					// `compute` reads it, and its exceptions are cached, which ends the loop.
+					throw new Error('compute ran more than 1000 times in one call')
+				}
+				return engineOverflow
+			},
+		})
+	}
+
+	it.each([
+		['of the Property', [flaky, flaky]],
+		['of the Property and of one that depends on it', [flaky, dependent]],
+		['of the dependent Property and then of the Property', [dependent, flaky]],
+	] as const)('ends the write that notifies two subscriptions %s, and recovers later', (_name, observed) => {
+		const harness = createHarness()
+		const { widget, control } = harness
+		const seen: unknown[] = []
+		for (const [index, property] of observed.entries()) {
+			property(harness)
+				.subscribe(result => seen.push([index, result.ok ? result.value : 'failed']))
+		}
+		boundRuns(control)
+		expect(widget.state.n.set(2))
+			.toEqual({ ok: true, value: 2 })
+		expect(control.computeRuns)
+			.toBeLessThan(50)
+		expect(seen)
+			.toEqual([])
+		expect(() => widget.properties.flaky.get())
+			.toThrow(engineOverflow as Error)
+
+		Object.defineProperty(control, 'throwing', { value: null })
+		expect(widget.properties.flaky.get())
+			.toEqual({ ok: true, value: 20 })
+		expect(seen.map(entry => (entry as unknown[])[0])
+			.sort())
+			.toEqual([0, 1])
+	})
+
+	it('ends a subscribe() to a Property that already overflowed under another subscription', () => {
+		const { widget, control } = createHarness()
+		widget.properties.flaky.subscribe(() => {})
+		boundRuns(control)
+		widget.state.n.set(2)
+		widget.properties.flaky.subscribe(() => {})
+		expect(control.computeRuns)
+			.toBeLessThan(50)
+	})
+})
+
 describe('a semantic compute exception', () => {
 	it('stays cached until a dependency changes', () => {
 		const { widget, control } = createHarness()

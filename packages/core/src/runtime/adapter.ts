@@ -300,6 +300,12 @@ const MAX_DELIVERY_GENERATIONS = 100
  */
 let hostCalls = 1
 
+/** The number of the host call in progress (see {@link hostCalls}), for work that is bounded per call: the call then ends it. */
+export function currentHostCall(): number {
+	hostCallWork = true
+	return hostCalls
+}
+
 /**
  * How many times one subscription's listener is notified within one host call into the Runtime, the deliveries
  * that call queues included (see {@link hostCalls}). Listeners that keep changing what they observe (a
