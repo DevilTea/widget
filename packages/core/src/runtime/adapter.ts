@@ -321,8 +321,11 @@ export const MAX_WAITING_DELIVERIES = 300_000
  * `round` numbers the stretches of all calls between which an engine stack overflow that a Property caches is evaluated
  * again (see {@link beginOverflowRound}), and `threw` says whether a Property's evaluation threw since the last one began.
  * `idleRounds` counts those that began in this call since a State changed.
+ *
+ * `changes` counts the changed States of all Runtimes, and `reevaluations` the overflows that were evaluated again, from
+ * the start (see {@link createTrackedSubscription}).
  */
-export const hostCall = { hasWork: false, number: 1, round: 0, threw: false, reevaluated: false, idleRounds: 0, evaluating: 0 }
+export const hostCall = { hasWork: false, number: 1, round: 0, threw: false, reevaluated: false, idleRounds: 0, evaluating: 0, changes: 0, reevaluations: 0 }
 
 /**
  * How many rounds may begin in one host call while no State changes. Without a bound, Properties that overflow and
@@ -990,7 +993,8 @@ export function createTrackedSubscription<Value>(
 	let countedIn = -1
 	let notifications = 0
 	let seen: Value | undefined
-	let seenAt = 0
+	let seenChanges = 0
+	let seenReevaluations = 0
 
 	const rawDispose = effect(() => {
 		let value: Value
@@ -1005,10 +1009,12 @@ export function createTrackedSubscription<Value>(
 			return
 		}
 
-		const { changes } = context
-		const isNews = changes !== seenAt || !isSameResult(value, seen)
+		// The run may have no other cause than an overflow that was evaluated again, which is no news unless the value is.
+		const { changes, reevaluations } = hostCall
+		const isNews = reevaluations === seenReevaluations || changes !== seenChanges || !isSameResult(value, seen)
 		seen = value
-		seenAt = changes
+		seenChanges = changes
+		seenReevaluations = reevaluations
 		if (countedIn === -1) {
 			countedIn = 0
 			return

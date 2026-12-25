@@ -6,7 +6,7 @@
 
 import type { StatePrimitive } from './state'
 import { startBatch } from 'alien-signals'
-import { endBatchDeferringFlush, isEngineStackOverflow } from './adapter'
+import { endBatchDeferringFlush, hostCall, isEngineStackOverflow } from './adapter'
 
 export const computeExceptionKey: unique symbol = Symbol('@deviltea/widget-core:compute-exception')
 
@@ -48,7 +48,7 @@ export function writeStateValue(s: StatePrimitive, value: unknown, previous: unk
 		s.value(value)
 		return
 	}
-	++s.context.changes
+	++hostCall.changes
 	if (s.context.thrown === null) {
 		s.value(value)
 		return

@@ -5,6 +5,7 @@
  * in the `@deviltea/widget-core` guide).
  */
 
+import { signal } from 'alien-signals'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createWidgetPlugin, createWidgetSystem, setIsolatedErrorHandler, undocumented } from '../index'
 
@@ -26,6 +27,7 @@ const TOO_DEEP = 100
  * - `total` is `n * 10`. While `dive` runs, which stands for a read at the bottom of a recursion, it overflows before it
  *   has read anything; and with `n` at `TOO_DEEP` it overflows wherever it is read.
  * - `safe` catches what `total` throws.
+ * - `mixed` reads `safe`, and whether `other` is odd.
  * - `outer` reads `total` that deep too, whoever reads `outer`.
  */
 function createHost(options: { on?: readonly string[], broken?: number } = {}) {
@@ -78,6 +80,11 @@ function createHost(options: { on?: readonly string[], broken?: number } = {}) {
 						return 'fallback'
 					}
 				},
+			})
+			.mixed({
+				description: undocumented,
+				registerDeps: ({ dep }: any) => ({ other: dep.self.state.get('other'), safe: dep.self.properties.get('safe') }),
+				compute: ({ deps }: any) => `${deps.other().value % 2} ${deps.safe().value}`,
 			})
 			.outer({
 				description: undocumented,
@@ -136,7 +143,7 @@ function createHost(options: { on?: readonly string[], broken?: number } = {}) {
 	})
 	const { state, properties, methods } = blueprint.createRuntime()
 		.getWidget('host')
-	const hear = (name: 'total' | 'safe' | 'outer'): unknown[] => {
+	const hear = (name: 'total' | 'safe' | 'mixed' | 'outer'): unknown[] => {
 		const heard: unknown[] = []
 		properties[name].subscribe((result: any) => heard.push(result.value))
 		return heard
@@ -437,5 +444,54 @@ describe('a read that evaluates a persisting overflow again', () => {
 		state.n.set(TOO_DEEP)
 		expect(heard)
 			.toEqual(['fallback', 10, 'fallback'])
+	})
+
+	it('still notifies of such a write after the overflow was evaluated again', () => {
+		const { hear, state, properties } = createHost()
+		const heard = hear('mixed')
+		state.n.set(TOO_DEEP)
+		state.other.set(1)
+		expect(() => properties.total.get())
+			.toThrow(RangeError)
+		state.other.set(3)
+		expect(heard)
+			.toEqual(['0 fallback', '1 fallback', '1 fallback'])
+	})
+
+	it('notifies of the value when it no longer overflows, without a write', () => {
+		const { control, hear, state, properties } = createHost()
+		const heard = hear('safe')
+		control.deep = true
+		state.n.set(1)
+		control.deep = false
+		properties.total.get()
+		expect(heard)
+			.toEqual(['fallback', 10])
+	})
+
+	it.each(['another Runtime', 'a signal'])('leaves what %s changes news, also with an equal value', (source) => {
+		const other = createHost()
+		const outside = signal(1)
+		const write = source === 'a signal' ? outside : other.state.n.set
+		const reader = (createWidgetPlugin('reader')
+			.description(undocumented)
+			.interfaces<any>() as any)
+			.properties((properties: any) => properties.parity({
+				description: undocumented,
+				compute: () => (source === 'a signal' ? outside() : other.state.n.get()) % 2,
+			}))
+			.done()
+		const runtime = (createWidgetSystem({ plugins: [reader] })
+			.createBlueprint({ id: 'reader', type: 'reader' } as never) as any)
+			.createRuntime()
+		const heard: unknown[] = []
+		runtime.getWidget('reader').properties.parity.subscribe((result: any) => heard.push(result.value))
+		write(1)
+		heard.length = 0
+		write(3)
+		write(5)
+		write(6)
+		expect(heard)
+			.toEqual([1, 1, 0])
 	})
 })

@@ -614,6 +614,7 @@ function replaceComputed(p: PropertyCell): void {
 function reevaluate(p: PropertyCell, overflow: ComputeException): PropertyOutcome {
 	++segment.reevaluations
 	hostCall.reevaluated = true
+	++hostCall.reevaluations
 	if (isUnreachable(p)) {
 		replaceComputed(p)
 	}
