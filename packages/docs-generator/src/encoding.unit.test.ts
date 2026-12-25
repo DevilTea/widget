@@ -64,6 +64,46 @@ describe('union members are chosen by discriminant and required keys', () => {
 			.toEqual({ name: 'x', labels: [{ key: 'en', value: 'a' }] })
 	})
 
+	it.each<[string, Shape, unknown, unknown]>([
+		// [union, its shape, a value of a later member, its flat form]
+		['Record<string, string>[] | string[]', { kind: 'union', members: [{ kind: 'array', items: dictionary }, { kind: 'array', items: text }] }, ['1', 'true', 'x', '[]'], ['1', 'true', 'x', '[]']],
+		['{ label: Record<string, string> } | { label: string }', { kind: 'union', members: [{ kind: 'object', properties: [property('label', dictionary)] }, { kind: 'object', properties: [property('label', text)] }] }, { label: '2026' }, { label: '2026' }],
+		['string[] | Record<string, string>[]', { kind: 'union', members: [{ kind: 'array', items: text }, { kind: 'array', items: dictionary }] }, [{ en: 'Hello' }], [[{ key: 'en', value: 'Hello' }]]],
+		['{ kind: "a" | null, v: Record<string, string> } | { kind: "b", v: string[] }', { kind: 'union', members: [
+			{ kind: 'object', properties: [property('kind', { kind: 'union', members: [{ kind: 'literal', value: 'a' }, { kind: 'null' }] }), property('v', dictionary)] },
+			{ kind: 'object', properties: [property('kind', { kind: 'literal', value: 'b' }), property('v', { kind: 'array', items: text })] },
+		] }, { kind: 'b', v: [] }, { kind: 'b', v: [] }],
+		['{ entries: string } | Record<string, string>', { kind: 'union', members: [{ kind: 'object', properties: [property('entries', text)] }, dictionary] }, { en: 'Hello' }, { entries: [{ key: 'en', value: 'Hello' }] }],
+	])('tells the members of %s apart by the values inside, in both forms', (_type, shape, value, flat) => {
+		const ir = system([plugin('Pick', { kind: 'object', properties: [property('field', shape)] })])
+		const raw = ir.plugins[0]!.config!.rawShape
+		const { encode, decode } = createValueEncoding(ir)
+		const written = { nodes: [{ id: 'p', type: 'Pick', config: { field: flat } }] }
+		expect(validateSchema(emitFullSchema(ir), { id: 'p', type: 'Pick', config: { field: value } }))
+			.toEqual([])
+		expect(validateSchema(emitLlmSchema(ir), written))
+			.toEqual([])
+		expect(encode({ field: value }, raw))
+			.toStrictEqual({ field: flat })
+		expect(decode({ field: flat }, raw))
+			.toStrictEqual({ field: value })
+	})
+
+	it('writes a value whose own flat form would read as another member in a way that converts back', () => {
+		// JSON text of a `Tree` is a string, and the string member comes first; `[[]]` is also the flat form of `[{}]`.
+		const tree: Shape = { kind: 'object', properties: [property('label', text), property('children', { kind: 'array', items: { kind: 'ref', name: 'Tree' } })] }
+		const types: SystemIr['types'] = { Tree: { name: 'Tree', text: 'interface Tree {}', file: 'types.ts', shape: tree, doc: doc() } }
+		const style: Shape = { kind: 'object', properties: [property('bold', { kind: 'boolean' }, true)] }
+		for (const [shape, value] of [
+			[{ kind: 'union', members: [text, style, { kind: 'ref', name: 'Tree' }] }, { label: 'a', children: [] }],
+			[{ kind: 'union', members: [{ kind: 'array', items: dictionary }, { kind: 'array', items: { kind: 'array', items: text } }] }, [[]]],
+		] as [Shape, unknown][]) {
+			const { encode, decode } = createValueEncoding(system([plugin('Pick', shape)], types))
+			expect(decode(JSON.parse(JSON.stringify(encode(value, shape))), shape))
+				.toStrictEqual(value)
+		}
+	})
+
 	it('leaves a value that fits no member unchanged', () => {
 		const { encode, decode } = createValueEncoding(blocks)
 		const shape = blocks.plugins[0]!.config!.rawShape

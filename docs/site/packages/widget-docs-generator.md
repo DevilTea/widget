@@ -200,7 +200,7 @@ export const exampleForPrompt = treeToFlat({ id: 'note', type: 'Note' })
 values that do not fit the declared shape pass through unchanged, so Core still reports them (where the shape is a
 dictionary, such a value is JSON text, so a wrong array is not read as entries). The flat form encodes a dictionary as a
 list of `{ key, value }` entries (as `{ "entries": [...] }` where the dictionary is one member of a union) and an untyped
-or recursive value as JSON text; the converters undo both. Two unions are the exceptions, listed under
+or recursive value as JSON text; the converters undo both. The exceptions, all in unions, are listed under
 [Known limits](#known-limits).
 
 ## Build-time API
@@ -290,12 +290,15 @@ wrote `widget-plugin-authoring`; it no longer does.
   in the flat form.
 - A tuple keeps only the union of its element types; the excerpt of an interface that `extends` another does not
   include the base; a type nested deeper than 16 levels becomes untyped.
-- A union of a string member and an untyped or recursive member may not round-trip: an object of the second, written
-  as JSON text, decodes as the string when the string member comes first. Likewise an object type with an `entries`
-  key beside a dictionary in one union can take the dictionary's `{ "entries": [...] }`.
-- A union member is chosen by the value's JSON type, its keys and its literal discriminants, not by nested values, so
-  the flat form of a value that fits a later member only deeper down may not fit the LLM schema (it still converts
-  back unchanged).
+- In a union of a string and an untyped or recursive type, both are strings in the flat form. When the string comes
+  first, the JSON text a model writes for the other stays a string; `treeToFlat` writes such a value as it is, which
+  converts back but does not fit the LLM schema. When the string comes second, a string that is itself JSON text of the
+  other type comes back as that value.
+- Two array types in one union, or two object types that no literal property tells apart, can share a flat form when one
+  of them holds a dictionary or JSON text: `[[]]` is `[{}]` of `Record<string, string>[]` and `[[]]` of `string[][]`. The
+  one that would come back as the other is written differently: it converts back, but may not fit the LLM schema.
+- A value that fits no member of a union can look like the flat form of another member's value, and then comes back as
+  that one. So can a value of a member with an index signature, or of one of several dictionaries.
 - Method effects (State written, Events emitted) are not in the output: Core's inspection does not expose them.
 - Without the runtime (`--no-runtime`, `runtime: false`) there is no prose.
 

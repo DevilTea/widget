@@ -7,10 +7,12 @@
  *   value that fits no member;
  * - an untyped value, or a value of a recursive named type, is JSON text;
  * - everything else keeps its shape, and a value that does not fit the declared shape passes through unchanged,
- *   except at a dictionary, where it is JSON text (an array there would read as an entry list).
+ *   except at a dictionary, where it is JSON text (an array there would read as an entry list);
+ * - a value of a union is written as the member it fits at every depth, and in another way if that would not read back
+ *   as the value (`encodeUnion`).
  *
- * `decode(encode(value, shape), shape)` equals `value` for every JSON value, so a wrong value stays wrong and Core
- * diagnoses it. The known exceptions are in `AGENTS.md` ("Known limits").
+ * `decode(encode(value, shape), shape)` equals `value`, whether or not the value fits the shape, so a wrong value stays
+ * wrong and Core diagnoses it. The known exceptions are in `AGENTS.md` ("Known limits").
  */
 
 import type { Shape, ShapeProperty, SystemIr } from './ir'
@@ -62,6 +64,19 @@ export function setOwn(target: Record<string, unknown>, key: string, value: unkn
 	Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true })
 }
 
+/** Whether two JSON values are equal, key order included. */
+function isSame(a: unknown, b: unknown): boolean {
+	if (Object.is(a, b))
+		return true
+	if (Array.isArray(a))
+		return Array.isArray(b) && a.length === b.length && a.every((item, index) => isSame(item, b[index]))
+	if (!isPlainObject(a) || !isPlainObject(b))
+		return false
+	const keys = Object.keys(a)
+	const others = Object.keys(b)
+	return keys.length === others.length && keys.every((key, index) => key === others[index] && isSame(a[key], b[key]))
+}
+
 export interface ValueEncoding {
 	/** Authored value -> LLM-profile value. */
 	encode: (value: unknown, shape: Shape) => unknown
@@ -101,22 +116,19 @@ export function createValueEncoding(ir: SystemIr): ValueEncoding {
 		})
 	}
 
-	/** The literal values a property admits when it is a discriminant (a literal or a union of literals), else `null`. */
-	function literalsOf(property: ShapeProperty): readonly (string | number | boolean)[] | null {
-		const shape = resolve(property.shape)
-		if (shape.kind === 'literal')
-			return [shape.value]
-		if (shape.kind === 'union') {
-			const values: (string | number | boolean)[] = []
-			for (const member of membersOf(shape.members)
-				.map(resolve)) {
-				if (member.kind !== 'literal')
-					return null
+	/** The literal values (`null` included) a property admits when it is a discriminant (a literal or a union of literals), else `null`. */
+	function literalsOf(property: ShapeProperty): readonly (string | number | boolean | null)[] | null {
+		const values: (string | number | boolean | null)[] = []
+		for (const member of membersOf([property.shape])
+			.map(resolve)) {
+			if (member.kind === 'literal')
 				values.push(member.value)
-			}
-			return values
+			else if (member.kind === 'null')
+				values.push(null)
+			else
+				return null
 		}
-		return null
+		return values
 	}
 
 	/**
@@ -149,7 +161,7 @@ export function createValueEncoding(ir: SystemIr): ValueEncoding {
 					if (!Object.hasOwn(value, property.name))
 						return property.optional
 					const literals = literalsOf(property)
-					return literals === null || literals.includes(value[property.name] as string | number | boolean)
+					return literals === null || literals.includes(value[property.name] as string | number | boolean | null)
 				})
 			case 'union':
 				return resolved.members.some(member => matchesMember(value, member, flat))
@@ -166,27 +178,110 @@ export function createValueEncoding(ir: SystemIr): ValueEncoding {
 	}
 
 	/**
-	 * The union member `value` belongs to, looking into named unions: the first member that matches. For an object value, a member that declares
-	 * every key of it comes first, then a dictionary or JSON text, then an object type with an index signature. A
-	 * dictionary must come before an object type with an index signature: in the flat form the dictionary is
-	 * `{ entries }`, which such an object type would also take, so the other order would decode a different member.
+	 * Whether `value` is an instance of `shape` at every depth: in the tree form what the full schema accepts, in the
+	 * `flat` form what the LLM schema accepts, where JSON text must also hold a value of its type. An index signature is
+	 * taken as declared in both. `lenient` also takes the flat form of a value that is wrong at a dictionary: its JSON text.
 	 */
-	function memberOf(value: unknown, members: readonly Shape[], flat: boolean): Shape | undefined {
+	function fits(value: unknown, shape: Shape, flat: boolean, lenient = false): boolean {
+		if (isOpaque(shape)) {
+			if (flat) {
+				if (typeof value !== 'string')
+					return false
+				const parsed = parseJsonText(value)
+				return parsed !== value && fits(parsed, shape, false)
+			}
+			const type = shape.kind === 'ref' ? ir.types[shape.name] : undefined
+			return type === undefined || fits(value, type.shape, false)
+		}
+		const resolved = resolve(shape)
+		switch (resolved.kind) {
+			case 'array':
+				return Array.isArray(value) && value.every(item => fits(item, resolved.items, flat, lenient))
+			case 'record':
+				if (lenient && typeof value === 'string')
+					return decodeMisfit(value) !== value
+				return flat
+					? isEntryList(value) && value.every(entry => fits(entry.value, resolved.value, flat, lenient))
+					: isPlainObject(value) && Object.values(value)
+						.every(entry => fits(entry, resolved.value, flat))
+			case 'union':
+				return membersOf(resolved.members)
+					.some(member => fitsMember(value, member, flat, lenient))
+			case 'object':
+				return isPlainObject(value)
+					&& resolved.properties.every(property => property.optional || Object.hasOwn(value, property.name))
+					&& Object.entries(value)
+						.every(([key, entry]) => {
+							const declared = resolved.properties.find(property => property.name === key)?.shape ?? resolved.additional
+							return declared !== undefined && fits(entry, declared, flat, lenient)
+						})
+			default:
+				return matches(value, resolved, flat)
+		}
+	}
+
+	/** `fits` for a member of a union, where the flat form of a dictionary is `{ entries: [...] }`. */
+	function fitsMember(value: unknown, member: Shape, flat: boolean, lenient = false): boolean {
+		if (flat && resolve(member).kind === 'record')
+			return isWrappedEntries(value) && fits(value[UNION_ENTRIES_KEY], member, flat, lenient)
+		return fits(value, member, flat, lenient)
+	}
+
+	/**
+	 * The union members `value` may belong to, looking into named unions, the likeliest first: a member it fits at every
+	 * depth, then (in the flat form) one it fits but for JSON text at a dictionary, then one it matches only shallowly.
+	 * Among those of an object value, a member that declares every key of it comes first, then a dictionary or JSON text,
+	 * then an object type with an index signature: in the flat form a dictionary is `{ entries }`, which such an object
+	 * type would also take.
+	 */
+	function candidatesOf(value: unknown, members: readonly Shape[], flat: boolean): Shape[] {
 		const candidates = membersOf(members)
 			.filter(member => matchesMember(value, member, flat))
-		if (candidates.length <= 1 || !isPlainObject(value))
-			return candidates[0]
-		const keys = Object.keys(value)
-		const resolved = candidates.map(resolve)
-		const declaresEvery = resolved.findIndex(shape => shape.kind === 'object' && keys.every(key => shape.properties.some(property => property.name === key)))
-		if (declaresEvery !== -1)
-			return candidates[declaresEvery]
-		// A dictionary and JSON text take any object whole (a dictionary is a candidate in the flat form only as `{ entries }`).
-		const whole = candidates.findIndex((candidate, index) => resolved[index]!.kind === 'record' || isOpaque(candidate))
-		if (whole !== -1)
-			return candidates[whole]
-		const indexed = resolved.findIndex(shape => shape.kind === 'object' && shape.additional !== undefined)
-		return candidates[indexed === -1 ? 0 : indexed]
+		if (candidates.length <= 1)
+			return candidates
+		const keys = isPlainObject(value) ? Object.keys(value) : null
+		const rankOf = (candidate: Shape): number => {
+			const misfit = fitsMember(value, candidate, flat) ? 0 : flat && fitsMember(value, candidate, flat, true) ? 4 : 8
+			if (keys === null)
+				return misfit
+			const shape = resolve(candidate)
+			if (shape.kind === 'object' && keys.every(key => shape.properties.some(property => property.name === key)))
+				return misfit
+			if (shape.kind === 'record' || isOpaque(candidate))
+				return misfit + 1
+			return misfit + (shape.kind === 'object' && shape.additional !== undefined ? 2 : 3)
+		}
+		return candidates.map(candidate => ({ candidate, rank: rankOf(candidate) }))
+			.sort((a, b) => a.rank - b.rank)
+			.map(({ candidate }) => candidate)
+	}
+
+	/**
+	 * The flat form of a value of a union: that of the first candidate that `decodeUnion` reads back as the value (it
+	 * sees the flat form only, and may take it for another member's), or else the value itself if that is read back.
+	 */
+	function encodeUnion(value: unknown, members: readonly Shape[]): unknown {
+		const candidates = candidatesOf(value, members, false)
+		let first: unknown = value
+		for (const [index, member] of candidates.entries()) {
+			const converted = convert(value, member, false)
+			// A dictionary among the members: its entry list is held by `{ entries }`.
+			const encoded = resolve(member).kind === 'record' ? { [UNION_ENTRIES_KEY]: converted } : converted
+			if (isSame(decodeUnion(encoded, members), value))
+				return encoded
+			if (index === 0)
+				first = encoded
+		}
+		return isSame(decodeUnion(value, members), value) ? value : first
+	}
+
+	function decodeUnion(value: unknown, members: readonly Shape[]): unknown {
+		const member = candidatesOf(value, members, true)[0]
+		if (member === undefined)
+			return value
+		return resolve(member).kind === 'record'
+			? convert((value as { [UNION_ENTRIES_KEY]: EntryList })[UNION_ENTRIES_KEY], member, true)
+			: convert(value, member, true)
 	}
 
 	/** `{ entries }` holding an entry list. Anything else is no dictionary, so a wrong wrapper stays as it was written. */
@@ -208,6 +303,12 @@ export function createValueEncoding(ir: SystemIr): ValueEncoding {
 		}
 	}
 
+	/** The value that JSON text at a dictionary stands for. Text that holds an object stays text: no dictionary is written so. */
+	function decodeMisfit(text: string): unknown {
+		const parsed = parseJsonText(text)
+		return isPlainObject(parsed) ? text : parsed
+	}
+
 	function convert(value: unknown, shape: Shape, flat: boolean): unknown {
 		if (isOpaque(shape))
 			return flat ? parseJsonText(value) : JSON.stringify(value)
@@ -225,9 +326,7 @@ export function createValueEncoding(ir: SystemIr): ValueEncoding {
 					return JSON.stringify(value) ?? value
 				}
 				if (typeof value === 'string') {
-					// The inverse of the line above. Text that holds an object stays text: no dictionary is written so.
-					const parsed = parseJsonText(value)
-					return isPlainObject(parsed) ? value : parsed
+					return decodeMisfit(value)
 				}
 				if (!isEntryList(value))
 					return value
@@ -236,17 +335,8 @@ export function createValueEncoding(ir: SystemIr): ValueEncoding {
 					setOwn(result, entry.key, convert(entry.value, resolved.value, flat))
 				return result
 			}
-			case 'union': {
-				const member = memberOf(value, resolved.members, flat)
-				if (member === undefined)
-					return value
-				if (resolve(member).kind !== 'record')
-					return convert(value, member, flat)
-				// A dictionary among the members: its entry list is held by `{ entries }`.
-				return flat
-					? convert((value as { [UNION_ENTRIES_KEY]: EntryList })[UNION_ENTRIES_KEY], member, flat)
-					: { [UNION_ENTRIES_KEY]: convert(value, member, flat) }
-			}
+			case 'union':
+				return flat ? decodeUnion(value, resolved.members) : encodeUnion(value, resolved.members)
 			case 'object': {
 				if (!isPlainObject(value))
 					return value
