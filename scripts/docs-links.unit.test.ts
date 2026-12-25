@@ -173,11 +173,29 @@ const LINK_FORMS = [
 	/\bhref="([^"]+)"/g,
 ]
 
-function linksOf(file: string): Link[] {
+/**
+ * The prose lines without their code spans, which hold no link (`renderers['x'](Component)`). A span may wrap over the
+ * lines of its paragraph, and ends at a run of as many backticks as it began with. A blank line, a list item, a heading
+ * and a table row begin a new block, which no span reaches into.
+ */
+function linesWithoutCode(text: string): [number, string][] {
+	const lines = proseLines(text)
+	// A blank line and a line that proseLines left out (a fence) both end a paragraph, and with it an unclosed span.
+	const joined = lines.map(([number, line], index) => (index > 0 && lines[index - 1]![0] !== number - 1 ? '\n' : '') + line)
+		.join('\n')
+	const stripped = joined.replace(/(?<!`)(`+)(?!`)(?:(?!\n[ \t]*(?:\n|[-*+] |\d+[.)] |#{1,6} |\|))[\s\S])+?(?<!`)\1(?!`)/g, span => span.replace(/[^\n]/g, ''))
+		.split('\n')
+	let gaps = 0
+	return lines.map(([number], index) => {
+		if (index > 0 && lines[index - 1]![0] !== number - 1)
+			gaps++
+		return [number, stripped[index + gaps]!]
+	})
+}
+
+function linksOf(text: string, file: string): Link[] {
 	const links: Link[] = []
-	for (const [line, text] of proseLines(readFileSync(file, 'utf8'))) {
-		// Inline code is not a link: `renderers['x'](Component)`.
-		const prose = text.replace(/`[^`]*`/g, '')
+	for (const [line, prose] of linesWithoutCode(text)) {
 		for (const form of LINK_FORMS) {
 			for (const match of prose.matchAll(form))
 				links.push({ file: relative(root, file), line, target: match[1]! })
@@ -247,7 +265,7 @@ describe('links into the documentation site', () => {
 	it('name pages and headings that exist, from the site itself', () => {
 		const problems: string[] = []
 		for (const [page] of pages) {
-			for (const link of linksOf(join(site, page))) {
+			for (const link of linksOf(readFileSync(join(site, page), 'utf8'), join(site, page))) {
 				if (/^[a-z]+:/i.test(link.target))
 					continue
 				const problem = problemOf(...targetOf(link.target, page))
@@ -281,7 +299,7 @@ describe('links into the documentation site', () => {
 		]
 		const problems: string[] = []
 		for (const file of files) {
-			for (const link of linksOf(file)) {
+			for (const link of linksOf(readFileSync(file, 'utf8'), file)) {
 				if (!link.target.startsWith(SITE_URL))
 					continue
 				const problem = problemOf(...targetOf(link.target.slice(SITE_URL.length), null))
@@ -299,9 +317,14 @@ describe('links into the documentation site', () => {
 			'[ref]: ./x#four',
 			'<a href="./x#five">e</a> `[not](./x#code)`',
 		]
-		expect(forms.flatMap(text => LINK_FORMS.flatMap(form => [...text.replace(/`[^`]*`/g, '')
-			.matchAll(form)].map(match => match[1]))))
+		expect(forms.flatMap(text => linksOf(text, 'x.md')
+			.map(link => link.target)))
 			.toEqual(['./x#one', './x#two', './x#three', './x#four', './x#five'])
+		// A code span that wraps hides the link in it, not the one after it; an unclosed backtick hides nothing.
+		const wrapped = 'A `span [no](#in)\nthat wraps` then [yes](#after) and `code`.\n\n- A stray ` tick\n- [item](#item) and ``a ` b`` [double](#double)\n```md\n[fenced](#fenced)\n```\n[last](#last)'
+		expect(linksOf(wrapped, 'x.md')
+			.map(link => [link.line, link.target]))
+			.toEqual([[2, '#after'], [5, '#item'], [5, '#double'], [9, '#last']])
 		// A file that is not a page is not checked; a version number is no file extension.
 		expect([pageOf('logo.png'), pageOf('migration/0.5')])
 			.toEqual([null, 'migration/0.5.md'])

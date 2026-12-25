@@ -128,11 +128,8 @@ export function createMessagePortInspectorTransport(port: MessagePort, options?:
 	function onMessage(event: MessageEvent<unknown>): void {
 		if (closed)
 			return
-		const decoded = decodeMessage(event.data)
-		if (!decoded.ok)
-			return
-		const data = decoded.value
-		if (isMessagePortInspectorTransportCloseEnvelope(data)) {
+		// Checked before decoding: a message that travels as JSON text is a message, whatever it equals.
+		if (isMessagePortInspectorTransportCloseEnvelope(event.data)) {
 			try {
 				markClosed()
 			}
@@ -141,8 +138,11 @@ export function createMessagePortInspectorTransport(port: MessagePort, options?:
 			}
 			return
 		}
+		const decoded = decodeMessage(event.data)
+		if (!decoded.ok)
+			return
 		for (const listener of [...messageListeners])
-			listener(data)
+			listener(decoded.value)
 	}
 
 	function onClose(): void {

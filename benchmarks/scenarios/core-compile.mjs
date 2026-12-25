@@ -237,13 +237,13 @@ export const scenarios = [
 		area: 'core',
 		jitless: true,
 		summary: 'The editor-keystroke path: WidgetDocument.applyPatch of one small edit on an N-widget standard tree.',
-		inside: 'one document.applyPatch(patch) call: mechanical patch + (when it changes anything) a full recompile + commit',
+		inside: 'one document.applyPatch(patch) call: mechanical patch + (when it changes anything) a recompile that reuses the registerDeps results the patch did not reach + commit',
 		outside: 'document creation (its initial compile); for add/remove the opposite edit that restores the document runs outside the clock',
 		note: '`noop` (an equal-value patch: it applies the patch but stops before recompiling) is the proxy for the cost of applying a patch; the public API does not allow separating patch application from the recompile in the other variants',
 		variants: [
 			{
 				name: 'baseline.compile',
-				note: 'system.createBlueprint(source) of the same document, for reference (the recompile that the changing patches below include)',
+				note: 'system.createBlueprint(source) of the same document, for reference (a compile from scratch; the changing patches below reuse earlier registerDeps results)',
 				perWidget: true,
 				sizes: SIZES,
 				setup(n) {

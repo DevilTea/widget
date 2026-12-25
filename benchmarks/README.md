@@ -271,8 +271,8 @@ Some rows deserve a note on what they are:
 
 * `document.patch / noop` replaces a config value with an equal one: the patch is applied but nothing is recompiled.
   It is the proxy for the cost of applying a patch. The public API does not allow separating patch application from
-  the recompile in the other variants, and the difference of `replace-config` and `baseline.compile` is far below
-  the noise, so it is not a measurement of the patch-only share.
+  the recompile in the other variants. Their recompile reuses the `registerDeps` results that the patch did not reach,
+  so `baseline.compile` (a compile from scratch) is not a part of it: `replace-config` is normally the faster of the two.
 * `inspection.runtime / walk` reads the `s0` snapshot of every `unit` (groups are not visited). The first, cold call
   creates the State facades, which the Inspection keeps in Maps; the samples are a repeated walk over cached
   facades and are memory-bound at large N. The `/unit` column divides by the widget count.

@@ -19,7 +19,8 @@ export interface MessagePortEncodingOptions {
 	 * How a message is posted. `structured-clone` (the default) JSON-clones the message and posts the copy;
 	 * `json-text` posts its JSON text, which is faster for large messages but needs a peer that decodes it
 	 * (every peer from the same release on). Both deliver `JSON.parse(JSON.stringify(message))`, except that
-	 * with `structured-clone` a message that itself equals a JSON text envelope is read as one.
+	 * with `structured-clone` a message that itself equals a JSON text envelope is read as one, and one that equals
+	 * the close envelope of `createMessagePortInspectorTransport` closes that transport.
 	 */
 	readonly encoding?: MessagePortEncoding
 }

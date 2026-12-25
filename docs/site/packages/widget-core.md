@@ -818,7 +818,9 @@ console.log(blueprint.root.resolved ? blueprint.root.config : null) // { label: 
   descriptor read that throws) gets a config diagnostic and resolves through
   `resolve(null)` without calling `validate`.
 - `resolve` is required and has no Blueprint/topology access — it is pure
-  normalization from raw to resolved config.
+  normalization from raw to resolved config. Its result must depend only on the
+  raw config: a `WidgetDocument` relies on it when it
+  [reuses `registerDeps` results](#when-registerdeps-runs).
 - `validate` is an authoritative predicate (`input is RawConfig`), not a
   coercion step. To derive it from a Zod, Valibot or ArkType schema, see
   [Using a schema library](#using-a-schema-library-zod-valibot-arktype).
@@ -1604,7 +1606,9 @@ and it must have no side effects.
 - When Core compiles a Blueprint from an earlier one, it may reuse a member's
   earlier result instead of calling `registerDeps` again. It does so only when
   the member's plugin, the node's resolved config and every fact the call read
-  through `widget`, `blueprint` and `slot` are unchanged since that call.
+  through `widget`, `blueprint` and `slot` are unchanged since that call. The
+  config's `resolve` is pure, so an unchanged raw config counts as an unchanged
+  resolved config; Core does not compare the resolved values.
 - So do not count the calls, and do not keep state from one call to the next.
   `registerDeps` is called at least once for every member of a Blueprint that is
   compiled without an earlier one, such as the first compile of a source.

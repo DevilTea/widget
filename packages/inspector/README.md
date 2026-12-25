@@ -246,7 +246,7 @@ The Inspector is a read-only debugging boundary, not an access-control system.
 Two independent axes:
 
 - **npm semver** governs the TypeScript API. While on `0.x`, a minor release may break it.
-- **Protocol `major.minor`** (`INSPECTOR_PROTOCOL_VERSION`) governs cross-realm compatibility. Minors only add negotiated capabilities, and every params validator ignores unknown extra fields, so a newer peer's additions never break an older one; a breaking DTO change bumps the major. An Agent and a Client on different package versions interoperate whenever the protocol major matches, and a peer of another major is answered `unsupported-version`. A peer negotiated at an older minor of the same major sees exactly the wire shapes of that minor. Protocol 1.0 has no minor gate yet; a later minor adds one the same way.
+- **Protocol `major.minor`** (`INSPECTOR_PROTOCOL_VERSION`) governs cross-realm compatibility. Minors only add negotiated capabilities, and every params validator ignores unknown extra fields, so a newer peer's additions never break an older one; a breaking DTO change bumps the major. An Agent and a Client on different package versions interoperate whenever the protocol major matches, and a peer of another major is answered `unsupported-version`. A peer negotiated at an older minor of the same major sees exactly the wire shapes of that minor. The watcher members that `1.1` added are the first such gate; a later minor adds its own the same way.
 
 | Protocol | Changes |
 | --- | --- |
