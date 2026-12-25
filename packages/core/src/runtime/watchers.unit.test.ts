@@ -479,10 +479,12 @@ describe('one pass at the end of an operation', () => {
 			throw new Error('invalid')
 		const outer = createWidgetPlugin('outer')
 			.description(undocumented)
-			.interfaces<{ properties: { seen: unknown } }>()
+			.interfaces<{ state: { own: number }, properties: { seen: unknown } }>()
+			.state(state => state.own({ description, validate: accept, default: () => 1 }))
 			.properties(properties => properties.seen({
 				description,
-				compute: () => {
+				registerDeps: ({ dep }) => ({ own: dep.self.state.get('own') }),
+				compute: ({ deps }) => {
 					const runtime = scratch.createRuntime()
 					const { state, methods } = runtime.getWidget('inner')!
 					const seen = [state.to.get()]
@@ -493,6 +495,8 @@ describe('one pass at the end of an operation', () => {
 					runtime.loadState({ inner: { from: 7 } })
 					seen.push(state.to.get())
 					runtime.dispose()
+					// Its own dependencies are usable, and tracked, after the passes of the other Runtime.
+					seen.push(deps.own().value)
 					return seen
 				},
 			}))
@@ -501,9 +505,13 @@ describe('one pass at the end of an operation', () => {
 			.createBlueprint({ id: 'outer', type: 'outer' })
 		if (blueprint.status !== 'valid')
 			throw new Error('invalid')
-		expect(blueprint.createRuntime()
-			.getWidget('outer')!.properties.seen.get())
-			.toEqual({ ok: true, value: [2, 10, 12, 14] })
+		const widget = blueprint.createRuntime()
+			.getWidget('outer')!
+		expect(widget.properties.seen.get())
+			.toEqual({ ok: true, value: [2, 10, 12, 14, 1] })
+		widget.state.own.set(2)
+		expect(widget.properties.seen.get())
+			.toEqual({ ok: true, value: [2, 10, 12, 14, 2] })
 	})
 
 	it('disposing in the middle ends the pass', () => {
