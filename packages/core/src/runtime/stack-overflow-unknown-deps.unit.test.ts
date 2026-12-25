@@ -760,6 +760,123 @@ describe('a Property that caught an overflow before it overflowed itself', () =>
 	})
 })
 
+describe('a Property that overflowed on the value another one made of an overflow', () => {
+	/**
+	 * `q` is `n`, and overflows while `deep`. `c` catches that, for a value that is too deep for `x`, which reads `c` and
+	 * then `q`. `y` catches what `x` throws.
+	 */
+	function createChain() {
+		const control = { deep: false, broken: false }
+		const caught = (read: () => any, fallback: unknown) => {
+			try {
+				return read().value
+			}
+			catch (error) {
+				return error instanceof TypeError ? 'broken' : fallback
+			}
+		}
+		const plugin = (createWidgetPlugin('chain')
+			.description(undocumented)
+			.interfaces<any>() as any)
+			.state((state: any) => state.n(number)
+				.other(number))
+			.properties((properties: any) => properties
+				.q({
+					description: undocumented,
+					registerDeps: ({ dep }: any) => dep.self.state.get('n'),
+					compute: ({ deps }: any) => {
+						if (control.deep)
+							throw engineOverflow
+						return deps().value
+					},
+				})
+				.c({
+					description: undocumented,
+					registerDeps: ({ dep }: any) => dep.self.properties.get('q'),
+					compute: ({ deps }: any) => caught(deps, TOO_DEEP),
+				})
+				.x({
+					description: undocumented,
+					registerDeps: ({ dep }: any) => [dep.self.properties.get('c'), dep.self.properties.get('q')],
+					compute: ({ deps: [c, q] }: any) => {
+						const { value } = c()
+						q()
+						if (value === TOO_DEEP)
+							throw engineOverflow
+						if (control.broken)
+							throw new TypeError('broken')
+						return value
+					},
+				})
+				.y({
+					description: undocumented,
+					registerDeps: ({ dep }: any) => dep.self.properties.get('x'),
+					compute: ({ deps }: any) => caught(deps, 'fallback'),
+				}))
+			.methods((methods: any) => methods.apply({
+				description: undocumented,
+				validateArgs: () => true,
+				registerDeps: ({ dep }: any) => ({ n: dep.self.state.set('n'), other: dep.self.state.set('other'), y: dep.self.properties.get('y'), q: dep.self.properties.get('q') }),
+				execute: ({ deps, args: [n] }: any) => {
+					control.deep = true
+					deps.n(n)
+					deps.y()
+					deps.other(n)
+					caught(deps.q, 0)
+					control.deep = false
+				},
+			}))
+			.done()
+		return {
+			control,
+			...(createWidgetSystem({ plugins: [plugin] } as never) as any)
+				.createBlueprint({ id: 'chain', type: 'chain' })
+				.createRuntime()
+				.getWidget('chain'),
+		}
+	}
+
+	it.each([[false, 5], [true, 'broken']])('is evaluated again for what caught it, once it completes (throwing: %s)', (broken, value) => {
+		const { control, state, properties } = createChain()
+		state.n.set(5)
+		control.deep = true
+		expect(properties.y.get().value)
+			.toBe('fallback')
+		state.other.set(1)
+		properties.c.get()
+		control.deep = false
+		control.broken = broken
+		properties.y.get()
+		properties.c.get()
+		if (broken) {
+			expect(() => properties.x.get())
+				.toThrow(TypeError)
+		}
+		else {
+			properties.x.get()
+		}
+		expect(properties.y.get().value)
+			.toBe(value)
+	})
+
+	it.each([['y'], ['x', 'y'], ['y', 'x']])('tells the subscribers of %s %s', (...names) => {
+		const { state, properties, methods } = createChain()
+		state.n.set(5)
+		const heard: Record<string, unknown> = {}
+		for (const name of names) {
+			properties[name].subscribe((result: any) => {
+				heard[name] = result.value
+			})
+		}
+		methods.apply(7)
+		expect([heard.y, properties.y.get().value])
+			.toEqual([7, 7])
+		state.n.set(8)
+		expect(heard.y)
+			.toBe(8)
+	})
+})
+
 describe('an ordinary exception', () => {
 	it('stays the outcome when a State changes that the Property does not depend on', () => {
 		let runs = 0

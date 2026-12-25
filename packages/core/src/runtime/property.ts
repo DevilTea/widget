@@ -182,7 +182,7 @@ const ABANDONMENT: Error = Object.freeze(new Error('widget-core: internal — th
  * One shared object, recognized by identity: an ABANDONMENT that plugin code keeps and throws later is cached
  * as an ordinary compute exception.
  */
-const ABANDONED_OUTCOME: ComputeException = Object.freeze({ [computeExceptionKey]: ABANDONMENT, call: 0, round: 0, isUnheard: false })
+const ABANDONED_OUTCOME: ComputeException = Object.freeze({ [computeExceptionKey]: ABANDONMENT, call: 0, round: 0, isUnheard: false, isOwed: false })
 
 /**
  * Evaluation-nesting bookkeeping of the current stack segment. A segment is the stretch of the stack between
@@ -257,6 +257,16 @@ function isStaleOverflow(outcome: ComputeException): boolean {
 function needsAnotherRead(p: PropertyCell, seen: number): boolean {
 	return segment.reevaluations !== seen
 		&& (((p.currentNode as AlienComputedNode | null)?.flags ?? 0) & (ALIEN_DIRTY | ALIEN_PENDING)) !== 0
+}
+
+/**
+ * Marks what depends on `p`, whose evaluation for `node` has just completed, for a check: alien-signals then finds the
+ * new outcome (see `ComputeException.isOwed`). `node` itself is up to date, so its flags are put back.
+ */
+function tellDependents(p: PropertyCell, node: AlienComputedNode): void {
+	const { flags } = node
+	writeDeferringFlush(() => p.retrySignal!(++p.retries))
+	node.flags = flags
 }
 
 /**
@@ -977,7 +987,11 @@ function bindPropertyFunctions(p: PropertyCell): void {
 			const result: ExecutionResult<unknown, RuntimePropertyDiagnostic> = diagnostics.length > 0
 				? { ok: false, failure: { diagnostics: diagnostics as readonly [RuntimePropertyDiagnostic, ...RuntimePropertyDiagnostic[]] } }
 				: { ok: true, value }
-			p.thrown = null
+			if (p.thrown !== null) {
+				if (p.thrown.isOwed)
+					tellDependents(p, this as AlienComputedNode)
+				p.thrown = null
+			}
 			return Object.freeze(result)
 		}
 		catch (error) {
@@ -1015,7 +1029,19 @@ function bindPropertyFunctions(p: PropertyCell): void {
 					// No stack left for that call: another outcome, as for a first evaluation.
 				}
 			}
-			return p.thrown = { [computeExceptionKey]: error, call: hostCall.number, round: hostCall.round, isUnheard: false }
+			let isOwed = p.thrown !== null && p.thrown.isOwed
+			if (isOwed) {
+				try {
+					if (!isEngineStackOverflow(error)) {
+						tellDependents(p, this as AlienComputedNode)
+						isOwed = false
+					}
+				}
+				catch {
+					// No stack left: the next evaluation tells them.
+				}
+			}
+			return p.thrown = { [computeExceptionKey]: error, call: hostCall.number, round: hostCall.round, isUnheard: false, isOwed }
 		}
 		finally {
 			// The outermost evaluation of the segment ends the unwinding, so evaluations that start later on this
@@ -1038,6 +1064,8 @@ function bindPropertyFunctions(p: PropertyCell): void {
 				const links = this as AlienComputedNode
 				if (abandoned)
 					links.flags |= ALIEN_DIRTY
+				if (p.thrown !== null && (links.flags & (ALIEN_DIRTY | ALIEN_PENDING)) !== 0)
+					p.thrown.isOwed = true
 				let last = links.depsTail ?? links.deps
 				if (last !== undefined) {
 					while (last.nextDep !== undefined)

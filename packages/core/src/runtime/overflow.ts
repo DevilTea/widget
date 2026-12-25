@@ -25,6 +25,12 @@ export interface ComputeException {
 	round: number
 	/** Whether a State changed since the evaluation ended, and no evaluation after that has overflowed. */
 	isUnheard: boolean
+	/**
+	 * Whether an evaluation overflowed again, or was abandoned, and left the Property stale: what it read had been
+	 * evaluated again meanwhile. That was no change, so alien-signals may take what depends on the Property for up to
+	 * date, and tells it nothing when the next evaluation completes (see `tellDependents` in `./property`).
+	 */
+	isOwed: boolean
 }
 
 /** The part of a Property's cell that this module works on. */
