@@ -74,6 +74,16 @@ function watchedFiles(result: DocsResult): string[] {
 	return [...result.files, ...result.missing, ...result.absent]
 }
 
+function closeAll(watchers: readonly FSWatcher[] = []): void {
+	for (const watcher of watchers)
+		watcher.close()
+}
+
+/** Whether `devServer` was closed: it closes its watcher first. */
+function isClosed(devServer: ViteDevServer): boolean {
+	return (devServer.watcher as { closed?: boolean }).closed === true
+}
+
 export function widgetDocs(options: WidgetDocsOptions): Plugin {
 	let root = process.cwd()
 	let logger: Logger | undefined
@@ -85,8 +95,8 @@ export function widgetDocs(options: WidgetDocsOptions): Plugin {
 	/** System name to the input files, and the locations where a new file would change them, of its last generation (absolute, as TypeScript and Vite spell them). */
 	const inputs = new Map<string, ReadonlySet<string>>()
 	const pending = new Map<string, Promise<DocsResult>>()
-	/** The directories outside Vite's root in which a new file would change a System, with their watchers. */
-	const directories = new Map<string, FSWatcher>()
+	/** Per System, the dev server that loaded it and the watchers of the directories outside Vite's root in which a new file would change it. */
+	const directories = new Map<string, { devServer: ViteDevServer, watchers: FSWatcher[] }>()
 
 	const systemOf = (name: string) => Object.hasOwn(options.systems, name) ? options.systems[name] : undefined
 
@@ -103,24 +113,29 @@ export function widgetDocs(options: WidgetDocsOptions): Plugin {
 		}
 	}
 
-	function watchDirectories(devServer: ViteDevServer, files: readonly string[]): void {
+	/** Opened anew for every load: the watcher of a directory that was deleted and made again reports nothing. */
+	function watchDirectories(name: string, devServer: ViteDevServer, files: readonly string[]): void {
+		const watchers: FSWatcher[] = []
 		for (const directory of new Set(files.map(file => dirname(file)))) {
-			if (directories.has(directory) || !relative(root, directory)
+			if (!relative(root, directory)
 				.startsWith('..')) {
 				continue
 			}
 			try {
-				const watcher = watch(directory, { persistent: false }, (_event, name) => {
-					if (name !== null)
-						invalidate(devServer, join(directory, name))
+				const watcher = watch(directory, { persistent: false }, (_event, file) => {
+					if (file !== null)
+						invalidate(devServer, join(directory, file))
 				})
 				watcher.on('error', () => {})
-				directories.set(directory, watcher)
+				watchers.push(watcher)
 			}
 			catch {
 				// The directory does not exist, or the system allows no more watchers.
 			}
 		}
+		const previous = directories.get(name)
+		directories.set(name, { devServer, watchers })
+		closeAll(previous?.watchers)
 	}
 
 	function load(name: string): Promise<DocsResult> {
@@ -136,6 +151,7 @@ export function widgetDocs(options: WidgetDocsOptions): Plugin {
 			createProgram: options.createProgram,
 			loadRuntime: options.loadRuntime,
 		})
+		const devServer = server
 		const promise = cache.load(name, {
 			module: resolve(root, system.module),
 			export: system.export,
@@ -145,9 +161,12 @@ export function widgetDocs(options: WidgetDocsOptions): Plugin {
 			.then((result) => {
 				const watched = watchedFiles(result)
 				inputs.set(name, new Set(watched))
-				server?.watcher.add(watched)
-				if (serving && server !== undefined)
-					watchDirectories(server, [...result.missing, ...result.absent])
+				// Adding a file to a watcher that was closed meanwhile opens it again, and nothing closes it then.
+				if (devServer !== undefined && !isClosed(devServer)) {
+					devServer.watcher.add(watched)
+					if (serving)
+						watchDirectories(name, devServer, [...result.missing, ...result.absent])
+				}
 				return result
 			})
 			.finally(() => pending.delete(name))
@@ -200,9 +219,13 @@ export function widgetDocs(options: WidgetDocsOptions): Plugin {
 				invalidate(server, resolve(id))
 		},
 		closeBundle() {
-			for (const watcher of directories.values())
-				watcher.close()
-			directories.clear()
+			// A restarted server is there before the one it replaces is closed.
+			for (const [name, { devServer, watchers }] of directories) {
+				if (isClosed(devServer)) {
+					closeAll(watchers)
+					directories.delete(name)
+				}
+			}
 		},
 		handleHotUpdate(context: HmrContext) {
 			const file = resolve(context.file)

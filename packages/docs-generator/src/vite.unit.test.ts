@@ -1,6 +1,6 @@
 import type { HmrContext, Plugin, ViteDevServer } from 'vite'
 import type { DocsSystem, RuntimeFacts, WidgetDocs, WidgetDocsSlim } from './index'
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import process from 'node:process'
@@ -271,6 +271,21 @@ describe('createDocsCache', () => {
 			.toEqual([true, 3])
 	}, 120_000)
 
+	it('does not cache a program whose relative `/// <reference types>` finds no file, and caches it once the file exists', async () => {
+		const { directory, system } = writableSystem()
+		writeFileSync(system.module, `/// <reference types="./globals" />\n${readFileSync(system.module, 'utf8')}`)
+		const load = () => createDocsCache({ cacheDir: join(directory, 'cache'), root: directory, runtime: false })
+			.load('badge', system)
+		expect((await load()).missing)
+			.toEqual([join(directory, 'globals.d.ts')])
+		writeFileSync(join(directory, 'globals.d.ts'), 'interface Globals { a: 1 }\n')
+		const found = await load()
+		expect([found.hit, found.missing, found.files.includes(join(directory, 'globals.d.ts'))])
+			.toEqual([false, [], true])
+		expect((await load()).hit)
+			.toBe(true)
+	}, 120_000)
+
 	it('misses when a new file takes the place of the one an import resolved to', async () => {
 		const cacheDir = mkdtempSync(join(scratch, 'cache-'))
 		const { directory, system } = writableSystem()
@@ -338,26 +353,164 @@ describe('createDocsCache', () => {
 			.toBe(true)
 	}, 120_000)
 
-	it('does not keep docs that miss a file created while the module was imported', async () => {
+	describe('an input that changes while the module is imported', () => {
+		const badge = { type: 'Badge', capabilities: { config: true, slots: false, state: false, properties: false, methods: false, watchers: false, events: false }, slots: null, state: null, properties: null, events: null, docs: null }
+
+		/** A System that reads each kind of input, and a load whose import runs `during` with the number of the attempt. */
+		function racing(during: (directory: string, attempt: number) => void) {
+			const { directory, system } = writableSystem()
+			writeFileSync(join(directory, 'package.json'), '{ "type": "module" }\n')
+			writeFileSync(join(directory, 'size.d.mts'), 'export type Size = number\n')
+			writeFileSync(join(directory, 'size.mjs'), 'export {}\n')
+			writeFileSync(system.module, `${readFileSync(system.module, 'utf8')}export type { Size } from './size.mjs'\n`)
+			let attempts = 0
+			const cacheDir = join(directory, 'cache')
+			return {
+				directory,
+				attempts: () => attempts,
+				load: () => createDocsCache({
+					cacheDir,
+					root: directory,
+					loadRuntime: async () => {
+						during(directory, ++attempts)
+						return { plugins: [badge] }
+					},
+				})
+					.load('badge', system),
+				uncached: () => createDocsCache({ cacheDir: null, root: directory, loadRuntime: async () => ({ plugins: [badge] }) })
+					.load('badge', system),
+			}
+		}
+		const append = (directory: string, name: string, text: string): void => writeFileSync(join(directory, name), readFileSync(join(directory, name), 'utf8') + text)
+
+		it.each<[string, (directory: string) => void]>([
+			['a source', directory => writeFileSync(join(directory, 'labels.ts'), 'export interface Label {\n\tlater: string\n}\n')],
+			['a source, undone at once', (directory) => {
+				const text = readFileSync(join(directory, 'labels.ts'), 'utf8')
+				writeFileSync(join(directory, 'labels.ts'), 'export {}\n')
+				writeFileSync(join(directory, 'labels.ts'), text)
+			}],
+			['a tsconfig', directory => append(directory, 'tsconfig.json', '\n')],
+			['a package.json', directory => append(directory, 'package.json', '\n')],
+			['the JavaScript next to a declaration file', directory => append(directory, 'size.mjs', 'export const size = 1\n')],
+		])('is read again: %s', async (_name, change) => {
+			const { load, uncached, attempts } = racing((directory, attempt) => {
+				if (attempt === 1)
+					change(directory)
+			})
+			const first = await load()
+			expect([first.hit, attempts()])
+				.toEqual([false, 2])
+			const next = await load()
+			expect([next.hit, attempts()])
+				.toEqual([true, 2])
+			const { docs } = await uncached()
+			expect([first.docs, next.docs])
+				.toEqual([docs, docs])
+		}, 120_000)
+
+		it.each<[string, (directory: string) => void]>([
+			['edited', directory => writeFileSync(join(directory, 'labels.ts'), 'export interface Label {\n\tlater: string\n}\n')],
+			['found by an import', directory => writeFileSync(join(directory, 'size.mts'), 'export type Size = string\n')],
+			['found by an import, a tsconfig', directory => writeFileSync(join(directory, 'src/tsconfig.json'), readFileSync(join(directory, 'tsconfig.json')))],
+		])('is read again when it was %s right after the program was built', async (_name, change) => {
+			const { directory, system } = writableSystem()
+			mkdirSync(join(directory, 'src'))
+			writeFileSync(join(directory, 'size.d.mts'), 'export type Size = number\n')
+			writeFileSync(join(directory, 'src/system.ts'), `${readFileSync(system.module, 'utf8')
+				.replace('./labels', '../labels')}export type { Size } from '../size.mjs'\n`)
+			let programs = 0
+			const load = () => createDocsCache({
+				cacheDir: join(directory, 'cache'),
+				root: directory,
+				runtime: false,
+				createProgram: (options) => {
+					const program = ts.createProgram(options)
+					if (++programs === 1)
+						change(directory)
+					return program
+				},
+			})
+				.load('badge', { module: join(directory, 'src/system.ts'), export: 'system' })
+			const first = await load()
+			expect([programs, first.hit, first.absent.some(file => existsSync(file))])
+				.toEqual([2, false, false])
+			const next = await load()
+			expect([programs, next.hit, next.docs])
+				.toEqual([2, true, first.docs])
+		}, 120_000)
+
+		it('is served without being cached when it never settles', async () => {
+			const { directory, load, attempts } = racing((root, attempt) => writeFileSync(join(root, 'labels.ts'), `export interface Label {\n\tedit${attempt}: string\n}\n`))
+			expect((await load()).docs.types.Label)
+				.toBeDefined()
+			expect([attempts(), readdirSync(directory)
+				.includes('cache')])
+				.toEqual([3, false])
+		}, 120_000)
+
+		it('is read again when the import failed over it, and a failure without a change is reported', async () => {
+			const { load, attempts } = racing((directory, attempt) => {
+				if (attempt === 1)
+					append(directory, 'labels.ts', '\n')
+				if (attempt !== 2)
+					throw new Error(`half written ${attempt}`)
+			})
+			expect((await load()).hit)
+				.toBe(false)
+			const broken = racing(() => {
+				throw new Error('broken')
+			})
+			await expect(broken.load()).rejects.toThrow('broken')
+			expect([attempts(), broken.attempts()])
+				.toEqual([2, 1])
+		}, 120_000)
+	})
+
+	it('caches a System with an import that only an ambient pattern types', async () => {
+		const { directory, system } = writableSystem()
+		writeFileSync(join(directory, 'css.d.ts'), 'declare module \'*.css\' {\n\tconst classes: Record<string, string>\n\texport default classes\n}\n')
+		writeFileSync(join(directory, 'a.css'), '')
+		writeFileSync(system.module, `/// <reference path="./css.d.ts" />\n${readFileSync(system.module, 'utf8')}export type { default as classes } from './a.css'\n`)
+		const load = () => createDocsCache({ cacheDir: join(directory, 'cache'), root: directory, runtime: false })
+			.load('badge', system)
+		const first = await load()
+		expect(first.missing)
+			.toEqual([])
+		expect((await load()).hit)
+			.toBe(true)
+		// A file with types of its own comes before the pattern.
+		writeFileSync(join(directory, 'a.d.css.ts'), 'declare const classes: { a: string }\nexport default classes\n')
+		expect(first.absent)
+			.toContain(join(directory, 'a.css.ts'))
+		writeFileSync(join(directory, 'a.css.ts'), 'export default { a: \'a\' }\n')
+		expect((await load()).hit)
+			.toBe(false)
+	}, 120_000)
+
+	it('reads a file created while the module was imported', async () => {
 		const { directory, system } = writableSystem()
 		mkdirSync(join(directory, 'size'))
 		writeFileSync(join(directory, 'size/index.ts'), 'export type Size = number\n')
 		writeFileSync(system.module, `${readFileSync(system.module, 'utf8')}export type { Size } from './size'\n`)
 		const capabilities = { config: true, slots: false, state: false, properties: false, methods: false, watchers: false, events: false }
+		let created = false
 		const load = () => createDocsCache({
 			cacheDir: join(directory, 'cache'),
 			root: directory,
 			loadRuntime: async () => {
-				writeFileSync(join(directory, 'size.ts'), 'export type Size = string\n')
+				if (!created) {
+					created = true
+					writeFileSync(join(directory, 'size.ts'), 'export type Size = string\n')
+				}
 				return { plugins: [{ type: 'Badge', capabilities, slots: null, state: null, properties: null, events: null, docs: null }] }
 			},
 		})
 			.load('badge', system)
 		expect((await load()).files)
-			.toContain(join(directory, 'size/index.ts'))
-		const next = await load()
-		expect([next.hit, next.files.includes(join(directory, 'size.ts'))])
-			.toEqual([false, true])
+			.toContain(join(directory, 'size.ts'))
+		expect((await load()).hit)
+			.toBe(true)
 	}, 120_000)
 
 	it('misses when the installed state, the JavaScript next to a declaration file or a package.json changes', async () => {
@@ -674,6 +827,93 @@ describe('widgetDocs in a dev server with its real watcher', () => {
 	}, 120_000)
 })
 
+describe('the watchers of widgetDocs in a dev server', () => {
+	/**
+	 * A System outside Vite's root whose `./size` is `size/index.ts` until a `size.ts` is created. Vite's own watcher does
+	 * not see that: `first.ts` is the first file of the directory that does not exist.
+	 */
+	async function serveOutside(loadRuntime?: () => Promise<RuntimeFacts>) {
+		const { directory, system } = writableSystem()
+		const root = mkdtempSync(join(scratch, 'root-'))
+		mkdirSync(join(directory, 'size'))
+		writeFileSync(join(directory, 'size/index.ts'), 'export interface Size {\n\tfirst?: string\n}\n')
+		writeFileSync(system.module, readFileSync(system.module, 'utf8')
+			.replace('interface BadgeInterfaces {', 'interface BadgeInterfaces {\n\tstate: { size: Size }')
+			.replace('import type { Label } from \'./labels\'', 'import type { First } from \'./first\'\nimport type { Size } from \'./size\'\nimport type { Label } from \'./labels\'\nexport type { First }'))
+		mkdirSync(join(directory, 'first'))
+		writeFileSync(join(directory, 'first/index.ts'), 'export type First = number\n')
+		const server = await createServer({
+			configFile: false,
+			root,
+			logLevel: 'silent',
+			appType: 'custom',
+			server: { middlewareMode: true, hmr: false, ws: false },
+			plugins: [widgetDocs({ systems: { badge: { ...system } }, cacheDir: false, ...(loadRuntime === undefined ? { runtime: false } : { loadRuntime }) })],
+		})
+		const fields = async (): Promise<string[]> => {
+			const { default: docs } = await server.ssrLoadModule('virtual:widget-docs/badge') as { default: WidgetDocs }
+			return Object.keys(docs.types.Size?.fields ?? {})
+		}
+		const invalidated = vi.spyOn(server.environments.ssr.moduleGraph, 'invalidateModule')
+		return { directory, server, fields, invalidated }
+	}
+	const settle = (): Promise<void> => new Promise(resolveTimer => setTimeout(resolveTimer, 500))
+
+	it('still see a directory that was deleted and made again, and end with the server', async () => {
+		const { directory, server, fields, invalidated } = await serveOutside()
+		try {
+			expect(await fields())
+				.toEqual(['first'])
+			const files = Object.fromEntries(['tsconfig.json', 'labels.ts', 'system.ts', 'size/index.ts', 'first/index.ts'].map(name => [name, readFileSync(join(directory, name), 'utf8')]))
+			rmSync(directory, { recursive: true })
+			mkdirSync(join(directory, 'size'), { recursive: true })
+			mkdirSync(join(directory, 'first'))
+			for (const [name, text] of Object.entries(files))
+				writeFileSync(join(directory, name), text)
+			await settle()
+			expect(await fields())
+				.toEqual(['first'])
+			writeFileSync(join(directory, 'size.ts'), 'export interface Size {\n\tsecond?: string\n}\n')
+			await vi.waitFor(async () => expect(await fields())
+				.toEqual(['second']), { timeout: 20_000, interval: 100 })
+		}
+		finally {
+			await server.close()
+		}
+		invalidated.mockClear()
+		rmSync(join(directory, 'size.ts'))
+		await settle()
+		expect(invalidated)
+			.not
+			.toHaveBeenCalled()
+	}, 120_000)
+
+	it('are not opened again by a load that ends after the server was closed', async () => {
+		let release = (): void => {}
+		let started = (): void => {}
+		const running = new Promise<void>(resolveStarted => started = resolveStarted)
+		const { directory, server, fields, invalidated } = await serveOutside(async () => {
+			started()
+			await new Promise<void>(resolveRelease => release = resolveRelease)
+			return { plugins: [{ type: 'Badge', capabilities: { config: true, slots: false, state: true, properties: false, methods: false, watchers: false, events: false }, slots: null, state: null, properties: null, events: null, docs: null }] }
+		})
+		const loading = fields()
+			.catch(() => [])
+		await running
+		const closing = server.close()
+		release()
+		await Promise.all([loading, closing])
+		await settle()
+		expect(server.watcher.getWatched())
+			.toEqual({})
+		writeFileSync(join(directory, 'size.ts'), 'export interface Size {}\n')
+		await settle()
+		expect(invalidated)
+			.not
+			.toHaveBeenCalled()
+	}, 120_000)
+})
+
 describe('widgetDocs in a server that watches nothing', () => {
 	it('serves a System with an import that does not resolve, and one with an import found in the second place TypeScript looked', async () => {
 		const { directory, system } = writableSystem()
@@ -776,7 +1016,7 @@ describe('widgetDocs in vite build', () => {
 		const { directory, system } = writableSystem()
 		mkdirSync(join(directory, 'size'))
 		writeFileSync(join(directory, 'size/index.ts'), 'export type Size = number\n')
-		writeFileSync(system.module, `${readFileSync(system.module, 'utf8')}export type { Size } from './size'\nexport type { Later } from './later'\n`)
+		writeFileSync(system.module, `import type { Other } from 'other'\n${readFileSync(system.module, 'utf8')}export type { Size } from './size'\nexport type { Later } from './later'\nexport type { Other }\n`)
 		writeFileSync(join(directory, 'entry.js'), 'export { default } from \'virtual:widget-docs/badge\'\n')
 		let watched: string[] = []
 		await build({
@@ -796,6 +1036,11 @@ describe('widgetDocs in vite build', () => {
 		// Of several paths in one directory that do not exist a watcher reports the first one only.
 		expect(watched.indexOf(join(directory, 'later.ts')))
 			.toBeLessThan(watched.indexOf(join(directory, 'later.d.ts')))
+		// For a bare import, which every System has, TypeScript looks for a `package.json` beside the module.
+		expect(watched)
+			.toContain(join(directory, 'package.json'))
+		expect(watched.indexOf(join(directory, 'later.d.ts')))
+			.toBeLessThan(watched.indexOf(join(directory, 'package.json')))
 	}, 120_000)
 })
 
