@@ -96,9 +96,9 @@ export interface ValueEncoding {
 	decode: (value: unknown, shape: Shape) => unknown
 }
 
-/** Whether the LLM profile writes a value of `shape` as JSON text: an untyped value, or one of a recursive or unknown named type. */
+/** Whether the LLM profile writes a value of `shape` as JSON text: an untyped value, one of a recursive or unknown named type, or one of a type that only names such a type. */
 export function isOpaqueShape(ir: SystemIr, recursive: ReadonlySet<string>, shape: Shape): boolean {
-	return shape.kind === 'unknown' || (shape.kind === 'ref' && (recursive.has(shape.name) || ir.types[shape.name] === undefined))
+	return shape.kind === 'unknown' || (shape.kind === 'ref' && (recursive.has(shape.name) || ir.types[shape.name] === undefined || isOpaqueShape(ir, recursive, ir.types[shape.name]!.shape)))
 }
 
 /** The shape behind the named types `shape` refers to, stopping at an opaque one. */

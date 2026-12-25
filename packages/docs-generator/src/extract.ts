@@ -277,23 +277,21 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 		return `${jsdoc === undefined ? '' : `${jsdoc}\n`}${declaration.getText(file)}`
 	}
 
-	/** Whether `type` is one of TypeScript's built-in objects, or a class or interface that extends one. */
+	/**
+	 * Whether `type` has every member of one of TypeScript's built-in objects: the object itself, a class or interface
+	 * that extends it, or a mapped type over it (`Readonly<Date>`).
+	 */
 	function isBuiltInObject(type: ts.Type): boolean {
-		// `Readonly<Date>` has every member of a `Date`.
-		const [argument] = type.aliasTypeArguments ?? []
-		if (type.aliasSymbol?.name === 'Readonly' && argument !== undefined && type.aliasSymbol.declarations?.some(isInDefaultLibrary))
-			return isBuiltInObject(argument)
-		const symbol = type.getSymbol()
-		if (symbol === undefined || !(symbol.flags & (ts.SymbolFlags.Class | ts.SymbolFlags.Interface)))
-			return false
-		if (BUILT_IN_OBJECTS.has(symbol.name) && symbol.declarations?.some(isInDefaultLibrary))
-			return true
-		return baseTypesOf(type)
-			.some(isBuiltInObject)
-	}
-
-	function isInDefaultLibrary(declaration: ts.Declaration): boolean {
-		return program.isSourceFileDefaultLibrary(declaration.getSourceFile())
+		const properties = checker.getPropertiesOfType(type)
+		const names = new Set(properties.map(property => property.escapedName))
+		const asked = new Set<ts.Node>()
+		return properties.some(property => property.declarations?.some(({ parent }) => {
+			if (asked.has(parent) || !ts.isInterfaceDeclaration(parent) || !BUILT_IN_OBJECTS.has(parent.name.text) || !program.isSourceFileDefaultLibrary(parent.getSourceFile()))
+				return false
+			asked.add(parent)
+			return checker.getPropertiesOfType(checker.getTypeAtLocation(parent.name))
+				.every(member => names.has(member.escapedName))
+		}))
 	}
 
 	function baseTypesOf(type: ts.Type): readonly ts.Type[] {
@@ -375,8 +373,6 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 			const branded = type.types.find(member => member.flags & (ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike) || isList(member))
 			if (branded !== undefined)
 				return shapeOf(branded, depth + 1)
-			if (type.types.some(isBuiltInObject))
-				return { kind: 'unknown' }
 		}
 		if (isBuiltInObject(type))
 			return { kind: 'unknown' }
@@ -490,7 +486,7 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 	}
 
 	/** The types whose structural walk is in progress, and those of them the walk reached again (a recursive type). */
-	const walking = new Set<ts.Type>()
+	let walking = new Set<ts.Type>()
 	const recursive = new Set<ts.Type>()
 
 	/** The shape of `type`; a user-declared named type is registered in `types` and referenced by name. */
@@ -528,7 +524,11 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 			doc: emptyDoc(),
 		}
 		types[name] = entry
-		entry.shape = structuralShape(type, depth)
+		// Like a walk of its own, so that the shape does not depend on where the type is reached first.
+		const outer = walking
+		walking = new Set()
+		entry.shape = structuralShape(type, 0)
+		walking = outer
 		return { kind: 'ref', name }
 	}
 

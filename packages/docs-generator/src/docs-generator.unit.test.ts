@@ -340,7 +340,8 @@ describe('types that say how strings and keys are used', () => {
 			writeFileSync(join(directory, 'system.ts'), [
 				'import type { WidgetPlugin, WidgetSystem } from \'@deviltea/widget-core\'',
 				// eslint-disable-next-line no-template-curly-in-string -- the text of a TypeScript template literal type
-				'interface Config { tone: \'info\' | \'warn\' | (string & {}), id: string & { readonly brand: \'Id\' }, size: number & {}, flag: boolean & {}, tags: string[] & { readonly brand: \'Tags\' }, rows: Record<number, string>, data: Record<`data-${string}`, number>, users: Record<string & { readonly brand: \'User\' }, boolean>, symbols: { [key: symbol]: string }, built: [Date, ReadonlyMap<string, number>, Set<string> | null, Uint8Array, TypeError, Clock, Date & { readonly brand: \'Day\' }], plain: { name: string, message: string }, pair: [string, number] & { readonly brand: \'Pair\' }, own: Error, path: Path, row: { id: string } & { readonly [brand]: \'Row\' }, frozen: [Readonly<Date>, Readonly<Map<string, number>>], span: Span, attributes: { id: string, [key: `data-${string}`]: string, [key: `on-${string}`]: { action: string }, [key: `x-${string}`]: string } }',
+				'interface Config { tone: \'info\' | \'warn\' | (string & {}), id: string & { readonly brand: \'Id\' }, size: number & {}, flag: boolean & {}, tags: string[] & { readonly brand: \'Tags\' }, rows: Record<number, string>, data: Record<`data-${string}`, number>, users: Record<string & { readonly brand: \'User\' }, boolean>, symbols: { [key: symbol]: string }, built: [Date, ReadonlyMap<string, number>, Set<string> | null, Uint8Array, TypeError, Clock, Date & { readonly brand: \'Day\' }], plain: { name: string, message: string }, pair: [string, number] & { readonly brand: \'Pair\' }, own: Error, path: Path, row: { id: string } & { readonly [brand]: \'Row\' }, frozen: [Readonly<Date>, Readonly<Map<string, number>>, Immutable<Date>, Immutable<ReadonlyMap<string, number>>, Immutable<TypeError>, Immutable<{ a: string }>, Pick<Date, \'getTime\'>], span: Span, attributes: { id: string, [key: `data-${string}`]: string, [key: `on-${string}`]: { action: string }, [key: `x-${string}`]: string } }',
+				'type Immutable<T> = { readonly [K in keyof T]: T[K] }',
 				'interface Error { code: string }',
 				'interface Path extends ReadonlyArray<string> {}',
 				'declare const brand: unique symbol',
@@ -373,7 +374,7 @@ describe('types that say how strings and keys are used', () => {
 			expect(probe.types.Error!.shape)
 				.toMatchObject({ kind: 'object', properties: [{ name: 'code' }] })
 			expect(shapeOf('frozen'))
-				.toMatchObject({ kind: 'array', items: { members: [{ kind: 'unknown' }, { kind: 'unknown' }] } })
+				.toMatchObject({ kind: 'array', items: { members: [{ kind: 'unknown' }, { kind: 'unknown' }, { kind: 'unknown' }, { kind: 'unknown' }, { kind: 'unknown' }, { kind: 'object', properties: [{ name: 'a' }] }, { kind: 'object', properties: [{ name: 'getTime' }] }] } })
 			// What nobody can write a value, or its documentation, for.
 			expect([shapeOf('row'), shapeOf('span')])
 				.toMatchObject([{ kind: 'object', properties: [{ name: 'id' }] }, { kind: 'object', properties: [{ name: 'from' }] }])
@@ -384,6 +385,37 @@ describe('types that say how strings and keys are used', () => {
 			// No key of a JSON value is a symbol.
 			expect(shapeOf('symbols'))
 				.toEqual({ kind: 'object', properties: [] })
+		}
+		finally {
+			rmSync(directory, { recursive: true, force: true })
+		}
+	}, 120_000)
+})
+
+describe('the shape of a named type', () => {
+	const deep = Array.from({ length: 12 })
+		.fill('{ in: ')
+		.join('')
+	it.each([
+		['a recursive one', 'type Shared = number | Shared[]', 'Shared | null', { kind: 'union', members: [{ kind: 'number' }, { kind: 'array', items: { kind: 'ref', name: 'Shared' } }] }],
+		['one that is reached deep inside another type', 'interface Shared { a: { b: { c: { d: { e: string } } } } }', `${deep}Shared${' }'.repeat(12)}`, expect.objectContaining({ kind: 'object' })],
+	])('does not depend on where the type is reached first, %s', (_name, declaration, elsewhere, expected) => {
+		const directory = mkdtempSync(join(tmpdir(), 'widget-docs-extract-'))
+		try {
+			writeFileSync(join(directory, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, module: 'esnext', moduleResolution: 'bundler', target: 'esnext', skipLibCheck: true, types: [], paths: { '@deviltea/widget-core': [resolve(root, 'packages/core/dist/index.d.mts')] } } }))
+			const shapes = [['Shared', elsewhere], [elsewhere, 'Shared']].map(([first, second], index) => {
+				writeFileSync(join(directory, `system${index}.ts`), [
+					'import type { WidgetPlugin, WidgetSystem } from \'@deviltea/widget-core\'',
+					declaration,
+					`export declare const system: WidgetSystem<readonly [WidgetPlugin<'First', { state: { of: ${first} } }>, WidgetPlugin<'Second', { state: { of: ${second} } }>]>`,
+					'',
+				].join('\n'))
+				return extractIr({ modulePath: join(directory, `system${index}.ts`), exportName: 'system', tsconfigPath: join(directory, 'tsconfig.json'), cwd: directory }).types.Shared!.shape
+			})
+			expect(shapes[0])
+				.toEqual(expected)
+			expect(shapes[1])
+				.toEqual(shapes[0])
 		}
 		finally {
 			rmSync(directory, { recursive: true, force: true })

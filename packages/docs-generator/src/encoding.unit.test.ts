@@ -147,6 +147,34 @@ describe('untyped and recursive values', () => {
 	})
 })
 
+describe('a named type that only names a recursive or an untyped one', () => {
+	const alias = (name: string, shape: Shape) => ({ name, text: '', file: 'test.ts', doc: doc(), shape })
+	const ir = system(
+		[plugin('Alias', { kind: 'object', properties: [property('maybe', { kind: 'ref', name: 'MaybeNode' }), property('any', { kind: 'ref', name: 'Anything' }), property('either', { kind: 'union', members: [{ kind: 'number' }, { kind: 'ref', name: 'MaybeNode' }] })] })],
+		{
+			Node: alias('Node', { kind: 'object', properties: [property('children', { kind: 'array', items: { kind: 'ref', name: 'Node' } })] }),
+			MaybeNode: alias('MaybeNode', { kind: 'ref', name: 'Node' }),
+			Anything: alias('Anything', { kind: 'unknown' }),
+		},
+	)
+
+	it('is JSON text for the converters, as the LLM schema says', () => {
+		const shape = ir.plugins[0]!.config!.rawShape
+		const { encode, decode } = createValueEncoding(ir)
+		const node = { children: [{ children: [] }] }
+		const value = { maybe: node, any: { a: 1 }, either: node }
+		const encoded = encode(value, shape)
+		expect(encoded)
+			.toEqual({ maybe: JSON.stringify(node), any: '{"a":1}', either: JSON.stringify(node) })
+		expect(decode(encoded, shape))
+			.toStrictEqual(value)
+		expect(validateSchema(emitLlmSchema(ir), { nodes: [{ id: 'a', type: 'Alias', config: encoded }] }))
+			.toEqual([])
+		expect(validateSchema(emitFullSchema(ir), { id: 'a', type: 'Alias', config: value }))
+			.toEqual([])
+	})
+})
+
 describe('$defs keys', () => {
 	const odd = system(
 		[plugin('My Type/1', { kind: 'ref', name: 'Config<A>' }), plugin('My_Type_1', null)],
