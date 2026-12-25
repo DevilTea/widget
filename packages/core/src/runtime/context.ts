@@ -10,6 +10,7 @@
  */
 
 import type { DedupeDescriptor } from './collector'
+import type { ThrownProperty } from './overflow'
 import type { WatcherScheduler } from './watchers'
 import { WidgetSystemRuntimeDisposedError } from '../diagnostic'
 import { invokeListenerIsolated } from './adapter'
@@ -103,6 +104,13 @@ export interface RuntimeContext {
 	/** `null` for a Runtime without watchers, whose operations then pay one null check each. */
 	watchers: WatcherScheduler | null
 	/**
+	 * The Properties whose evaluation threw since a State of this Runtime changed last (a list through `nextThrown`, so
+	 * that adding one takes assignments alone, on whatever stack is left; see `./overflow`).
+	 */
+	thrown: ThrownProperty | null
+	/** How often a State of this Runtime changed. */
+	changes: number
+	/**
 	 * Registers an alien-signals disposal handle created for a Runtime-owned public subscription.
 	 * Returns an idempotent unsubscribe function safe to call before or after Runtime disposal.
 	 */
@@ -137,6 +145,8 @@ export function createRuntimeContext(): RuntimeContext {
 		assertActive,
 		emitNesting: { depth: 0, unwinding: null },
 		watchers: null,
+		thrown: null,
+		changes: 0,
 
 		registerSubscription(rawDispose) {
 			let unsubscribed = false

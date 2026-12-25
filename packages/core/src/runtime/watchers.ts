@@ -289,12 +289,12 @@ export class WatcherScheduler {
 
 	/** Reads the triggers of a watcher, records them, and says whether one differs from the value recorded last. */
 	private recordTriggers(index: number): boolean {
-		// What an earlier watcher of the pass wrote and overflowed, too.
-		beginOverflowRound()
 		const { on } = this.watchers[index]!.compiled
 		const recorded = this.recorded[index]!
 		let changed = false
 		for (let position = 0; position < on.length; position++) {
+			// What an earlier watcher of the pass, or an earlier trigger, overflowed, too.
+			beginOverflowRound()
 			const value = this.readTrigger(index, position, on[position]!)
 			const previous = recorded[position]
 			// `===`, except that NaN equals itself: it would otherwise trigger at every operation.

@@ -255,8 +255,9 @@ let entryBatchDepth = 0
  */
 let queuedDeliveries: (() => void)[] = []
 let queuedGenerations: number[] = []
-/** The Property each delivery is about, or `null` for a report (see {@link MAX_CAUSED_DELIVERIES}). */
-let queuedSubjects: (object | null)[] = []
+/** How many deliveries after the first generation were queued, and the Properties they are about (see {@link MAX_CAUSED_DELIVERIES}). */
+let causedDeliveries = 0
+const causedSubjects = new Set<object>()
 /** Whether {@link deliverQueued} is running: operations its listeners start queue their deliveries behind. */
 let delivering = false
 /** The generation of the delivery running now; `0` outside {@link deliverQueued}. */
@@ -288,6 +289,13 @@ const MAX_DELIVERY_GENERATIONS = 100
 export const MAX_CAUSED_DELIVERIES = 100_000
 
 /**
+ * The same bound for the deliveries after the first generation that wait in the queue at one time: a loop in which each
+ * delivery causes a hundred more would exhaust the memory before {@link MAX_CAUSED_DELIVERIES} have run. A waiting one
+ * takes about 300 bytes. Internal, not configurable; exported for the tests only.
+ */
+export const MAX_WAITING_DELIVERIES = 300_000
+
+/**
  * `number` numbers the host's calls into the Runtime in which a subscription was notified. A subscription compares it with
  * the number it last counted in to restart its count of notifications (see {@link MAX_NOTIFICATIONS_PER_CALL}).
  * Realm-wide, like {@link operationDepth}.
@@ -314,7 +322,7 @@ export const MAX_CAUSED_DELIVERIES = 100_000
  * again (see {@link beginOverflowRound}), and `threw` says whether a Property's evaluation threw since the last one began.
  * `idleRounds` counts those that began in this call since a State changed.
  */
-export const hostCall = { hasWork: false, number: 1, round: 0, threw: false, idleRounds: 0 }
+export const hostCall = { hasWork: false, number: 1, round: 0, threw: false, reevaluated: false, idleRounds: 0, evaluating: 0 }
 
 /**
  * How many rounds may begin in one host call while no State changes. Without a bound, Properties that overflow and
@@ -331,16 +339,20 @@ const MAX_IDLE_OVERFLOW_ROUNDS = 100
  * overflow. So a read evaluates it again from here on (`isStaleOverflow` in `./property`).
  *
  * Not where a nested operation ends, which can be at the bottom of such a recursion: evaluating there again only
- * overflows alien-signals' own bookkeeping. Never inside a `compute`, which must not write.
+ * overflows alien-signals' own bookkeeping. Never while a Property is being evaluated, also when its `compute` creates or
+ * drives another Runtime: that evaluation would evaluate what it reads again for as long as it overflows.
  */
 export function beginOverflowRound(): void {
-	if (!hostCall.threw || callbackScope.owner?.kind === 'property')
+	if (!hostCall.threw || hostCall.evaluating !== 0)
 		return
-	if (hostCall.idleRounds < MAX_IDLE_OVERFLOW_ROUNDS) {
+	if (hostCall.idleRounds >= MAX_IDLE_OVERFLOW_ROUNDS)
+		return
+	if (hostCall.reevaluated) {
 		++hostCall.idleRounds
-		++hostCall.round
-		hostCall.threw = false
+		hostCall.reevaluated = false
 	}
+	++hostCall.round
+	hostCall.threw = false
 }
 
 /**
@@ -595,9 +607,18 @@ export function deliverWhenIdle(deliver: () => void, subject: object): void {
 		return
 	}
 	queuedDeliveries.push(deliver)
-	queuedSubjects.push(subject)
-	queuedGenerations.push(deliveryGeneration + 1)
+	enqueueGeneration(deliveryGeneration + 1, subject)
 	hostCall.hasWork = true
+}
+
+/** Records the generation of the delivery queued last; `subject` is the Property it is about, `null` for a report. */
+function enqueueGeneration(generation: number, subject: object | null): void {
+	queuedGenerations.push(generation)
+	if (generation > 1) {
+		++causedDeliveries
+		if (subject !== null)
+			causedSubjects.add(subject)
+	}
 }
 
 /**
@@ -661,8 +682,7 @@ export const MAX_HANDLER_CAUSED_REPORTS = 10_000
  */
 function deliverQueued(): void {
 	delivering = true
-	let caused = 0
-	let subjects: Set<object> | undefined
+	let ran = 0
 	try {
 		for (let index = 0; index < queuedDeliveries.length; index++) {
 			deliveryGeneration = queuedGenerations[index]!
@@ -671,11 +691,14 @@ function deliverQueued(): void {
 				break
 			}
 			if (deliveryGeneration > 1) {
-				const subject = queuedSubjects[index]!
-				if (subject !== null)
-					(subjects ??= new Set()).add(subject)
-				if (++caused > MAX_CAUSED_DELIVERIES && caused > MAX_DELIVERY_GENERATIONS * (subjects?.size ?? 0)) {
+				const allowed = MAX_DELIVERY_GENERATIONS * causedSubjects.size
+				const waiting = causedDeliveries - ran
+				if (++ran > MAX_CAUSED_DELIVERIES && ran > allowed) {
 					handOverAtDeliveryLimit(index, `and caused more than ${MAX_CAUSED_DELIVERIES} further notifications`)
+					break
+				}
+				if (waiting > MAX_WAITING_DELIVERIES && waiting > allowed) {
+					handOverAtDeliveryLimit(index, `until more than ${MAX_WAITING_DELIVERIES} notifications were waiting`)
 					break
 				}
 			}
@@ -684,8 +707,11 @@ function deliverQueued(): void {
 	}
 	finally {
 		queuedDeliveries = []
-		queuedSubjects = []
 		queuedGenerations = []
+		if (causedDeliveries > 0) {
+			causedDeliveries = 0
+			causedSubjects.clear()
+		}
 		deliveryGeneration = 0
 		delivering = false
 		if (handOverPassDirty)
@@ -760,10 +786,9 @@ function handOverIsolatedException(error: unknown, readException: boolean): void
 	const deliver = (): void => handOverQueuedReport(report)
 	queuedReports.set(deliver, report)
 	queuedDeliveries.push(deliver)
-	queuedSubjects.push(null)
 	// A report the handler's handling caused stays in the round being delivered: the handler's feedback is
 	// bounded by `MAX_HANDLER_CAUSED_DEPTH` and `MAX_HANDLER_CAUSED_REPORTS`, not by `MAX_DELIVERY_GENERATIONS`.
-	queuedGenerations.push(depth === 0 ? deliveryGeneration + 1 : deliveryGeneration)
+	enqueueGeneration(depth === 0 ? deliveryGeneration + 1 : deliveryGeneration, null)
 	hostCall.hasWork = true
 	// With no operation in progress the pass is a host call of its own: `finishHostCall` runs it and then
 	// advances `hostCall.number`, so what the handler's own calls notify is counted apart from the host's other calls.
@@ -919,6 +944,15 @@ export function endBatchDeferringFlush(): void {
 	endBatch()
 }
 
+/** Whether two results of a Property are the same one, or both completed with the same value and no diagnostics. */
+function isSameResult(value: unknown, seen: unknown): boolean {
+	if (value === seen)
+		return true
+	const result = value as { ok?: unknown, value?: unknown } | null | undefined
+	const last = seen as typeof result
+	return result?.ok === true && last?.ok === true && Object.is(result.value, last.value)
+}
+
 /**
  * Creates a Runtime-owned public subscription: an alien `effect()` that tracks `read()`, skips the
  * bootstrap run, and invokes `listener` through {@link invokeListenerIsolated} on every actual
@@ -955,6 +989,8 @@ export function createTrackedSubscription<Value>(
 ): () => void {
 	let countedIn = -1
 	let notifications = 0
+	let seen: Value | undefined
+	let seenAt = 0
 
 	const rawDispose = effect(() => {
 		let value: Value
@@ -965,11 +1001,20 @@ export function createTrackedSubscription<Value>(
 			if (countedIn === -1)
 				countedIn = 0
 			reportTrackedReadException(error)
+			beginOverflowRound()
 			return
 		}
 
+		const { changes } = context
+		const isNews = changes !== seenAt || !isSameResult(value, seen)
+		seen = value
+		seenAt = changes
 		if (countedIn === -1) {
 			countedIn = 0
+			return
+		}
+		if (!isNews) {
+			beginOverflowRound()
 			return
 		}
 		// Every flush Core starts runs inside a Runtime operation; outside one there is no call to bound.
@@ -1019,6 +1064,7 @@ export function createDistinctTrackedSubscription<Value>(
 			if (countedIn === -1)
 				countedIn = 0
 			reportTrackedReadException(error)
+			beginOverflowRound()
 			return
 		}
 

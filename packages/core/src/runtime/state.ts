@@ -19,6 +19,7 @@ import { createOperationCollector } from './collector'
 import { callbackScope } from './context'
 import { buildDefaultStateValidationDiagnostic, buildStateValidationDiagnostic, freezeDiagnosticSnapshot } from './diagnostics'
 import { readStateInspection } from './member-inspection'
+import { writeStateValue } from './overflow'
 import { assertSyncValue } from './sync'
 
 export interface CreateStatePrimitiveParams {
@@ -234,7 +235,7 @@ function restoreInitial(s: StateCell, clearMark: boolean): void {
 	if (clearMark)
 		markCleanUnlessNaN(s.dirty, s.ordinal, s.initialValue)
 	const previous = s.value()
-	s.value(s.initialValue)
+	writeStateValue(s, s.initialValue, previous)
 	commitDiagnostics(s, s.initialDiagnostics)
 	if (s.initialValue !== previous)
 		publishChange(s, s.initialValue)
@@ -371,7 +372,7 @@ function attemptSetUnmarked(s: StateCell, candidate: unknown): ExecutionResult<u
 	// the inspection fact only on an authoritative change keeps inspection from becoming a second,
 	// looser change detector.
 	const previous = s.value()
-	s.value(candidate)
+	writeStateValue(s, candidate, previous)
 	commitDiagnostics(s, EMPTY_DIAGNOSTICS)
 	if (candidate !== previous)
 		publishChange(s, candidate)

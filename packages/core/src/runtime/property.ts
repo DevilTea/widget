@@ -45,14 +45,16 @@ import type { ErasedWidgetPropertyDefinition } from '../plugin'
 import type { WidgetId, WidgetMemberKey } from '../types'
 import type { ActiveDiagnosticSink, CallbackOwner, RuntimeContext } from './context'
 import type { PrimitiveRegistryEntry } from './deps'
+import type { ComputeException, ThrownProperty } from './overflow'
 import { computed, getActiveSub, setActiveSub, signal } from 'alien-signals'
 import { EMPTY_DIAGNOSTICS } from '../diagnostic'
-import { createTrackedSubscription, deliverWhenIdle, hostCall, invokeListenerIsolated, isEngineStackOverflow, runRuntimeOperation, runRuntimeOperationWith, writeDeferringFlush } from './adapter'
+import { beginOverflowRound, createTrackedSubscription, deliverWhenIdle, hostCall, invokeListenerIsolated, isEngineStackOverflow, runRuntimeOperation, runRuntimeOperationWith, writeDeferringFlush } from './adapter'
 import { createOperationCollector } from './collector'
 import { callbackScope } from './context'
 import { materializeDependencyTree } from './deps'
 import { buildPropertyResultDiagnostic, toDiagnosticSnapshot } from './diagnostics'
 import { readPropertyInspection } from './member-inspection'
+import { computeExceptionKey } from './overflow'
 import { assertSyncValue } from './sync'
 
 /**
@@ -65,23 +67,6 @@ export type PropertyInspectionSnapshot
 
 /** The frozen singleton every Property inspection channel starts at and returns to before first evaluation. */
 const NEVER_EVALUATED_SNAPSHOT: PropertyInspectionSnapshot = Object.freeze({ status: 'never-evaluated' })
-
-const computeExceptionKey: unique symbol = Symbol('@deviltea/widget-core:compute-exception')
-
-/**
- * The cached outcome of an evaluation whose `compute` (or its sync-boundary check) threw. Like a completed
- * result it stays cached until a dependency changes, so every read in between rethrows the same exception
- * instead of re-running `compute` — except an engine stack overflow, which a read of a later host call evaluates again
- * (see `getResultWithInspectionPublish`). A plain symbol-keyed record, never confused with an
- * `ExecutionResult`.
- */
-interface ComputeException {
-	readonly [computeExceptionKey]: unknown
-	/** The host call in which the evaluation ended (see {@link hostCall}). */
-	call: number
-	/** The round of it (see `beginOverflowRound`). */
-	round: number
-}
 
 type PropertyOutcome = ExecutionResult<unknown, RuntimePropertyDiagnostic> | ComputeException
 
@@ -424,8 +409,14 @@ export interface PropertyPrimitive extends CallbackOwner {
 	retrySignal: { (): number, (value: number): void } | null
 	/** The overflow that a read is evaluating again (see {@link readRetried}), else `null`. */
 	retried: ComputeException | null
-	/** The overflow whose evaluation again was abandoned, until a read completes it, else `null`. */
+	/**
+	 * The overflow whose evaluation again has not completed: it was abandoned, or a changed State made it stale (see
+	 * `./overflow`). Else `null`.
+	 */
 	unfinishedRetry: ComputeException | null
+	/** See {@link ThrownProperty}. */
+	thrown: ComputeException | null
+	nextThrown: ThrownProperty | null | undefined
 
 	/**
 	 * The current result computed is replaced (see {@link replaceComputed}) when it has no outcome, or when its cached
@@ -622,6 +613,7 @@ function replaceComputed(p: PropertyCell): void {
  */
 function reevaluate(p: PropertyCell, overflow: ComputeException): PropertyOutcome {
 	++segment.reevaluations
+	hostCall.reevaluated = true
 	if (isUnreachable(p)) {
 		replaceComputed(p)
 	}
@@ -848,6 +840,8 @@ export function createPropertyPrimitive(context: RuntimeContext, params: CreateP
 		retrySignal: null,
 		retried: null,
 		unfinishedRetry: null,
+		thrown: null,
+		nextThrown: undefined,
 		currentNode: null,
 		cachedAbandoned: false,
 		inProgress: 0,
@@ -903,7 +897,9 @@ function bindPropertyFunctions(p: PropertyCell): void {
 		}
 		++segment.nesting
 		++p.inProgress
+		++hostCall.evaluating
 		let abandoned = false
+		let keepsLinks = false
 
 		// Everything below is caught: this getter can run inside any effect's dirty check during a flush, and
 		// an exception escaping it would escape that flush (see the module doc).
@@ -977,6 +973,7 @@ function bindPropertyFunctions(p: PropertyCell): void {
 			const result: ExecutionResult<unknown, RuntimePropertyDiagnostic> = diagnostics.length > 0
 				? { ok: false, failure: { diagnostics: diagnostics as readonly [RuntimePropertyDiagnostic, ...RuntimePropertyDiagnostic[]] } }
 				: { ok: true, value }
+			p.thrown = null
 			return Object.freeze(result)
 		}
 		catch (error) {
@@ -989,6 +986,10 @@ function bindPropertyFunctions(p: PropertyCell): void {
 			// Without a call: the stack may be exhausted here.
 			hostCall.hasWork = true
 			hostCall.threw = true
+			if (p.nextThrown === undefined) {
+				p.nextThrown = p.context.thrown
+				p.context.thrown = p
+			}
 			// Or one that alien-signals evaluates for a dependent, after a read whose evaluation was abandoned.
 			const retried = p.retried ?? p.unfinishedRetry
 			if (retried !== null) {
@@ -996,6 +997,7 @@ function bindPropertyFunctions(p: PropertyCell): void {
 					if (isEngineStackOverflow(error)) {
 						retried.call = hostCall.number
 						retried.round = hostCall.round
+						keepsLinks = true
 						return retried
 					}
 				}
@@ -1003,12 +1005,13 @@ function bindPropertyFunctions(p: PropertyCell): void {
 					// No stack left for that call: another outcome, as for a first evaluation.
 				}
 			}
-			return { [computeExceptionKey]: error, call: hostCall.number, round: hostCall.round }
+			return p.thrown = { [computeExceptionKey]: error, call: hostCall.number, round: hostCall.round }
 		}
 		finally {
 			// The outermost evaluation of the segment ends the unwinding, so evaluations that start later on this
 			// segment (the next effect of a flush, say) are not abandoned, and hands the target to the segment's
 			// driver. Plain expressions, so they still run when the stack is exhausted.
+			--hostCall.evaluating
 			if (--segment.nesting === 0 && segment.abandonedAt !== null) {
 				segment.recordedTarget = segment.abandonedAt
 				segment.abandonedAt = null
@@ -1018,11 +1021,13 @@ function bindPropertyFunctions(p: PropertyCell): void {
 				// returns, so this computed no longer keeps its dependencies alive (nothing reads it again).
 				(this as AlienComputedNode).depsTail = undefined
 			}
-			else if (abandoned) {
-				// Stays dirty and keeps every dependency link, also those this evaluation did not get to read again
-				// (see `keepAbandoned`); inline, since a call could exhaust the stack here.
+			else if (abandoned || keepsLinks) {
+				// Keeps every dependency link, also those this evaluation did not get to read again (see `keepAbandoned`);
+				// inline, since a call could exhaust the stack here. An abandoned one stays dirty. One that overflowed again
+				// is no change, so a subscriber hears of a later write only through the links the first one had made.
 				const links = this as AlienComputedNode
-				links.flags |= ALIEN_DIRTY
+				if (abandoned)
+					links.flags |= ALIEN_DIRTY
 				let last = links.depsTail ?? links.deps
 				if (last !== undefined) {
 					while (last.nextDep !== undefined)
@@ -1123,6 +1128,8 @@ function bindPropertyFunctions(p: PropertyCell): void {
 		},
 		subscribe(listener) {
 			p.context.assertActive()
+			// A subscription is linked to what its first read depends on, which an overflow from before it may not know.
+			beginOverflowRound()
 			// Created inside a Runtime operation: the subscription's first read can evaluate Properties, and the
 			// inspection completions it produces must reach their listeners after the subscription exists (see
 			// `createTrackedSubscription`).

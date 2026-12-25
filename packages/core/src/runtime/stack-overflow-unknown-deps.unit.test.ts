@@ -1,0 +1,441 @@
+/**
+ * Conformance: a Property whose evaluation overflowed the engine stack keeps up with every later write. Such an
+ * evaluation may end before `compute` has read what it depends on, so any changed State of its Runtime makes it stale,
+ * and each reader that is notified evaluates it again from its own frame ("Runtime Properties" and "Call-stack depth"
+ * in the `@deviltea/widget-core` guide).
+ */
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { createWidgetPlugin, createWidgetSystem, setIsolatedErrorHandler, undocumented } from '../index'
+
+/** A genuine engine stack overflow, captured once at a shallow stack so a compute can rethrow it. */
+const engineOverflow = (() => {
+	const exhaust = (): number => 1 + exhaust()
+	try {
+		return exhaust()
+	}
+	catch (error) {
+		return error
+	}
+})()
+
+const number = { description: undocumented, validate: (input: unknown): input is number => typeof input === 'number', default: () => 0 }
+const TOO_DEEP = 100
+
+/**
+ * - `total` is `n * 10`. While `dive` runs, which stands for a read at the bottom of a recursion, it overflows before it
+ *   has read anything; and with `n` at `TOO_DEEP` it overflows wherever it is read.
+ * - `safe` catches what `total` throws.
+ * - `outer` reads `total` that deep too, whoever reads `outer`.
+ */
+function createHost(options: { on?: readonly string[], broken?: number } = {}) {
+	const control = { deep: false, runs: 0 }
+	const nested = <Result>(read: () => Result): Result => {
+		const { deep } = control
+		control.deep = true
+		try {
+			return read()
+		}
+		finally {
+			control.deep = deep
+		}
+	}
+	const dive = (read: () => unknown): void => {
+		try {
+			nested(read)
+		}
+		catch {}
+	}
+	let builder = (createWidgetPlugin('host')
+		.description(undocumented)
+		.interfaces<any>() as any)
+		.slots({ rows: { description: undocumented } })
+		.state((state: any) => state.n(number)
+			.other(number)
+			.third(number))
+		.properties((properties: any) => properties
+			.total({
+				description: undocumented,
+				registerDeps: ({ dep }: any) => ({ n: dep.self.state.get('n') }),
+				compute: ({ deps }: any) => {
+					control.runs++
+					if (control.deep)
+						throw engineOverflow
+					const { value } = deps.n()
+					if (value === TOO_DEEP)
+						throw engineOverflow
+					return value * 10
+				},
+			})
+			.safe({
+				description: undocumented,
+				registerDeps: ({ dep }: any) => ({ total: dep.self.properties.get('total') }),
+				compute: ({ deps }: any) => {
+					try {
+						return deps.total().value
+					}
+					catch {
+						return 'fallback'
+					}
+				},
+			})
+			.outer({
+				description: undocumented,
+				registerDeps: ({ dep }: any) => ({ n: dep.self.state.get('n'), total: dep.self.properties.get('total') }),
+				compute: ({ deps }: any) => {
+					deps.n()
+					return nested(() => deps.total().value)
+				},
+			}))
+		.methods((methods: any) => methods.run({
+			description: undocumented,
+			params: [undocumented],
+			validateArgs: () => true,
+			registerDeps: ({ dep }: any) => ({
+				n: dep.self.state.set('n'),
+				other: dep.self.state.set('other'),
+				third: dep.self.state.set('third'),
+				total: dep.self.properties.get('total'),
+				safe: dep.self.properties.get('safe'),
+			}),
+			execute: ({ deps, args }: any) => args[0](deps),
+		}))
+	const seen: unknown[] = []
+	if (options.on !== undefined) {
+		builder = builder.watchers((watchers: any) => watchers.follow({
+			description: undocumented,
+			registerDeps: ({ dep }: any) => ({ total: dep.self.properties.get('total'), outer: dep.self.properties.get('outer') }),
+			on: ({ deps }: any) => options.on!.map(name => deps[name]),
+			execute: ({ deps }: any) => seen.push(deps.total().value),
+		}))
+	}
+	// A watcher whose trigger throws an ordinary exception.
+	const row = (createWidgetPlugin('row')
+		.description(undocumented)
+		.interfaces<any>() as any)
+		.properties((properties: any) => properties.broken({
+			description: undocumented,
+			registerDeps: ({ dep }: any) => ({ n: dep.widget('host').state.get('n') }),
+			compute: ({ deps }: any) => {
+				if (deps.n().value > 0)
+					throw new TypeError('broken')
+				return 0
+			},
+		}))
+		.watchers((watchers: any) => watchers.idle({
+			description: undocumented,
+			registerDeps: ({ dep }: any) => ({ broken: dep.self.properties.get('broken') }),
+			on: ({ deps }: any) => [deps.broken],
+			execute: () => {},
+		}))
+		.done()
+	const blueprint = (createWidgetSystem({ plugins: [builder.done(), row] } as never) as any).createBlueprint({
+		id: 'host',
+		type: 'host',
+		slots: { rows: Array.from({ length: options.broken ?? 0 }, (_, index) => ({ id: `row${index}`, type: 'row' })) },
+	})
+	const { state, properties, methods } = blueprint.createRuntime()
+		.getWidget('host')
+	const hear = (name: 'total' | 'safe' | 'outer'): unknown[] => {
+		const heard: unknown[] = []
+		properties[name].subscribe((result: any) => heard.push(result.value))
+		return heard
+	}
+	return { control, dive, hear, state, properties, methods, seen }
+}
+
+let previousHandler: ReturnType<typeof setIsolatedErrorHandler>
+let isolated: unknown[] = []
+beforeEach(() => {
+	isolated = []
+	previousHandler = setIsolatedErrorHandler(error => isolated.push(error))
+})
+afterEach(() => {
+	setIsolatedErrorHandler(previousHandler)
+})
+
+describe('a Property that overflowed before it read what it depends on', () => {
+	it.each(['a Method', 'a listener', 'the host'])('notifies its subscriber of later writes when %s read it deep in a recursion', (reader) => {
+		const { dive, hear, state, properties, methods } = createHost()
+		const heard = hear('total')
+		if (reader === 'a listener')
+			state.other.subscribe(() => dive(() => properties.total.get()))
+		state.n.set(1)
+		state.n.set(TOO_DEEP)
+		if (reader === 'a Method') {
+			methods.run((deps: any) => {
+				dive(deps.total)
+				deps.n(4)
+			})
+		}
+		else {
+			if (reader === 'a listener')
+				state.other.set(1)
+			else
+				dive(() => properties.total.get())
+			state.n.set(4)
+		}
+		for (const value of [5, 6])
+			state.n.set(value)
+		expect(heard)
+			.toEqual([10, 40, 50, 60])
+	})
+
+	it('notifies its subscriber when a listener that reads it that deep runs first on every write', () => {
+		const { dive, hear, state, properties } = createHost()
+		state.n.set(TOO_DEEP)
+		state.n.subscribe(() => dive(() => properties.total.get()))
+		const heard = hear('total')
+		dive(() => properties.total.get())
+		for (const value of [4, 5])
+			state.n.set(value)
+		expect(heard)
+			.toEqual([40, 50])
+	})
+
+	it('links a subscription made in the same call to what it depends on', () => {
+		const { dive, hear, state, properties } = createHost()
+		let heard: unknown[] = []
+		const stop = state.other.subscribe(() => {
+			stop()
+			dive(() => properties.total.get())
+			heard = hear('total')
+		})
+		state.other.set(1)
+		for (const value of [2, 3])
+			state.n.set(value)
+		expect(heard)
+			.toEqual([20, 30])
+		expect(isolated)
+			.toEqual([])
+	})
+
+	it('is evaluated again for a Method that writes and reads it once more', () => {
+		const { dive, methods } = createHost()
+		const read: unknown[] = []
+		methods.run((deps: any) => {
+			dive(deps.total)
+			read.push(deps.safe().value)
+			deps.n(5)
+			read.push(deps.total().value, deps.safe().value)
+		})
+		expect(read)
+			.toEqual(['fallback', 50, 50])
+	})
+
+	it('leaves a Property that caught the overflow in step with every later write', () => {
+		const { dive, properties, state, methods } = createHost()
+		const read: unknown[] = []
+		for (const first of [1, 5]) {
+			methods.run((deps: any) => {
+				deps.n(first)
+				dive(deps.total)
+				deps.safe()
+			})
+			for (const value of [first + 1, first + 2]) {
+				state.n.set(value)
+				read.push(properties.safe.get().value)
+			}
+		}
+		expect(read)
+			.toEqual([20, 30, 60, 70])
+	})
+
+	it('notifies its subscriber of the second write of one call', () => {
+		const { dive, hear, state, methods, properties } = createHost()
+		state.n.set(TOO_DEEP)
+		const heard = hear('total')
+		// Runs before the subscriber, and evaluates `total` from too deep.
+		state.other.subscribe(() => dive(() => properties.total.get()))
+		methods.run((deps: any) => {
+			deps.other(1)
+			deps.n(5)
+		})
+		expect(heard)
+			.toEqual([50])
+	})
+
+	it('notifies its subscriber after each of several overflows', () => {
+		const { dive, hear, state, properties } = createHost()
+		const heard = hear('total')
+		for (const value of [1, 2, 3]) {
+			state.n.set(TOO_DEEP)
+			dive(() => properties.total.get())
+			state.n.set(value)
+		}
+		expect(heard)
+			.toEqual([10, 20, 30])
+	})
+
+	it('is no change for a Property that caught it while the overflow persists', () => {
+		const { control, hear, state } = createHost()
+		const heard = hear('safe')
+		state.n.set(TOO_DEEP)
+		control.runs = 0
+		for (const value of [1, 2, 3])
+			state.other.set(value)
+		expect(heard)
+			.toEqual(['fallback'])
+		// Each changed State makes it stale once.
+		expect(control.runs)
+			.toBe(3)
+		// A write that changes nothing does not.
+		state.other.set(3)
+		expect(control.runs)
+			.toBe(3)
+	})
+})
+
+describe('an overflow under a reader', () => {
+	it('is evaluated again for the next subscriber when the reader before it only got the exception', () => {
+		const { hear, state } = createHost()
+		hear('outer')
+		const total = hear('total')
+		// `total` is evaluated by `outer` first, too deep, in every write.
+		for (const value of [1, 2, 3])
+			state.n.set(value)
+		expect(total)
+			.toEqual([10, 20, 30])
+	})
+
+	it.each([[['outer', 'total']], [['total', 'outer']]])('is evaluated again for the next trigger of a watcher on %j', (on) => {
+		const { seen, state } = createHost({ on })
+		for (const value of [1, 2, 3])
+			state.n.set(value)
+		expect(seen)
+			.toEqual([10, 20, 30])
+	})
+
+	it('is evaluated again for each of many subscribers that each overflow it in turn', () => {
+		const { dive, hear, state, properties } = createHost()
+		for (let listener = 0; listener < 90; listener++)
+			state.n.subscribe(() => dive(() => properties.total.get()))
+		const heard = hear('total')
+		state.n.set(1)
+		expect(heard)
+			.toEqual([10])
+	})
+
+	it('is evaluated again however many Properties threw an ordinary exception in the call', () => {
+		const { dive, hear, state, properties } = createHost({ broken: 150 })
+		state.n.subscribe(() => dive(() => properties.total.get()))
+		const heard = hear('total')
+		for (const value of [1, 2])
+			state.n.set(value)
+		expect(heard)
+			.toEqual([10, 20])
+	})
+
+	it('is the outcome within the call for a `compute` that creates a Runtime with watchers', () => {
+		const plugin = (createWidgetPlugin('part')
+			.description(undocumented)
+			.interfaces<any>() as any)
+			.state((state: any) => state.n(number))
+			.watchers((watchers: any) => watchers.idle({
+				description: undocumented,
+				registerDeps: ({ dep }: any) => ({ n: dep.self.state.get('n') }),
+				on: ({ deps }: any) => [deps.n],
+				execute: () => {},
+			}))
+			.done()
+		const part = (createWidgetSystem({ plugins: [plugin] } as never) as any).createBlueprint({ id: 'part', type: 'part' })
+		let runs = 0
+		const host = (createWidgetPlugin('host')
+			.description(undocumented)
+			.interfaces<any>() as any)
+			.properties((properties: any) => properties
+				.heavy({
+					description: undocumented,
+					compute: () => {
+						throw engineOverflow
+					},
+				})
+				.forecast({
+					description: undocumented,
+					registerDeps: ({ dep }: any) => ({ heavy: dep.self.properties.get('heavy') }),
+					compute: ({ deps }: any) => {
+						// Ends the test if nothing else does.
+						if (++runs > 1000)
+							return 'never ends'
+						const runtime = part.createRuntime()
+						runtime.getWidget('part').state.n.set(runs)
+						return deps.heavy().value
+					},
+				}))
+			.done()
+		const { properties } = (createWidgetSystem({ plugins: [host] } as never) as any).createBlueprint({ id: 'host', type: 'host' })
+			.createRuntime()
+			.getWidget('host')
+		for (let call = 0; call < 3; call++) {
+			expect(() => properties.forecast.get())
+				.toThrow(engineOverflow as Error)
+		}
+		expect(runs)
+			.toBeLessThan(10)
+	})
+})
+
+describe('a read that evaluates a persisting overflow again', () => {
+	it('notifies nobody of a value that it had before, also above a long chain that branches and joins', () => {
+		const from = (...names: string[]) => ({ dep }: any) => Object.fromEntries(names.map(name => [name, dep.self.properties.get(name)]))
+		const caught = (read: () => any, fallback: unknown): unknown => {
+			try {
+				return read().value
+			}
+			catch {
+				return fallback
+			}
+		}
+		for (let above = 1; above <= 9; above++) {
+			const plugin = (createWidgetPlugin('host')
+				.description(undocumented)
+				.interfaces<any>() as any)
+				.properties((properties: any) => {
+					let builder = properties.total({
+						description: undocumented,
+						compute: () => {
+							throw engineOverflow
+						},
+					})
+					const link = (name: string, below: string): void => {
+						builder = builder[name]({ description: undocumented, registerDeps: from(below), compute: ({ deps }: any) => deps[below]().value })
+					}
+					link('a1', 'total')
+					for (let index = 2; index <= 7; index++)
+						link(`a${index}`, `a${index - 1}`)
+					builder = builder.b({ description: undocumented, registerDeps: from('a3', 'a7'), compute: ({ deps }: any) => [caught(deps.a3, 0), deps.a7().value] })
+					link('b1', 'b')
+					link('b2', 'b1')
+					builder = builder.safe({ description: undocumented, registerDeps: from('b2'), compute: ({ deps }: any) => caught(deps.b2, 'too deep') })
+						.c0({ description: undocumented, registerDeps: from('safe', 'b2'), compute: ({ deps }: any) => [deps.safe().value, deps.b2().value] })
+					for (let index = 1; index <= above; index++)
+						link(`c${index}`, `c${index - 1}`)
+					return builder
+				})
+				.done()
+			const { properties } = (createWidgetSystem({ plugins: [plugin] } as never) as any).createBlueprint({ id: 'host', type: 'host' })
+				.createRuntime()
+				.getWidget('host')
+			const heard: unknown[] = []
+			properties.safe.subscribe((result: any) => heard.push(result.value))
+			for (let read = 0; read < 5; read++) {
+				expect(() => properties[`c${above}`].get())
+					.toThrow(engineOverflow as Error)
+				expect(properties.safe.get().value)
+					.toBe('too deep')
+			}
+			expect(heard)
+				.toEqual([])
+		}
+	})
+
+	it('still notifies of a write that leaves the value as it was', () => {
+		const { hear, state } = createHost()
+		const heard = hear('safe')
+		state.n.set(TOO_DEEP)
+		state.n.set(1)
+		state.n.set(TOO_DEEP)
+		expect(heard)
+			.toEqual(['fallback', 10, 'fallback'])
+	})
+})

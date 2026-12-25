@@ -15,7 +15,7 @@ import { effect as alienEffect } from 'alien-signals'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createWidgetPlugin, createWidgetSystem, undocumented } from '../index'
 import { inspectRuntime } from '../inspection'
-import { deliverWhenIdle, MAX_CAUSED_DELIVERIES, MAX_NOTIFICATIONS_PER_CALL, runRuntimeOperation } from './adapter'
+import { deliverWhenIdle, MAX_CAUSED_DELIVERIES, MAX_NOTIFICATIONS_PER_CALL, MAX_WAITING_DELIVERIES, runRuntimeOperation } from './adapter'
 
 interface LinkConfig { readonly me: string, readonly prev: string | null }
 
@@ -405,6 +405,37 @@ describe('a feedback loop', () => {
 		cause(() => one)
 		expect(delivered)
 			.toBe(MAX_CAUSED_DELIVERIES)
+	})
+
+	it('in which each notification causes many more ends before the waiting ones fill the memory', async () => {
+		const queueMany = (subjectOf: (index: number) => object, cause: (index: number) => void): void => runRuntimeOperation(() => {
+			for (let index = 0; index < 1000; index++)
+				deliverWhenIdle(() => cause(index), subjectOf(index))
+		})
+		const subjects = Array.from({ length: 1000 }, () => ({}))
+		let calls = 0
+		const loop = (): void => {
+			// Ends the test if nothing else does.
+			if (++calls < 5000)
+				queueMany(index => subjects[index % 10]!, loop)
+		}
+		queueMany(index => subjects[index % 10]!, loop)
+		await new Promise<void>(resolve => setTimeout(resolve, 0))
+		// The first thousand are the host's own; each of them causes a thousand.
+		expect(calls)
+			.toBe(1000)
+		expect(reported.map(error => String(error)))
+			.toEqual([expect.stringContaining(`until more than ${MAX_WAITING_DELIVERIES} notifications were waiting within one Runtime call`)])
+
+		// As many are no loop when they are about so many Properties that each has a hundred or fewer.
+		let delivered = 0
+		const wide = Array.from({ length: 10_000 }, () => ({}))
+		runRuntimeOperation(() => deliverWhenIdle(() => runRuntimeOperation(() => {
+			for (let index = 0; index < MAX_WAITING_DELIVERIES + 1000; index++)
+				deliverWhenIdle(() => delivered++, wide[index % wide.length]!)
+		}), {}))
+		expect(delivered)
+			.toBe(MAX_WAITING_DELIVERIES + 1000)
 	})
 
 	it('drops the other listeners\' notifications of that call too, keeps facts, State and subscribers consistent, and later calls deliver as usual', async () => {
