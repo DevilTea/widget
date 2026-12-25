@@ -9,6 +9,7 @@ import { surveySystem } from '../fixtures/survey-system'
 import { shapesSystem } from './fixtures/shapes-system'
 import { undocumentedSystem } from './fixtures/undocumented-system'
 import { applyRuntimeFacts, checkIr, collectRuntimeFacts, createFlatConverter, emitConfigSchema, emitDocs, emitFullSchema, emitLlmSchema, emitSkills, extractIr, FlatConversionError, generateFiles, validateSchema } from './index'
+import { namedTypesOf } from './schema'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '../../..')
@@ -454,6 +455,26 @@ describe('types from elsewhere', () => {
 			.toEqual([...errors.map(() => 'unknown'), ...others.map(() => 'object')])
 	}, 120_000)
 
+	it('is a built-in object exactly where Core takes no documentation of the fields', () => {
+		const built = ['URLSearchParams', 'Task', 'Query', 'Store', 'Date & { zone: string }', 'Readonly<Date>', 'bigint & { readonly brand: \'Id\' }']
+		const others = ['Partial<Date>', 'Pick<Date, \'getTime\'>', '{ then: string }', '{ get: (key: string) => string }']
+		const members = Object.fromEntries([...built, ...others].map((type, index) => [`m${index}`, type]))
+		const ir = extractState(members, [
+			'interface Task extends PromiseLike<string> { cancel: () => void }',
+			'interface Query { then: <A, B>(ok?: ((value: string) => A | PromiseLike<A>) | null, no?: ((reason: unknown) => B | PromiseLike<B>) | null) => PromiseLike<A | B>, page: number }',
+			'declare class Store implements ReadonlyMap<string, number> { label: string; size: number; forEach: ReadonlyMap<string, number>[\'forEach\']; get(key: string): number | undefined; has(key: string): boolean; entries(): MapIterator<[string, number]>; keys(): MapIterator<string>; values(): MapIterator<number>; [Symbol.iterator](): MapIterator<[string, number]> }',
+		], ['esnext', 'dom', 'dom.iterable'])
+		const kindOf = ({ shape }: { shape: Shape }): string => shape.kind === 'ref' ? ir.types[shape.name]!.shape.kind : shape.kind
+		expect(ir.plugins[0]!.state.map(kindOf))
+			.toEqual([...built.map(() => 'unknown'), ...others.map(() => 'object')])
+	}, 120_000)
+
+	it('are read with a `lib` that does not have every built-in object', () => {
+		const [date, own] = extractState({ date: 'Date', own: '{ at: number }' }, [], ['es2019']).plugins[0]!.state
+		expect([date!.shape.kind, own!.shape.kind])
+			.toEqual(['unknown', 'object'])
+	}, 120_000)
+
 	it('are read once each, however often they name one another', () => {
 		const [element, event] = extractState({ element: 'HTMLElement | null', event: 'MouseEvent' }, [], ['esnext', 'dom']).plugins[0]!.state
 		expect([element!.shape, event!.shape])
@@ -472,6 +493,19 @@ describe('types from elsewhere', () => {
 			.toMatchObject({ kind: 'object', properties: [{ name: 'next', shape: { kind: 'array', items: { kind: 'ref', name: 'T3000' } } }, { name: 'id' }] })
 		expect(emitLlmSchema(ir))
 			.toBeTypeOf('object')
+		const { shape } = ir.plugins[0]!.state[0]!
+		const chain = namedTypesOf({ ...ir, types: { ...ir.types, ...Object.fromEntries(Array.from({ length: 20_000 }, (_, index) => [`N${index}`, { ...ir.types.T0!, name: `N${index}`, shape: { kind: 'array', items: { kind: 'ref', name: index === 19_999 ? 'T0' : `N${index + 1}` } } }])) } } as SystemIr, { kind: 'union', members: [{ kind: 'ref', name: 'N0' }, shape] })
+		expect([chain.length, chain[0], chain[19_999], chain[20_000], chain.at(-1)])
+			.toEqual([20_000 + length + 1, 'N0', 'N19999', 'T0', 'T3000'])
+	}, 120_000)
+
+	it('may form a long chain of types that each name the next one deep inside', () => {
+		const length = 300
+		const nested = (name: string): string => `${'{ in: '.repeat(13)}${name}${' }'.repeat(13)}`
+		const ir = extractState({ first: 'T0' }, Array.from({ length }, (_, index) => `interface T${index} { next?: ${nested(`T${index + 1}`)} }`)
+			.concat(`interface T${length} { end: true }`))
+		expect(Object.keys(ir.types))
+			.toHaveLength(length + 1)
 	}, 120_000)
 })
 

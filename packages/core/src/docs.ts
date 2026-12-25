@@ -75,6 +75,9 @@ type HasNonLiteralKey<O> = true extends (keyof O extends infer Key
 /**
  * Built-in objects that hold data but whose members are methods: documented by their description only. A class of
  * your own stays an ordinary object type (its fields are documented), since it cannot be told apart structurally.
+ *
+ * `@deviltea/widget-docs-generator` finds this list by its name in the published types: keep it a union beside
+ * {@link IsBuiltInLeaf}.
  */
 type BuiltInLeaf
 	= | Date

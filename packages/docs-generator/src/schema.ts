@@ -183,45 +183,43 @@ export function copiedTypesOf(ir: SystemIr, shape: Shape): string[] {
 		const copied = copiedTypeOf(ir, node)
 		if (copied !== undefined)
 			names.add(copied.name)
-		if (node.kind === 'array')
-			visit(node.items)
-		else if (node.kind === 'record')
-			visit(node.value)
-		else if (node.kind === 'union')
-			node.members.forEach(visit)
-		else if (node.kind === 'object')
-			[...node.properties.map(property => property.shape), ...(node.additional === undefined ? [] : [node.additional])].forEach(visit)
+		partsOf(node)
+			.forEach(visit)
 	}
 	visit(shape)
 	return [...names]
 }
 
-/** The named types `shape` mentions, transitively, in a stable order. */
+/** The shapes directly inside `shape`, in the order they are written. */
+function partsOf(shape: Shape): Shape[] {
+	switch (shape.kind) {
+		case 'array':
+			return [shape.items]
+		case 'record':
+			return [shape.value]
+		case 'union':
+			return [...shape.members]
+		case 'object':
+			return [...shape.properties.map(property => property.shape), ...(shape.additional === undefined ? [] : [shape.additional])]
+		default:
+			return []
+	}
+}
+
+/** The named types `shape` mentions, transitively, in a stable order: that of a depth-first walk, without its recursion. */
 export function namedTypesOf(ir: SystemIr, shape: Shape): string[] {
 	const seen = new Set<string>()
-	const visit = (node: Shape): void => {
-		if (node.kind === 'ref') {
-			if (seen.has(node.name) || ir.types[node.name] === undefined)
-				return
+	const waiting = [shape]
+	for (let node = waiting.pop(); node !== undefined; node = waiting.pop()) {
+		if (node.kind !== 'ref') {
+			waiting.push(...partsOf(node)
+				.reverse())
+		}
+		else if (!seen.has(node.name) && ir.types[node.name] !== undefined) {
 			seen.add(node.name)
-			visit(ir.types[node.name]!.shape)
-		}
-		else if (node.kind === 'array') {
-			visit(node.items)
-		}
-		else if (node.kind === 'record') {
-			visit(node.value)
-		}
-		else if (node.kind === 'union') {
-			node.members.forEach(visit)
-		}
-		else if (node.kind === 'object') {
-			node.properties.forEach(property => visit(property.shape))
-			if (node.additional !== undefined)
-				visit(node.additional)
+			waiting.push(ir.types[node.name]!.shape)
 		}
 	}
-	visit(shape)
 	return [...seen]
 }
 

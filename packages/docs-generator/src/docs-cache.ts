@@ -50,7 +50,7 @@ import ts from 'typescript'
 import { checkIr } from './check'
 import { emitDocs } from './docs'
 import { WIDGET_DOCS_VERSION } from './docs-types'
-import { createExtractionProgramWith, createSourceFileCache, extractIrFromProgram, readProgramConfig } from './extract'
+import { createExtractionProgramWith, createSourceFileCache, extractIrFromProgram, readProgramConfigWith } from './extract'
 import { importRuntimeFacts } from './runtime-facts'
 
 /** One System to document. Paths are absolute. */
@@ -373,6 +373,15 @@ function readImports(program: ts.Program, compilerOptions: ts.CompilerOptions, b
 	}
 	const patterns = [...ambient].filter(name => name.includes('*'))
 		.map(name => name.split('*') as [string, string])
+	/** What `/// <reference types="name" />` in `file` finds. */
+	const visitTypes = (name: string, file: string, unresolved: Set<string>): void => {
+		const result = ts.resolveTypeReferenceDirective(name, file, compilerOptions, ts.sys)
+		const found = result.resolvedTypeReferenceDirective?.resolvedFileName
+		if (found !== undefined)
+			findTyped(found)
+		for (const location of failedLookupsOf(result))
+			(found === undefined ? unresolved : absent).add(location)
+	}
 	const visit = (file: string, text: string, mode: ts.ResolutionMode, unresolved: Set<string>): void => {
 		const { importedFiles, referencedFiles, typeReferenceDirectives } = ts.preProcessFile(text, true, true)
 		for (const { fileName: reference } of referencedFiles) {
@@ -386,16 +395,13 @@ function readImports(program: ts.Program, compilerOptions: ts.CompilerOptions, b
 		}
 		// A relative one (`/// <reference types="./globals" />`): any other names a package.
 		for (const { fileName: reference } of typeReferenceDirectives) {
-			if (!reference.startsWith('.'))
-				continue
-			const result = ts.resolveTypeReferenceDirective(reference, file, compilerOptions, ts.sys)
-			const found = result.resolvedTypeReferenceDirective?.resolvedFileName
-			if (found !== undefined)
-				findTyped(found)
-			for (const location of failedLookupsOf(result))
-				(found === undefined ? unresolved : absent).add(location)
+			if (reference.startsWith('.'))
+				visitTypes(reference, file, unresolved)
 		}
-		for (const { fileName: specifier } of importedFiles) {
+		for (const { fileName: specifier, end } of importedFiles) {
+			// Only the start of a computed one: `import('./locales/' + name)`. (`end` does not count the quotes.)
+			if (/^\s*[+.]/.test(text.slice(end + 2, end + 100)))
+				continue
 			const isPath = specifier.startsWith('.') || specifier.startsWith('/')
 			const result = ts.resolveModuleName(specifier, file, compilerOptions, ts.sys, cache, undefined, mode)
 			addManifests(result)
@@ -420,6 +426,9 @@ function readImports(program: ts.Program, compilerOptions: ts.CompilerOptions, b
 				(isResolved || (!isPath && isManifest(location)) ? absent : unresolved).add(location)
 		}
 	}
+	const { configFilePath } = compilerOptions as { configFilePath?: string }
+	for (const name of compilerOptions.types ?? [])
+		visitTypes(name, join(configFilePath === undefined ? program.getCurrentDirectory() : dirname(configFilePath), '__inferred type names__.ts'), missing)
 	for (const sourceFile of program.getSourceFiles()) {
 		const file = resolve(sourceFile.fileName)
 		if (!isNodeModules(file) && !program.isSourceFileDefaultLibrary(sourceFile)) {
@@ -607,7 +616,7 @@ export function createDocsCache(options: DocsCacheOptions): DocsCache {
 				read.set(file, text)
 			return text
 		}
-		const config = readProgramConfig(extractOptions, readFile)
+		const config = readProgramConfigWith(extractOptions, readFile)
 		const program = createExtractionProgramWith(extractOptions, config, sourceFiles, readFile)
 		// Looked up before the module is imported, which may take long: a file created since the program was built is one it did not read.
 		const { missing, absent, others, manifests, changed: found } = readImports(program, config.compilerOptions, startedAt, links)

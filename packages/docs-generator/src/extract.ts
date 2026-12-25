@@ -36,34 +36,7 @@ export interface ExtractOptions {
 const TYPE_FORMAT = ts.TypeFormatFlags.NoTruncation | ts.TypeFormatFlags.UseAliasDefinedOutsideCurrentScope
 const MAX_DEPTH = 16
 /** How deep the walks of named types nest, each from a member of the one before; the walk of one below that waits. */
-const MAX_NESTED_WALKS = 100
-
-/** Objects whose members are methods: Core documents a value of one by its description only (`BuiltInLeaf` in its `docs.ts`). */
-const BUILT_IN_OBJECTS = new Set([
-	'Date',
-	'RegExp',
-	'Map',
-	'ReadonlyMap',
-	'Set',
-	'ReadonlySet',
-	'WeakMap',
-	'WeakSet',
-	'Promise',
-	'PromiseLike',
-	'ArrayBuffer',
-	'DataView',
-	'Int8Array',
-	'Uint8Array',
-	'Uint8ClampedArray',
-	'Int16Array',
-	'Uint16Array',
-	'Int32Array',
-	'Uint32Array',
-	'Float32Array',
-	'Float64Array',
-	'BigInt64Array',
-	'BigUint64Array',
-])
+const MAX_NESTED_WALKS = 20
 
 function readPaths(tsconfigPath: string, readFile: ReadFile): Record<string, string[]> {
 	const { config, error } = ts.readConfigFile(tsconfigPath, readFile)
@@ -95,7 +68,12 @@ export interface ProgramConfig {
  * `tsconfig.app.json`.
  */
 
-export function readProgramConfig(options: Pick<ExtractOptions, 'modulePath' | 'tsconfigPath' | 'sourceTsconfigPath'>, readFile: ReadFile = ts.sys.readFile): ProgramConfig {
+export function readProgramConfig(options: Pick<ExtractOptions, 'modulePath' | 'tsconfigPath' | 'sourceTsconfigPath'>): ProgramConfig {
+	return readProgramConfigWith(options, ts.sys.readFile)
+}
+
+/** {@link readProgramConfig}, reading the files through `readFile`. */
+export function readProgramConfigWith(options: Pick<ExtractOptions, 'modulePath' | 'tsconfigPath' | 'sourceTsconfigPath'>, readFile: ReadFile): ProgramConfig {
 	const modulePath = resolve(options.modulePath)
 	const tsconfigPath = options.tsconfigPath !== undefined
 		? resolve(options.tsconfigPath)
@@ -289,23 +267,29 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 	const errorType = errorSymbol === undefined ? undefined : checker.getDeclaredTypeOfSymbol(errorSymbol)
 
 	/**
-	 * Whether Core documents a value of `type` by its description only (`IsBuiltInLeaf` in its `docs.ts`): one of
-	 * TypeScript's built-in objects, a class or interface that extends it, or a mapped type over it (`Readonly<Date>`).
-	 * An error is, as in Core, whatever is assignable to `Error` and has a `stack`: not `Partial<Error>`.
+	 * The built-in objects, as Core lists them: the members of the type `BuiltInLeaf` of its `docs.ts`. It is not exported,
+	 * but the program contains Core's types, since the System is made with them.
 	 */
+	const readBuiltInObjects = (): ts.Type[] => {
+		for (const { statements } of program.getSourceFiles()) {
+			const aliases = new Map(statements.filter(ts.isTypeAliasDeclaration)
+				.map(({ name, type }) => [name.text, type]))
+			const list = aliases.get('BuiltInLeaf')
+			if (list !== undefined && ts.isUnionTypeNode(list) && aliases.has('IsBuiltInLeaf')) {
+				return list.types.map(node => checker.getTypeFromTypeNode(node))
+					// One that the `lib` of the tsconfig does not have.
+					.filter(type => !(type.flags & ts.TypeFlags.Any))
+			}
+		}
+		throw new Error('The program does not contain the types of @deviltea/widget-core.')
+	}
+	let builtInObjects: ts.Type[] | undefined
+
+	/** Whether Core documents a value of `type` by its description only: the rule of `IsBuiltInLeaf` in its `docs.ts`. */
 	function isBuiltInObject(type: ts.Type): boolean {
-		const properties = checker.getPropertiesOfType(type)
-		const names = new Set(properties.map(property => property.escapedName))
-		if (errorType !== undefined && names.has('stack' as ts.__String) && checker.isTypeAssignableTo(type, errorType))
-			return true
-		const asked = new Set<ts.Node>()
-		return properties.some(property => property.declarations?.some(({ parent }) => {
-			if (asked.has(parent) || !ts.isInterfaceDeclaration(parent) || !BUILT_IN_OBJECTS.has(parent.name.text) || !program.isSourceFileDefaultLibrary(parent.getSourceFile()))
-				return false
-			asked.add(parent)
-			return checker.getPropertiesOfType(checker.getTypeAtLocation(parent.name))
-				.every(member => names.has(member.escapedName))
-		}))
+		builtInObjects ??= readBuiltInObjects()
+		return builtInObjects.some(target => checker.isTypeAssignableTo(type, target))
+			|| (errorType !== undefined && type.getProperty('stack') !== undefined && checker.isTypeAssignableTo(type, errorType))
 	}
 
 	function baseTypesOf(type: ts.Type): readonly ts.Type[] {
@@ -384,7 +368,7 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 		if (type.isIntersection()) {
 			// `string & {}` (which keeps the literals beside it in the editor's completions), or a branded primitive or
 			// array: the value is the primitive or the array.
-			const branded = type.types.find(member => member.flags & (ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike) || isList(member))
+			const branded = type.types.find(member => member.flags & (ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.BigIntLike | ts.TypeFlags.ESSymbolLike) || isList(member))
 			if (branded !== undefined)
 				return shapeOf(branded, depth + 1)
 		}
