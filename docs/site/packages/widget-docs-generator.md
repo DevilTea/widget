@@ -294,11 +294,15 @@ wrote `widget-plugin-authoring`; it no longer does.
   first, the JSON text a model writes for the other stays a string; `treeToFlat` writes such a value as it is, which
   converts back but does not fit the LLM schema. When the string comes second, a string that is itself JSON text of the
   other type comes back as that value.
-- Two array types in one union, or two object types that no literal property tells apart, can share a flat form when one
-  of them holds a dictionary or JSON text: `[[]]` is `[{}]` of `Record<string, string>[]` and `[[]]` of `string[][]`. The
-  one that would come back as the other is written differently: it converts back, but may not fit the LLM schema.
-- Beside a dictionary, an object type whose `entries` is itself a list of `{ key, value }` objects has the flat form of
-  the dictionary: `flatToTree` reads what a model writes for the dictionary as that object. Rename the key.
+- In a union of two array types, or of two object types that no literal property tells apart, a value of one can have the
+  flat form of a value of the other when a dictionary or JSON text is involved: `[[]]` is `[{}]` of
+  `Record<string, string>[]` and `[[]]` of `string[][]`. The converters write such a value in another way when that
+  converts back (`["[]"]`, which does not fit the LLM schema). When no way does, it comes back as the value of the other
+  type, which is valid too: `{ labels: [] }` of `{ labels: Record<string, string> } | { labels: string | string[] }` comes
+  back as `{ labels: {} }`. Give the types a literal property that differs, or the keys different names.
+- Beside a dictionary, an object type whose `entries` is itself a list of `{ key, value }` objects, or a dictionary, has
+  the flat form of the dictionary: `flatToTree` reads what a model writes for the dictionary as that object, and
+  `treeToFlat` writes the dictionary as it is, which does not fit the LLM schema. Rename the key.
 - A value that fits no member of a union can look like the flat form of another member's value, and then comes back as
   that one. So can a value of a member with an index signature, or of one of several dictionaries.
 - Method effects (State written, Events emitted) are not in the output: Core's inspection does not expose them.
