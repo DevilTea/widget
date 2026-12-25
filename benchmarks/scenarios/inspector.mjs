@@ -9,6 +9,20 @@ import { createFixture, PROFILES } from '../lib/gen.mjs'
 import { loadInspector } from '../lib/load.mjs'
 import { counter, SIZES, treeOf } from './common.mjs'
 
+/** A build without the encoding ignores the option and would measure structured clone under the name of json-text. */
+async function requireJsonText(createTransport) {
+	const { port1, port2 } = new MessageChannel()
+	const transport = createTransport(port1, { encoding: 'json-text' })
+	const posted = new Promise(resolve => port2.addEventListener('message', event => resolve(event.data), { once: true }))
+	port2.start()
+	transport.send({ probe: true })
+	const { text } = await posted
+	transport.close()
+	port2.close()
+	if (typeof text !== 'string')
+		throw new Error('port.jsonText needs the json-text encoding (new in 0.6)')
+}
+
 /** `transport`: `in-process`, or the MessagePort `encoding` (`structured-clone`, `json-text`) over a native MessageChannel. */
 async function connect(n, profile = PROFILES.standard, transport = 'in-process') {
 	const { createInspectorAgent } = await loadInspector('agent')
@@ -22,6 +36,8 @@ async function connect(n, profile = PROFILES.standard, transport = 'in-process')
 		pair = createInProcessInspectorTransportPair()
 	}
 	else {
+		if (transport === 'json-text')
+			await requireJsonText(createMessagePortInspectorTransport)
 		const channel = new MessageChannel()
 		const options = { encoding: transport }
 		pair = { client: createMessagePortInspectorTransport(channel.port1, options), agent: createMessagePortInspectorTransport(channel.port2, options) }
