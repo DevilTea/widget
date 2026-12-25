@@ -15,6 +15,7 @@ import { effect as alienEffect } from 'alien-signals'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createWidgetPlugin, createWidgetSystem, undocumented } from '../index'
 import { inspectRuntime } from '../inspection'
+import { MAX_CAUSED_DELIVERIES } from './adapter'
 
 interface LinkConfig { readonly me: string, readonly prev: string | null }
 
@@ -349,6 +350,40 @@ describe('a feedback loop', () => {
 			.toHaveLength(1)
 		expect(reported[0])
 			.toBeInstanceOf(RangeError)
+	})
+
+	it('of a listener that causes two completions for each one it receives ends too, and is reported', async () => {
+		const chain = createChain(1)
+		// The subscription makes every write evaluate l0 again.
+		chain.link(0).properties.total.subscribe(() => {})
+		let calls = 0
+		let stop = false
+		chain.inspect(0)
+			.subscribe(() => {
+				if (stop)
+					return
+				if (++calls > 2 * MAX_CAUSED_DELIVERIES)
+					throw new Error('expected the call to have ended')
+				chain.link(0).state.n.set(2 * calls)
+				chain.link(0).state.n.set(2 * calls + 1)
+			})
+		chain.link(0).state.n.set(100)
+		stop = true
+		await new Promise<void>(resolve => setTimeout(resolve, 0))
+
+		// The first delivery is the host's own.
+		expect(calls)
+			.toBe(MAX_CAUSED_DELIVERIES + 1)
+		// The subscriber has a limit of its own, which these writes reach first.
+		expect(reported.map(error => String(error)))
+			.toEqual([expect.stringContaining('was notified'), expect.stringContaining(`caused more than ${MAX_CAUSED_DELIVERIES} further notifications within one Runtime call`)])
+
+		let later = 0
+		chain.inspect(0)
+			.subscribe(() => later++)
+		chain.link(0).state.n.set(-1)
+		expect(later)
+			.toBe(1)
 	})
 
 	it('drops the other listeners\' notifications of that call too, keeps facts, State and subscribers consistent, and later calls deliver as usual', async () => {

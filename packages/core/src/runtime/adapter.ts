@@ -282,6 +282,15 @@ let deliveryGeneration = 0
 const MAX_DELIVERY_GENERATIONS = 100
 
 /**
+ * How many deliveries after the first generation one outermost operation runs, whatever their generation. The bound on
+ * generations alone does not stop a listener that causes two completions for each one it receives: the generations stay
+ * short of the limit while each has twice the deliveries of the one before. The first generation, which the host's own
+ * operation caused, is not counted, and the limit is far above the Properties one write of a listener completes.
+ * Beyond it the run ends as at {@link MAX_DELIVERY_GENERATIONS}. Internal, not configurable; exported for the tests only.
+ */
+export const MAX_CAUSED_DELIVERIES = 100_000
+
+/**
  * Numbers the host's calls into the Runtime in which a subscription was notified. A subscription compares it with
  * the number it last counted in to restart its count of notifications (see {@link MAX_NOTIFICATIONS_PER_CALL}).
  * Realm-wide, like {@link operationDepth}.
@@ -579,16 +588,21 @@ export const MAX_HANDLER_CAUSED_REPORTS = 10_000
 /**
  * Runs every queued delivery in order, including those queued by the operations the delivered listeners start
  * (each of those operations is outermost while it runs, so it releases its own deferred propagations), up to
- * {@link MAX_DELIVERY_GENERATIONS} generations. This is also the one hand-over pass of the isolated-error handler
+ * {@link MAX_DELIVERY_GENERATIONS} generations and {@link MAX_CAUSED_DELIVERIES} deliveries caused by deliveries. This is also the one hand-over pass of the isolated-error handler
  * (see {@link handOverIsolatedException}).
  */
 function deliverQueued(): void {
 	delivering = true
+	let caused = 0
 	try {
 		for (let index = 0; index < queuedDeliveries.length; index++) {
 			deliveryGeneration = queuedGenerations[index]!
 			if (deliveryGeneration > MAX_DELIVERY_GENERATIONS) {
-				handOverAtDeliveryLimit(index)
+				handOverAtDeliveryLimit(index, `for more than ${MAX_DELIVERY_GENERATIONS} rounds`)
+				break
+			}
+			if (deliveryGeneration > 1 && ++caused > MAX_CAUSED_DELIVERIES) {
+				handOverAtDeliveryLimit(index, `and caused more than ${MAX_CAUSED_DELIVERIES} further notifications`)
 				break
 			}
 			queuedDeliveries[index]!()
@@ -627,12 +641,12 @@ interface QueuedReport {
 const queuedReports = new WeakMap<() => void, QueuedReport>()
 
 /**
- * Ends a delivery run that reached {@link MAX_DELIVERY_GENERATIONS} at `from`. The inspection deliveries from
+ * Ends a delivery run that reached {@link MAX_DELIVERY_GENERATIONS} or {@link MAX_CAUSED_DELIVERIES} (`reached` says which) at `from`. The inspection deliveries from
  * there on are dropped; the reports among them are still handed over, in order, and then the `RangeError` that
  * reports the bound. An exception isolated by what the handler does meanwhile is not handed to it in this call
  * (that could go on forever): it is rethrown in a microtask, like an exception the handler throws.
  */
-function handOverAtDeliveryLimit(from: number): void {
+function handOverAtDeliveryLimit(from: number, reached: string): void {
 	const end = queuedDeliveries.length
 	for (let index = from; index < end; index++) {
 		const report = queuedReports.get(queuedDeliveries[index]!)
@@ -640,7 +654,7 @@ function handOverAtDeliveryLimit(from: number): void {
 			handOverQueuedReport(report)
 	}
 	const handler = isolatedErrorHandler
-	const limitError = new RangeError(`Inspection listeners kept changing what they observe for more than ${MAX_DELIVERY_GENERATIONS} rounds within one Runtime call; the remaining inspection notifications of that call were dropped.`)
+	const limitError = new RangeError(`Inspection listeners kept changing what they observe ${reached} within one Runtime call; the remaining inspection notifications of that call were dropped.`)
 	// Not `reportIsolatedException`: a delivery run is in progress, so it would queue the report behind the
 	// deliveries this run is dropping.
 	if (handler === null) {

@@ -3367,7 +3367,8 @@ already exists when those listeners run, so it is notified of what they write.
 - What a listener does can complete more Properties. Those completions are
   delivered in the same call, after the ones already waiting. A listener that
   keeps changing what it observes (on every completion it writes a State its
-  own Property depends on) is stopped after an internal number of rounds: every
+  own Property depends on) is stopped after an internal number of rounds, or of
+  notifications when each causes several more: every
   notification of that call not delivered yet is dropped, including those of
   other listeners and other Properties, and a `RangeError` is reported the way
   an exception thrown by a listener is (see
@@ -4666,7 +4667,9 @@ runtime.dispose()
   handling in one pass, with its own `RangeError`. Once that limit is reached,
   the reports caused by the handler's handling that are still queued (up to
   about 10,000) are all rethrown in microtasks, and in Node the first one ends
-  the process when no `uncaughtException` handler is installed. Both limits are internal and may change. When the
+  the process when no `uncaughtException` handler is installed. What an inspection listener throws while it
+  receives a notification that the handler's handling caused counts as an independent report: the inspection
+  delivery bound ends such a loop. All these limits are internal and may change. When the
   inspection delivery bound stops a pass, the reports still waiting are handed
   over, not dropped, followed by that bound's `RangeError`; what the handler's
   handling causes after that is rethrown in a microtask.
