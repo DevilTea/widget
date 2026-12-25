@@ -1012,8 +1012,8 @@ describe('a Runtime whose watchers do nothing', () => {
 	}
 
 	// The generated steps cover every host operation the two Runtimes compare (a State write, also of a wrong value;
-	// a Method call that writes, emits, throws or fails validation; both resets; loadState with an unknown widget
-	// and key), on either widget, with an Event listener that writes another widget's State. Left out: dispose and
+	// a Method call that writes, emits, throws or fails validation; both resets; loadState with an unknown widget, a
+	// widget without State, an unknown key and a wrong value), on either widget, with an Event listener that writes another widget's State. Left out: dispose and
 	// a Runtime of more than these two widgets.
 	it('shows the host exactly what one without watchers shows', async () => {
 		const value = fc.integer({ min: 0, max: 3 })
@@ -1071,7 +1071,7 @@ describe('a Runtime whose watchers do nothing', () => {
 							widget.resetState()
 							break
 						case 'loadState':
-							note(runtime.loadState({ p: { a: operation.a, b: operation.b }, q: { a: -1, ghost: 1 } }))
+							note(runtime.loadState({ p: { a: operation.a, b: operation.b }, q: { a: -1, ghost: 1 }, ghost: { a: 1 }, root: { a: 1 } }))
 							break
 						case 'resetState':
 							runtime.resetState()
@@ -1084,7 +1084,7 @@ describe('a Runtime whose watchers do nothing', () => {
 			}
 			return log
 		}
-		await fc.assert(fc.asyncProperty(fc.array(step, { maxLength: 60 }), async (steps) => {
+		await fc.assert(fc.property(fc.array(step, { maxLength: 60 }), (steps) => {
 			expect(record(true, steps))
 				.toEqual(record(false, steps))
 		}))

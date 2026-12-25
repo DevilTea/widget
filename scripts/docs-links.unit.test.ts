@@ -7,7 +7,12 @@
  *
  * Anchors follow VitePress's default slugs (mdit-vue's `slugify`), an explicit `{#id}`, and its `-1`, `-2` suffixes
  * for repeated headings, of ATX and setext headings, also inside block quotes. One test holds them to the ids of the
- * headings in the site that `pnpm build` wrote (`docs/site/.vitepress/dist`), so run `pnpm build` first.
+ * headings in the site that `pnpm build` wrote (`docs/site/.vitepress/dist`), so run `pnpm build` first: a site built
+ * before the last change of a page fails that test with the ids of the old page.
+ *
+ * Known limits, none of which a page uses today: a link to an id that is not a heading's (`{#id}` after a paragraph,
+ * `<a id>`) is reported as broken; a page's absolute link to the published site, a target that holds parentheses,
+ * and links inside the Lab (`../lab/#/...`) are not checked.
  *
  * ESLint's `markdown/no-missing-link-fragments` checks the links inside one document by GitHub's slugs, which differ
  * from VitePress's where a heading holds punctuation (`config.schema` is `configschema` there, `config-schema` here):
@@ -80,8 +85,13 @@ function headingSlug(text: string): string {
 /**
  * The heading ids of a page: ATX headings (indented up to three spaces, with or without closing `#`s) and setext
  * headings (a paragraph underlined with `=` or `-`), also inside block quotes; the frontmatter is not part of the
- * page. Known limit: a paragraph is any run of non-blank lines, so a line under a list item or an HTML block that is
- * only `-`s or `=`s is read as a setext underline and adds an id VitePress does not write.
+ * page. Known limit: this reads lines, not a Markdown syntax tree, so some constructs that no page uses yet give other
+ * ids than VitePress writes. It adds an id for a heading in a fence inside a block quote or in a multi-line HTML
+ * comment, and for a paragraph (also a lazy block-quote line or a `:::` container line) followed by a line of only
+ * `-`s or `=`s. It keeps attributes (`{.cls}`) and a reference label (`[text][ref]`) in the slug, misses a heading
+ * indented inside a list item, and numbers a repeated heading whose slug equals an earlier numbered one (`Dup`,
+ * `Dup`, `Dup-1`) differently. The built-site test below compares these ids with the ones VitePress wrote on every
+ * page, so such a construct fails the suite rather than letting a broken link through.
  */
 function anchorsOf(text: string): Set<string> {
 	const anchors = new Set<string>()
