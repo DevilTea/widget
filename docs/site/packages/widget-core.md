@@ -1605,8 +1605,8 @@ during a runtime evaluation. It must be a deterministic function of what it
 reads through its context (`widget`, `blueprint`, `slot`, `config` and `dep`),
 and it must have no side effects.
 
-- When Core compiles a Blueprint from an earlier one, it may reuse a member's
-  earlier result instead of calling `registerDeps` again. It does so only when
+- When Core compiles a Blueprint from an earlier one, it may reuse a Property's or
+  a Method's earlier result instead of calling `registerDeps` again. It does so only when
   the member's plugin, the node's resolved config and every fact the call read
   through `widget`, `blueprint` and `slot` are unchanged since that call. The
   config's `resolve` is pure, so an unchanged raw config that `validate` still
@@ -1617,10 +1617,9 @@ and it must have no side effects.
   compiled without an earlier one, such as the first compile of a source.
 - When a fact that a call read changes, the new Blueprint may register a
   different dependency graph.
-- A watcher's `on` still runs once per Blueprint, over that Blueprint's result
-  of `registerDeps`.
+- A watcher's `registerDeps` and `on` run once per Blueprint.
 - A [`WidgetDocument`](#widgetdocument-and-sourcepatch) reuses results. After
-  a patch it skips the call of a member when the patch changed neither its
+  a patch it skips the call of a Property or Method when the patch changed neither its
   node's source subtree nor anything the call read through `blueprint`
   (`getWidget`, `getParent`, `getLocation`). A patch changes the source of
   every widget on the path to what it edits, so the root's members always run
@@ -1629,12 +1628,8 @@ and it must have no side effects.
   - a call that read `blueprint.root`, or named a widget by something other
     than its source object (an id that is no string, a child that is no object),
     or read more than about 50 locations, or 100 widgets or parents;
-  - a call whose result holds a refinement (`validate`), and a watcher whose
-    result holds a getter or a container that is no plain object or array: that
-    code can read the context after the call. So does a watcher whose
-    `registerDeps` changed or added something on an expression. A `Proxy` that
-    passes for a plain object cannot be told apart: do not return one from a
-    watcher's `registerDeps`;
+  - a call whose result holds a refinement (`validate`), which can read the
+    context after the call;
   - every call, while one object stands for two widgets in the source, or a
     widget sits deeper than the JSON depth limit, and on the patch after.
 
@@ -2199,7 +2194,7 @@ JSON-domain equality (numbers by SameValueZero), independent of object
 prototypes. A changing patch compiles the next Blueprint once after all
 operations succeed, commits it at `revision + 1`, then notifies subscribers.
 
-That compile reuses the `registerDeps` results of the previous revision that
+That compile reuses the `registerDeps` results of the Properties and Methods that
 the patch did not reach (see [When `registerDeps` runs](#when-registerdeps-runs)),
 so a patch to one widget costs less than compiling the whole source. It needs a
 System from `createWidgetSystem`, and a source in which every widget is its own
@@ -2596,17 +2591,23 @@ read a `compute` may run more than once. See
 [Call-stack depth](#call-stack-depth) for the cost and for the limits that
 remain. An engine stack overflow can still happen, for example when the host
 itself calls from a deep stack. It is the one exception that is not kept as a
-cached outcome: it reflects how deep the read was, not the Property's inputs, so
-a read of a later call into the Runtime evaluates again. So does each watcher and
-subscriber that is notified of a write, when the Property overflowed before
-that, for example under the deep recursion of a Method or of the subscriber
-before it (if Core itself still had some stack there, see limit 4 of
-[Call-stack depth](#call-stack-depth)). Otherwise the overflow is
-the outcome within the call, as any other exception is: a Method that catches it
-and reads the Property once more gets it again. A Property whose `compute` caught the
-overflow keeps the value it made of it until one of its dependencies changes, and
-the overflowed Property changes when a read of a later call evaluates it and it
-does not overflow again.
+cached outcome: it reflects how deep the read was, not the Property's inputs, and
+`compute` may not have read all of them yet. So each of these evaluates the
+Property again:
+
+- a read of a later call into the Runtime;
+- a read after a State of the same Runtime changed, whichever State that is;
+- a new subscription, and each watcher trigger and subscriber that is notified of a
+  write, when the Property overflowed before that, for example under the deep
+  recursion of a Method or of the subscriber before it (if Core itself still had
+  some stack there, see limit 4 of [Call-stack depth](#call-stack-depth)). Within
+  one call Core does so about 100 times while no State changes.
+
+Otherwise the overflow is the outcome within the call, as any other exception is: a
+Method that catches it and reads the Property once more gets it again. A Property
+whose `compute` caught the overflow keeps the value it made of it until the
+overflowed Property was evaluated again and did not overflow. A read that evaluates
+again, with no State changed since, notifies a subscriber only of another value.
 
 ### Runtime Methods
 
