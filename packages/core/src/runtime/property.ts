@@ -54,7 +54,7 @@ import { callbackScope } from './context'
 import { materializeDependencyTree } from './deps'
 import { buildPropertyResultDiagnostic, toDiagnosticSnapshot } from './diagnostics'
 import { readPropertyInspection } from './member-inspection'
-import { computeExceptionKey } from './overflow'
+import { computeExceptionKey, tellDependents } from './overflow'
 import { assertSyncValue } from './sync'
 
 /**
@@ -96,6 +96,10 @@ type ActiveSubscriber = ReturnType<typeof getActiveSub>
  * 7. `flags`, with `Recursed` = 8, and the `dep` of each link: a write made while an effect runs marks what the effect
  *    reads `Pending` without queueing the effect, and a later write passes through such a computed only when it is
  *    `Recursed` (`keepInReach` in `./adapter`).
+ * 8. The `subs` of a node (`sub` and `nextSub` of each link), its `value`, and the `version` of each link: a count that
+ *    grows with every evaluation and effect run, as it was when the `sub` last read the `dep`. A computed that has read
+ *    the present value of another has no lower version on that link than the other has on its first one
+ *    (`tellOfRecovered` in `./overflow`). A computed that is not up to date and is marked `Dirty` is evaluated when it is read or checked.
  *
  * Observed hazard, not relied on: an engine stack overflow thrown inside alien-signals' own bookkeeping (when
  * it calls the getter, or between a computed's update and the marking of its readers) can leave a computed
@@ -106,6 +110,7 @@ type ActiveSubscriber = ReturnType<typeof getActiveSub>
 
 /** One link of an alien-signals@3.2.1 node's dependency list (see ALIEN-SIGNALS COUPLING). */
 interface AlienLink {
+	readonly version: number
 	readonly nextDep: AlienLink | undefined
 }
 
@@ -182,7 +187,7 @@ const ABANDONMENT: Error = Object.freeze(new Error('widget-core: internal — th
  * One shared object, recognized by identity: an ABANDONMENT that plugin code keeps and throws later is cached
  * as an ordinary compute exception.
  */
-const ABANDONED_OUTCOME: ComputeException = Object.freeze({ [computeExceptionKey]: ABANDONMENT, call: 0, round: 0, isUnheard: false, isOwed: false })
+const ABANDONED_OUTCOME: ComputeException = Object.freeze({ [computeExceptionKey]: ABANDONMENT, call: 0, round: 0, isOwed: false, version: 0 })
 
 /**
  * Evaluation-nesting bookkeeping of the current stack segment. A segment is the stretch of the stack between
@@ -260,13 +265,15 @@ function needsAnotherRead(p: PropertyCell, seen: number): boolean {
 }
 
 /**
- * Marks what depends on `p`, whose evaluation for `node` has just completed, for a check: alien-signals then finds the
- * new outcome (see `ComputeException.isOwed`). `node` itself is up to date, so its flags are put back.
+ * Called when an evaluation of `p`, whose cached outcome is an engine stack overflow, ends with another outcome: tells
+ * those whom alien-signals does not tell, now (see `ComputeException.isOwed`) and when the operation ends (see
+ * {@link tellOfRecovered}).
  */
-function tellDependents(p: PropertyCell, node: AlienComputedNode): void {
-	const { flags } = node
-	writeDeferringFlush(() => p.retrySignal!(++p.retries))
-	node.flags = flags
+function leaveOverflow(p: PropertyCell, overflow: ComputeException): void {
+	if (overflow.isOwed)
+		tellDependents(p)
+	;(hostCall.recovered ??= []).push(p)
+	hostCall.hasLeftover = true
 }
 
 /**
@@ -895,6 +902,8 @@ function bindPropertyFunctions(p: PropertyCell): void {
 		if (p.currentNode !== this && !claimCurrentNode(p, this))
 			return ABANDONED_OUTCOME
 		++p.evaluations
+		if (p.unfinishedRetry !== null)
+			++hostCall.reevaluations
 		// Decided before anything is read: only the links of the previous evaluation count.
 		if (!hasCompletedLinks(p, this))
 			p.linksCompleted = false
@@ -914,6 +923,7 @@ function bindPropertyFunctions(p: PropertyCell): void {
 		++hostCall.evaluating
 		let abandoned = false
 		let keepsLinks = false
+		let isUnheard = false
 
 		// Everything below is caught: this getter can run inside any effect's dirty check during a flush, and
 		// an exception escaping it would escape that flush (see the module doc).
@@ -988,8 +998,8 @@ function bindPropertyFunctions(p: PropertyCell): void {
 				? { ok: false, failure: { diagnostics: diagnostics as readonly [RuntimePropertyDiagnostic, ...RuntimePropertyDiagnostic[]] } }
 				: { ok: true, value }
 			if (p.thrown !== null) {
-				if (p.thrown.isOwed)
-					tellDependents(p, this as AlienComputedNode)
+				if (isEngineStackOverflow(p.thrown[computeExceptionKey]))
+					leaveOverflow(p, p.thrown)
 				p.thrown = null
 			}
 			return Object.freeze(result)
@@ -1017,10 +1027,7 @@ function bindPropertyFunctions(p: PropertyCell): void {
 						retried.round = hostCall.round
 						// No change, so those that the write made wait for it hear nothing. When it was a read, that may have been
 						// deeper than theirs; otherwise alien-signals evaluates it for one of them.
-						if (retried.isUnheard && p.context.nextUnheard === undefined && isReadWithinOperation()) {
-							p.context.nextUnheard = hostCall.unheard
-							hostCall.unheard = p.context
-						}
+						isUnheard = isReadWithinOperation()
 						keepsLinks = true
 						return retried
 					}
@@ -1029,11 +1036,21 @@ function bindPropertyFunctions(p: PropertyCell): void {
 					// No stack left for that call: another outcome, as for a first evaluation.
 				}
 			}
+			// Something may have caught it.
+			isUnheard = true
+			try {
+				isUnheard = isEngineStackOverflow(error)
+			}
+			catch {
+				// No stack left for that call either.
+			}
+			// Not after a value: what that had read, and this one did not get to, would be evaluated again for nothing.
+			keepsLinks = isUnheard && p.thrown !== null
 			let isOwed = p.thrown !== null && p.thrown.isOwed
-			if (isOwed) {
+			if (p.thrown !== null) {
 				try {
-					if (!isEngineStackOverflow(error)) {
-						tellDependents(p, this as AlienComputedNode)
+					if (!isEngineStackOverflow(error) && isEngineStackOverflow(p.thrown[computeExceptionKey])) {
+						leaveOverflow(p, p.thrown)
 						isOwed = false
 					}
 				}
@@ -1041,12 +1058,18 @@ function bindPropertyFunctions(p: PropertyCell): void {
 					// No stack left: the next evaluation tells them.
 				}
 			}
-			return p.thrown = { [computeExceptionKey]: error, call: hostCall.number, round: hostCall.round, isUnheard: false, isOwed }
+			return p.thrown = { [computeExceptionKey]: error, call: hostCall.number, round: hostCall.round, isOwed, version: (this as AlienComputedNode).deps?.version ?? 0 }
 		}
 		finally {
 			// The outermost evaluation of the segment ends the unwinding, so evaluations that start later on this
 			// segment (the next effect of a flush, say) are not abandoned, and hands the target to the segment's
 			// driver. Plain expressions, so they still run when the stack is exhausted.
+			if (isUnheard && p.context.writtenIn === hostCall.number && p.context.nextUnheard === undefined) {
+				// Those who caught the overflow, or wait for what the call wrote, get another chance (see `markUnheardStale`).
+				p.context.nextUnheard = hostCall.unheard
+				hostCall.unheard = p.context
+				hostCall.hasLeftover = true
+			}
 			--hostCall.evaluating
 			if (--segment.nesting === 0 && segment.abandonedAt !== null) {
 				segment.recordedTarget = segment.abandonedAt
@@ -1059,8 +1082,9 @@ function bindPropertyFunctions(p: PropertyCell): void {
 			}
 			else if (abandoned || keepsLinks) {
 				// Keeps every dependency link, also those this evaluation did not get to read again (see `keepAbandoned`);
-				// inline, since a call could exhaust the stack here. An abandoned one stays dirty. One that overflowed again
-				// is no change, so a subscriber hears of a later write only through the links the first one had made.
+				// inline, since a call could exhaust the stack here. An abandoned one stays dirty. One that overflowed after
+				// another may not have read all that one did: a subscriber hears of a later write only through the links, and
+				// alien-signals drops the cached outcome of a dependency that loses its last one.
 				const links = this as AlienComputedNode
 				if (abandoned)
 					links.flags |= ALIEN_DIRTY

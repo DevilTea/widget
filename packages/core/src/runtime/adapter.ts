@@ -29,10 +29,11 @@
  */
 
 import type { RuntimeContext } from './context'
+import type { ThrownProperty } from './overflow'
 import { effect, endBatch, getActiveSub, getBatchDepth, setActiveSub, startBatch } from 'alien-signals'
 import { WidgetSystemRuntimeReentrancyError } from '../diagnostic'
 import { callbackScope } from './context'
-import { markUnheardStale } from './overflow'
+import { markUnheardStale, tellOfRecovered } from './overflow'
 
 /**
  * `queueMicrotask` is a host global (browser + Node), not part of the ECMAScript lib this
@@ -329,8 +330,10 @@ export const MAX_WAITING_DELIVERIES = 300_000
  * `changes` counts the changed States of all Runtimes, and `reevaluations` the overflows that were evaluated again, from
  * the start (see {@link createTrackedSubscription}).
  *
- * `unheard` lists the Runtimes with an overflow that a write made stale and whose next evaluation, a read, overflowed
- * again (a list through `nextUnheard`, see {@link markUnheardStale}).
+ * `unheard` lists the Runtimes that the call wrote and in which an evaluation overflowed since (a list through
+ * `nextUnheard`, see {@link markUnheardStale}), and `recovered` the Properties of {@link tellOfRecovered}. `hasLeftover`
+ * says whether one of them has something for {@link releaseLeftovers}: one flag for both, since every outermost operation
+ * tests it.
  */
 export const hostCall = {
 	hasWork: false,
@@ -342,7 +345,9 @@ export const hostCall = {
 	evaluating: 0,
 	changes: 0,
 	reevaluations: 0,
+	hasLeftover: false,
 	unheard: null as RuntimeContext | null,
+	recovered: null as ThrownProperty[] | null,
 }
 
 /**
@@ -461,13 +466,13 @@ export function isReadWithinOperation(): boolean {
  * batched (every later flush in the realm would be silently suspended), so the remaining levels are
  * closed before the throw is rethrown.
  *
- * Then the same once more for what {@link markUnheardStale} marks, if a Runtime is listed.
+ * Then the same once more for what {@link markUnheardStale} and {@link tellOfRecovered} mark, if anything is listed.
  */
 function releaseBatches(): void {
 	if (getBatchDepth() > entryBatchDepth)
 		closeBatches()
-	if (hostCall.unheard !== null)
-		releaseUnheard()
+	if (hostCall.hasLeftover)
+		releaseLeftovers()
 }
 
 function closeBatches(): void {
@@ -484,14 +489,17 @@ function closeBatches(): void {
 }
 
 /** Apart from {@link releaseBatches}, which every read runs and which stays small enough for the engine to inline. */
-function releaseUnheard(): void {
-	while (hostCall.unheard !== null) {
+function releaseLeftovers(): void {
+	while (hostCall.hasLeftover) {
+		hostCall.hasLeftover = false
 		startBatch()
 		try {
 			markUnheardStale()
+			tellOfRecovered()
 		}
 		catch {
 			// The host left no stack for it: they stay unheard. The level just opened must be closed all the same.
+			hostCall.hasLeftover = hostCall.unheard !== null
 		}
 		closeBatches()
 	}
@@ -1099,8 +1107,9 @@ export function createTrackedSubscription<Value>(
 		}
 
 		// The run may have no other cause than an overflow that was evaluated again, which is no news unless the value is.
+		// The very result of a Property that it has seen never is: every evaluation makes another.
 		const { changes, reevaluations } = hostCall
-		const isNews = reevaluations === seenReevaluations || changes !== seenChanges || !isSameResult(value, seen)
+		const isNews = (value !== seen || subject !== 'Property') && (reevaluations === seenReevaluations || changes !== seenChanges || !isSameResult(value, seen))
 		seen = value
 		seenChanges = changes
 		seenReevaluations = reevaluations
@@ -1134,9 +1143,9 @@ export function createTrackedSubscription<Value>(
 		notify()
 		if ((node.flags & ALIEN_STALE) === 0)
 			return
-		// Not by a write: a read of the listener evaluated an overflow again that a Property below had caught. Once only,
-		// since a listener that causes this on every notification would never come to an end.
-		if (hostCall.reevaluations !== seenReevaluations && hostCall.changes === seenChanges)
+		// Maybe not by a write: a read of the listener evaluated an overflow again that a Property below had caught. Once
+		// only, since a listener that causes this on every notification would never come to an end.
+		if (hostCall.reevaluations !== seenReevaluations)
 			notify()
 		keepInReach(node)
 	})

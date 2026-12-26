@@ -108,6 +108,12 @@ export interface RuntimeContext {
 	 * that adding one takes assignments alone, on whatever stack is left; see `./overflow`).
 	 */
 	thrown: ThrownProperty | null
+	/**
+	 * `hostCall.number` when a State of this Runtime changed last, `0` once `markUnheardStale` has dealt with it (see
+	 * `./overflow`). A call in which nothing was notified and nothing threw shares its number with the next one, which may
+	 * then evaluate an overflow once more for no reason.
+	 */
+	writtenIn: number
 	/** The next Runtime of `hostCall.unheard` (see `./overflow`); `undefined` while this one is not in that list. */
 	nextUnheard: RuntimeContext | null | undefined
 	/**
@@ -146,6 +152,7 @@ export function createRuntimeContext(): RuntimeContext {
 		emitNesting: { depth: 0, unwinding: null },
 		watchers: null,
 		thrown: null,
+		writtenIn: 0,
 		nextUnheard: undefined,
 
 		registerSubscription(rawDispose) {

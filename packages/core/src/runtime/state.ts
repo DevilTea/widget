@@ -281,7 +281,6 @@ function publishInspectionSnapshot(s: StateCell, value: unknown): void {
 
 /** What follows a changed value, once its diagnostic snapshot is committed too. */
 function publishChange(s: StateCell, value: unknown): void {
-	hostCall.idleRounds = 0
 	if (s.triggers !== null && s.context.watchers !== null)
 		s.context.watchers.mark(s.triggers)
 	publishInspectionSnapshot(s, value)

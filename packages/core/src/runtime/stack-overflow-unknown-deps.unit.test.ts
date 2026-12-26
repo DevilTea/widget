@@ -448,6 +448,38 @@ describe('a read that evaluates a persisting overflow again', () => {
 		}
 	})
 
+	it('notifies nobody when a call writes two other States', () => {
+		const { hear, state, methods, control } = createHost()
+		state.n.set(TOO_DEEP)
+		const heard = hear('constant')
+		const fallbacks = hear('safe')
+		for (const value of [1, 2]) {
+			control.runs = 0
+			methods.run((deps: any) => {
+				deps.other(value)
+				deps.third(value)
+			})
+			expect(control.runs)
+				.toBeLessThanOrEqual(3)
+		}
+		expect([heard, fallbacks])
+			.toEqual([[], []])
+	})
+
+	it('comes to an end when a listener writes two States each time', () => {
+		const { hear, state, properties } = createHost()
+		hear('safe')
+		let calls = 0
+		properties.safe.subscribe(() => {
+			calls++
+			state.other.set(calls)
+			state.third.set(calls)
+		})
+		state.n.set(TOO_DEEP)
+		expect([calls, isolated])
+			.toEqual([1, []])
+	})
+
 	it('still notifies of a write that leaves the value as it was', () => {
 		const { hear, state } = createHost()
 		const heard = hear('safe')
@@ -668,6 +700,115 @@ describe('a write that a read deep in a recursion saw first', () => {
 		state.n.set(2)
 		expect(heard)
 			.toEqual(['fallback', 10, 20])
+	})
+
+	it('is heard above a Property that overflowed on what it made of the overflow, and beside one that always does', () => {
+		// `base` overflows while deep, `pivot` when the `last` link above `base` did, and `always` wherever it is read.
+		const control = { deep: false }
+		const caught = (read: () => any) => {
+			try {
+				return read().value
+			}
+			catch {
+				return 'caught'
+			}
+		}
+		const property = (names: readonly string[], compute: (...deps: any[]) => unknown) => ({
+			description: undocumented,
+			registerDeps: ({ dep }: any) => names.map(name => dep.self.properties.get(name)),
+			compute: ({ deps }: any) => compute(...deps),
+		})
+		const throwIf = (overflows: boolean, value: unknown) => {
+			if (overflows)
+				throw engineOverflow
+			return value
+		}
+		const plugin = (createWidgetPlugin('graph')
+			.description(undocumented)
+			.interfaces<any>() as any)
+			.state((state: any) => state.other(number))
+			.properties((properties: any) => properties
+				.base(property([], () => throwIf(control.deep, 1)))
+				.link(property(['base'], base => base().value))
+				.last(property(['link'], link => link().value))
+				.pivot(property(['last'], (last) => {
+					const value = caught(last)
+					return throwIf(value === 'caught', value)
+				}))
+				.above(property(['pivot'], pivot => pivot().value))
+				.always(property(['above'], (above) => {
+					above()
+					return throwIf(true, 0)
+				}))
+				.higher(property(['always'], always => always().value))
+				.highest(property(['higher'], higher => higher().value))
+				.top(property(['pivot', 'highest'], (pivot, highest) => `${caught(pivot)} ${caught(highest)}`)))
+			.methods((methods: any) => methods.write({
+				description: undocumented,
+				validateArgs: () => true,
+				registerDeps: ({ dep }: any) => ({ other: dep.self.state.set('other'), pivot: dep.self.properties.get('pivot') }),
+				execute: ({ deps, args: [value, readsDeep] }: any) => {
+					deps.other(value)
+					control.deep = readsDeep
+					if (readsDeep)
+						caught(deps.pivot)
+					control.deep = false
+				},
+			}))
+			.done()
+		const { properties, methods } = (createWidgetSystem({ plugins: [plugin] } as never) as any)
+			.createBlueprint({ id: 'graph', type: 'graph' })
+			.createRuntime()
+			.getWidget('graph')
+		const heard: unknown[] = []
+		control.deep = true
+		properties.top.subscribe((result: any) => heard.push(result.value))
+		control.deep = false
+		methods.write(1, true)
+		methods.write(2, false)
+		expect([heard, properties.top.get().value])
+			.toEqual([['1 caught'], '1 caught'])
+	})
+
+	it.each(['before', 'after'])('is heard by such a subscriber too when its listener writes another State %s that', (when) => {
+		const { dive, hear, state, properties, methods } = createHost()
+		const heard: unknown[] = []
+		let log = 0
+		properties.safe.subscribe((result: any) => {
+			heard.push(result.value)
+			if (when === 'before')
+				state.other.set(++log)
+			properties.total.get()
+			if (when === 'after')
+				state.other.set(++log)
+		})
+		methods.run((deps: any) => {
+			deps.n(1)
+			dive(deps.safe)
+		})
+		expect(heard)
+			.toEqual(['fallback', 10])
+		const later = hear('safe')
+		state.n.set(2)
+		expect([heard.at(-1), later])
+			.toEqual([20, [20]])
+	})
+
+	it('is heard in every Runtime that the call wrote', () => {
+		const hosts = [createHost(), createHost(), createHost()]
+		const heard = hosts.map(({ hear }) => hear('safe'))
+		const run = (index: number): void => hosts[index]?.methods.run((deps: any) => {
+			deps.n(1)
+			hosts[index]!.dive(deps.safe)
+			deps.n(2)
+			hosts[index]!.dive(deps.total)
+			run(index + 1)
+		})
+		for (const { dive, state } of hosts)
+			dive(() => state.n.set(1))
+		run(0)
+		expect([heard.map(values => values.at(-1)), hosts.map(({ properties }) => properties.safe.get().value)])
+			.toEqual([[20, 20, 20], [20, 20, 20]])
 	})
 
 	it.each(['the Runtime', 'the widget'])('is a reset of %s too', (reset) => {
@@ -911,5 +1052,55 @@ describe('an ordinary exception', () => {
 		state.n.set(1)
 		expect(read())
 			.toBe(2)
+	})
+})
+
+describe('a Property that overflows again before it reads what it depends on', () => {
+	it('leaves the outcome of that cached, for a read that can use it but not evaluate it', () => {
+		const control = { depth: 0 }
+		const plugin = createWidgetPlugin('host')
+			.description(undocumented)
+			.interfaces<{ properties: { base: number, top: number } }>()
+			.properties(properties => properties
+				.base({
+					description: undocumented,
+					compute: () => {
+						if (control.depth > 0)
+							throw engineOverflow
+						return 1
+					},
+				})
+				.top({
+					description: undocumented,
+					registerDeps: ({ dep }) => ({ base: dep.self.properties.get('base') }),
+					compute: ({ deps }) => {
+						if (control.depth > 0)
+							throw engineOverflow
+						control.depth++
+						try {
+							const base = deps.base()
+							return base.ok ? base.value + 1 : 0
+						}
+						finally {
+							control.depth--
+						}
+					},
+				}))
+			.done()
+		const blueprint = createWidgetSystem({ plugins: [plugin] })
+			.createBlueprint({ id: 'host', type: 'host' })
+		if (blueprint.status !== 'valid')
+			throw new Error('Expected a valid Blueprint.')
+		const { properties } = blueprint.createRuntime()
+			.getWidget('host')!
+		expect(() => properties.top.get())
+			.toThrow(RangeError)
+		properties.base.get()
+		control.depth = 1
+		expect(() => properties.top.get())
+			.toThrow(RangeError)
+		control.depth = 0
+		expect(properties.top.get())
+			.toEqual({ ok: true, value: 2 })
 	})
 })

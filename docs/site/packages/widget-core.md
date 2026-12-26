@@ -2612,9 +2612,14 @@ Property again:
 Otherwise the overflow is the outcome within the call, as any other exception is: a
 Method that catches it and reads the Property once more gets it again. A Property
 whose `compute` caught the overflow keeps the value it made of it until the
-overflowed Property was evaluated again and did not overflow. When no State changed
-since a subscriber was last notified, evaluating again notifies it only of another
-value.
+overflowed Property was evaluated again and did not overflow. In a call that changed
+a State, Core therefore makes every overflowed Property of that Runtime stale once
+more before a watcher's triggers are read and before the call returns, so that
+watchers and subscribers get what a shallower read gives. It does so once per
+change: when a listener's own deep read overflows the Property again after that, a
+subscriber can keep the earlier value until the next change of a State. When no
+State changed since a subscriber was last notified, evaluating again notifies it
+only of another value.
 
 ### Runtime Methods
 

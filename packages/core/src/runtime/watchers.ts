@@ -18,10 +18,11 @@ import type { RuntimeContext } from './context'
 import type { PrimitiveRegistryEntry } from './deps'
 import type { BuildResultDiagnostic, ExecutionParams } from './execution'
 import { setActiveSub, startBatch } from 'alien-signals'
-import { beginOverflowRound, endBatchDeferringFlush, isRuntimeIdle, reportIsolatedException, reportTrackedReadException, runRuntimeOperation } from './adapter'
+import { beginOverflowRound, endBatchDeferringFlush, hostCall, isRuntimeIdle, reportIsolatedException, reportTrackedReadException, runRuntimeOperation } from './adapter'
 import { callbackScope } from './context'
 import { buildWatcherResultDiagnostic } from './diagnostics'
 import { createExecution, execute } from './execution'
+import { markUnheardStale } from './overflow'
 
 /**
  * How many passes one operation makes. One is enough unless host code writes State during a pass, which only a
@@ -295,6 +296,8 @@ export class WatcherScheduler {
 		for (let position = 0; position < on.length; position++) {
 			// What an earlier watcher of the pass, or an earlier trigger, overflowed, too.
 			beginOverflowRound()
+			if (hostCall.unheard !== null)
+				markUnheardStale()
 			const value = this.readTrigger(index, position, on[position]!)
 			const previous = recorded[position]
 			// `===`, except that NaN equals itself: it would otherwise trigger at every operation.

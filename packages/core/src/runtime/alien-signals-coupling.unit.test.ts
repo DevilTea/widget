@@ -8,8 +8,8 @@
 import { computed, effect, setActiveSub, signal } from 'alien-signals'
 import { describe, expect, it } from 'vitest'
 
-interface Link { readonly dep: object, readonly nextDep: Link | undefined }
-interface ComputedNode { deps: Link | undefined, depsTail: Link | undefined, flags: number }
+interface Link { readonly dep: object, readonly nextDep: Link | undefined, readonly sub: object, readonly nextSub: Link | undefined, readonly version: number }
+interface ComputedNode { deps: Link | undefined, depsTail: Link | undefined, flags: number, readonly subs?: Link, readonly value?: unknown }
 
 /** alien-signals@3.2.1 `ReactiveFlags.Dirty`. */
 const DIRTY = 16
@@ -227,5 +227,44 @@ describe('alien-signals internals Core relies on (ALIEN-SIGNALS COUPLING in prop
 
 		expect([reachedBy(false), reachedBy(true)])
 			.toEqual([1, 2])
+	})
+
+	it('8: gives the link of a reader no lower version than the evaluation it read has, and a lower one than the next evaluation', () => {
+		const source = signal(0)
+		const unrelated = signal(0)
+		const nodes: ComputedNode[] = []
+		const lower = computed(function (this: ComputedNode) {
+			nodes[0] = this
+			return source() + unrelated()
+		})
+		const upper = computed(function (this: ComputedNode) {
+			nodes[1] = this
+			return lower()
+		})
+		const other = computed(function (this: ComputedNode) {
+			nodes[2] = this
+			return lower() + 1
+		})
+		upper()
+		other()
+		const [lowerNode, upperNode, otherNode] = nodes as [ComputedNode, ComputedNode, ComputedNode]
+		/** Who has read the present value of `lower`, by the versions. */
+		const upToDate = (): object[] => {
+			const readers: object[] = []
+			for (let link = lowerNode.subs; link !== undefined; link = link.nextSub) {
+				if (link.version >= lowerNode.deps!.version)
+					readers.push(link.sub)
+			}
+			return readers
+		}
+		expect([lowerNode.value, upToDate()])
+			.toEqual([0, [upperNode, otherNode]])
+		source(1)
+		lower()
+		expect([lowerNode.value, upToDate()])
+			.toEqual([1, []])
+		upper()
+		expect(upToDate())
+			.toEqual([upperNode])
 	})
 })
