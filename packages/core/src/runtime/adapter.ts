@@ -375,7 +375,7 @@ const WALK_CREDIT_PER_WRITE = 100
  * `nextUnheard`, see {@link retryUnheard}), `hasNewUnheard` says whether that happened since the last marking, `evaluateAgain` is the function of `./property`
  * that {@link retryUnheard} uses, set with `unheard` (importing it there would be circular), `recovered` the Properties of {@link tellOfRecovered}, and `reread` those whose
  * overflow a read evaluated again, which marks what depends on them (see {@link keepAboveInReach}; `rereadInEffect`: while an effect ran), as do the States `written` by an effect or a computed of the host, `writer` last (when that is not known, `writerVersion` stands for it). `keptFor` is
- * the effect for which a write of another one called {@link keepInReach} last, and `keptVersion` when. `hasLeftover`
+ * the effect for which a write of another one called {@link keepInReach} last, and `keptVersion` in which run of it. `hasLeftover`
  * says whether one of them has something for {@link releaseLeftovers}: one flag for all, since every outermost operation
  * tests it. `isFlushEvaluation` and `isInHostComputed` say that a flush now could do harm (see {@link runFlushEvaluation} and
  * `isBelowEvaluating` in `./overflow`).
@@ -588,7 +588,7 @@ function releaseLeftovers(): void {
 			if (marked === undefined) {
 				// Set already when there is no stack left to find out: what goes on must come to an end.
 				marked = new Set()
-				marked = createMarked(reader !== undefined)
+				marked = createMarked(reader !== undefined || hostCall.written !== null)
 			}
 			// What it evaluates can catch another overflow of this call, which is not known to depend on it yet.
 			beginOverflowRound()

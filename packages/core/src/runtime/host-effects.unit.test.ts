@@ -580,8 +580,12 @@ describe('a long chain of Properties that pass an overflow on', () => {
 							return read(`c${chain}-${index - 1}`)
 						}],
 			] as const))) as Parameters<typeof createHost>[1],
-			shown: [chains.map(chain => `c${chain}-${LENGTH}`), read => chains.map(chain => readOr('caught', () => ({ value: read(`c${chain}-${LENGTH}`) }))).length],
-			above: [['shown'], read => `${read('shown')}`],
+			shown: [chains.map(chain => `c${chain}-${LENGTH}`), (read) => {
+				chains.forEach(chain => readOr('caught', () => ({ value: read(`c${chain}-${LENGTH}`) })))
+				// So that one read has to complete all of the chains.
+				throw engineOverflow
+			}],
+			above: [['shown'], read => readOr('caught', () => ({ value: read('shown') }))],
 		})
 		let runs = 0
 		effect(() => {
@@ -1437,7 +1441,24 @@ describe('a write of a signal of the host', () => {
 	})
 })
 
-it.each(['a subscriber', 'another effect'])('is told of later writes when %s wrote another State during its own first run', (kind) => {
+it.each([
+	['a subscriber', false],
+	['another effect', false],
+	['a subscriber', true],
+	['another effect', true],
+] as const)('is told of later writes when %s wrote another State during its own first run (after costly writes: %s)', (kind, isCostly) => {
+	if (isCostly) {
+		// Writes of an effect above a long chain use up what Core goes through while an effect still runs (`MAX_WALK_CREDIT`).
+		const { widget } = createHost(['input'], Object.fromEntries(Array.from({ length: 3_000 }, (_, index) => {
+			const below = index === 0 ? 'input' : `p${index - 1}`
+			return [`p${index}`, [[below], (read: Read) => read(below)]] as const
+		})))
+		effect(() => {
+			widget.properties.p2999.get()
+			for (let value = 1; value <= 200; value++)
+				widget.state.input.set(value)
+		})
+	}
 	const { widget } = createHost(['item', 'note'], { view: [['item', 'note'], read => `${read('item')}/${read('note')}`] })
 	const { item, note } = widget.state
 	if (kind === 'a subscriber')
@@ -1523,6 +1544,37 @@ describe('the cost for effects and computeds of the host', () => {
 		widget.state.input.set(1)
 		expect([last.get().value, writes])
 			.toEqual([1 + 8 * length, 3])
+	})
+
+	it('grows with the number of such writes also when a Property is read after each', () => {
+		const length = 20_000
+		const { widget } = createHost(['input', 'log', 'tick'], {
+			small: [['tick'], read => read('tick')],
+			...Object.fromEntries(Array.from({ length }, (_, index) => {
+				const below = index === 0 ? 'input' : `p${index - 1}`
+				return [`p${index}`, [[below], (read: Read) => read(below)]] as const
+			})),
+		})
+		const last = widget.properties[`p${length - 1}`]
+		last.get()
+		const reads: number[] = []
+		widget.state.log.subscribe(() => {
+			for (let value = 1; value <= length; value++) {
+				widget.state.tick.set(value)
+				reads.push(widget.properties.small.get().value)
+			}
+		})
+		const seen: number[] = []
+		effect(() => {
+			seen.push(last.get().value)
+			if (seen.length === 1) {
+				widget.state.input.set(1)
+				widget.state.log.set(1)
+			}
+		})
+		widget.state.input.set(7)
+		expect([seen, reads.length, reads.at(-1)])
+			.toEqual([[0, 7], length, length])
 	})
 
 	it('grows with the number of States that an effect writes, not with that times what is above an overflow', () => {

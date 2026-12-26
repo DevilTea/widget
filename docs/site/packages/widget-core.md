@@ -3455,7 +3455,11 @@ and its subscribers are notified, even with an equal value (an unsubscribed one 
 evaluated on its next read); and once that other Runtime
 is disposed, the `compute` throws `WidgetSystemRuntimeDisposedError`, which the
 reading Property's `get()` rethrows (its subscriptions skip that recompute, see
-[Runtime Properties](#runtime-properties)). Declare the dependency instead when
+[Runtime Properties](#runtime-properties)). Each such read also goes through everything
+that is out of date below the Property it reads: many of them above many Properties take time
+that grows with the product of both numbers. And when the reading Property depends on one that
+overflows the stack, an `effect` that reads both through a `computed` of your own can miss
+a change. Declare the dependency instead when
 you can, and do the rest from a subscriber, from an inspection listener or
 later, for example in a microtask.
 

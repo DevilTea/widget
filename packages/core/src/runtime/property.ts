@@ -263,7 +263,7 @@ interface Unwound {
  * Evaluation-nesting bookkeeping of the current stack segment. A segment is the stretch of the stack between
  * one boundary read and the next: every read of a Property other than a Property's own dependency read (the
  * public `get()`, a subscription effect, a Method's dependency read, ...) is a boundary, which saves the
- * bookkeeping of the unwinding, starts the segment from zero and restores them when it returns. The abandonment therefore
+ * bookkeeping, starts the segment from zero and restores it when it returns. The abandonment therefore
  * only ever travels through Property `compute` frames: it never reaches a Method's failure handling,
  * listener isolation, the isolated-exception reporting or the host.
  *
@@ -297,9 +297,13 @@ const segment: {
 	driven: PropertyCell | null
 	/** The nodes of the computeds that kept an outcome when their evaluation was abandoned in the unwinding (see {@link remarkUnwound}). */
 	unwound: Unwound | null
+	/** What was marked above them for a read in the middle of the unwinding (see {@link markUnwound}); `null` without one. */
+	markedEarly: Set<object> | null
+	/** What read then: until it ends or more is abandoned, its next reads find the same marks. */
+	markedFor: object | undefined
 	/** How many overflows of an earlier host call were evaluated again, ever (see {@link needsAnotherRead}). Not saved. */
 	reevaluations: number
-} = { nesting: 0, abandonedAt: null, recordedTarget: null, isTargetOpen: false, driven: null, unwound: null, reevaluations: 0 }
+} = { nesting: 0, abandonedAt: null, recordedTarget: null, isTargetOpen: false, driven: null, unwound: null, markedEarly: null, markedFor: undefined, reevaluations: 0 }
 
 /**
  * Ends what a Property's `compute` does after one of its reads was abandoned: a `compute` that catches everything goes
@@ -360,10 +364,21 @@ function leaveOverflow(p: PropertyCell): void {
  * marked for a check again. The `compute` was abandoned, too, and reads them again.
  */
 function remarkUnwound(): void {
-	const { unwound } = segment
+	const { unwound, markedEarly } = segment
 	segment.unwound = null
+	segment.markedEarly = null
+	markUnwound(unwound, markedEarly, null)
+}
+
+/**
+ * The same for a read that begins another segment in the middle of the unwinding, by a computed of the host or by a
+ * `compute` that goes on after its read was abandoned: it must not take them for unchanged. What is still checked further
+ * up is taken for that again when the check ends, so the unwinding marks them once more, also above those which are still
+ * marked from the first time (`markedEarly`). What is marked now is added to `marked`.
+ */
+function markUnwound(unwound: Unwound | null, markedEarly: Set<object> | null, marked: Set<object> | null): void {
 	for (let one = unwound; one !== null; one = one.next)
-		markAbove(one.node)
+		markAbove(one.node, markedEarly, marked)
 }
 
 /**
@@ -622,6 +637,8 @@ type PropertyCell = PropertyPrimitive
  */
 function readFromProperty(this: PropertyCell): ExecutionResult<unknown, RuntimePropertyDiagnostic> {
 	const { reevaluations } = segment
+	// Left by a check that nobody read for (of a computed of the host).
+	segment.isTargetOpen = false
 	if (this.cachedAbandoned && abandonedWithoutReevaluation(this))
 		replaceComputed(this)
 	let result: PropertyOutcome | undefined
@@ -740,6 +757,7 @@ function abandonAtStart(p: PropertyCell, target: object): PropertyOutcome {
 	if (value === undefined)
 		return ABANDONED_OUTCOME
 	segment.unwound = { node: target, next: segment.unwound }
+	segment.markedFor = undefined
 	return value
 }
 
@@ -866,6 +884,27 @@ function attempt(p: PropertyCell): PropertyOutcome {
 }
 
 /**
+ * Called when a boundary read throws what is no outcome of its Property (a computed of the host that throws while it is
+ * checked, a disposal, no stack left), before the operation ends: its flush evaluates others, also of other Runtimes.
+ */
+function endSegment(): void {
+	const { unwound, markedEarly } = segment
+	segment.nesting = 0
+	segment.abandonedAt = null
+	segment.recordedTarget = null
+	segment.isTargetOpen = false
+	segment.driven = null
+	segment.unwound = null
+	segment.markedEarly = null
+	try {
+		markUnwound(unwound, markedEarly, null)
+	}
+	catch {
+		// No stack left: they are taken for unchanged until something below them changes.
+	}
+}
+
+/**
  * A boundary read's own Property, read with no active subscriber: attempted, completed by the driver loop
  * when abandoned, and only then read once more by `subscriber` (when there is one) to link it, so that a
  * running subscriber is linked to the outcome the read completed, never to an abandoned one. The link read
@@ -877,40 +916,46 @@ function attempt(p: PropertyCell): PropertyOutcome {
  * operation leaves (see {@link publishInspectionCompletion}), never from the caller's frame after it returned.
  */
 function readAtBoundary(p: PropertyCell, subscriber: ActiveSubscriber): PropertyOutcome {
-	// {@link attempt}, with its rare branches out of line.
-	const evaluationsBefore = p.evaluations
-	let { reevaluations } = segment
-	const node = p.currentNode as AlienComputedNode | null
-	const mayEvaluate = node === null || (node.flags & (ALIEN_DIRTY | ALIEN_PENDING)) !== 0
-	if (mayEvaluate)
-		segment.driven = p
-	let outcome = p.resultComputed() as PropertyOutcome | undefined
-	if (outcome !== undefined && (p.cachedAbandoned || (mayEvaluate && isCheckAbandoned(p)))) {
-		outcome = ABANDONED_OUTCOME
-	}
-	// The warm read: the result already published, which every evaluation replaces.
-	else if (outcome === p.lastPublishedResult && subscriber === undefined) {
+	try {
+		// {@link attempt}, with its rare branches out of line.
+		const evaluationsBefore = p.evaluations
+		let { reevaluations } = segment
+		const node = p.currentNode as AlienComputedNode | null
+		const mayEvaluate = node === null || (node.flags & (ALIEN_DIRTY | ALIEN_PENDING)) !== 0
 		if (mayEvaluate)
-			segment.driven = null
-		return outcome as PropertyOutcome
+			segment.driven = p
+		let outcome = p.resultComputed() as PropertyOutcome | undefined
+		if (outcome !== undefined && (p.cachedAbandoned || (mayEvaluate && isCheckAbandoned(p)))) {
+			outcome = ABANDONED_OUTCOME
+		}
+		// The warm read: the result already published, which every evaluation replaces.
+		else if (outcome === p.lastPublishedResult && subscriber === undefined) {
+			if (mayEvaluate)
+				segment.driven = null
+			return outcome as PropertyOutcome
+		}
+		if (outcome === undefined || computeExceptionKey in outcome)
+			outcome = completeBoundaryOutcome(p, outcome, evaluationsBefore)
+		while (needsAnotherRead(p, reevaluations)) {
+			reevaluations = segment.reevaluations
+			outcome = attempt(p)
+			if (outcome === ABANDONED_OUTCOME)
+				outcome = driveAbandonedRead(p)
+		}
+		if (subscriber !== undefined)
+			outcome = linkSubscriber(p, subscriber, outcome)
+		// Before the operation ends, with a flush that may evaluate this Property for an effect.
+		segment.driven = null
+		if (outcome !== p.lastPublishedResult && !(computeExceptionKey in outcome)) {
+			p.lastPublishedResult = outcome
+			publishInspectionCompletion(p)
+		}
+		return outcome
 	}
-	if (outcome === undefined || computeExceptionKey in outcome)
-		outcome = completeBoundaryOutcome(p, outcome, evaluationsBefore)
-	while (needsAnotherRead(p, reevaluations)) {
-		reevaluations = segment.reevaluations
-		outcome = attempt(p)
-		if (outcome === ABANDONED_OUTCOME)
-			outcome = driveAbandonedRead(p)
+	catch (error) {
+		endSegment()
+		throw error
 	}
-	if (subscriber !== undefined)
-		outcome = linkSubscriber(p, subscriber, outcome)
-	// Before the operation ends, with a flush that may evaluate this Property for an effect.
-	segment.driven = null
-	if (outcome !== p.lastPublishedResult && !(computeExceptionKey in outcome)) {
-		p.lastPublishedResult = outcome
-		publishInspectionCompletion(p)
-	}
-	return outcome
 }
 
 /**
@@ -995,12 +1040,14 @@ function linkSubscriber(p: PropertyCell, subscriber: NonNullable<ActiveSubscribe
 function evaluateOverflowAgain(p: PropertyCell): void {
 	const overflow = p.thrown!
 	const reader = setActiveSub(undefined)
-	const { nesting, abandonedAt, recordedTarget, driven, unwound } = segment
+	const { nesting, abandonedAt, recordedTarget, isTargetOpen, driven, unwound, markedEarly } = segment
 	segment.nesting = 0
 	segment.abandonedAt = null
 	segment.recordedTarget = null
+	segment.isTargetOpen = false
 	segment.driven = p
 	segment.unwound = null
+	segment.markedEarly = null
 	try {
 		const { evaluations } = p
 		let outcome = runRuntimeOperation(attempt, p)
@@ -1017,8 +1064,10 @@ function evaluateOverflowAgain(p: PropertyCell): void {
 		segment.nesting = nesting
 		segment.abandonedAt = abandonedAt
 		segment.recordedTarget = recordedTarget
+		segment.isTargetOpen = isTargetOpen
 		segment.driven = driven
 		segment.unwound = unwound
+		segment.markedEarly = markedEarly
 		setActiveSub(reader)
 	}
 }
@@ -1367,8 +1416,10 @@ function bindPropertyFunctions(p: PropertyCell): void {
 				--p.inProgress
 				p.cachedAbandoned = abandoned
 				if (abandoned) {
-					if ((this as AlienComputedNode).value !== undefined)
+					if ((this as AlienComputedNode).value !== undefined) {
 						segment.unwound = { node: this, next: segment.unwound }
+						segment.markedFor = undefined
+					}
 				}
 				else {
 					p.linksCompleted = true
@@ -1430,20 +1481,32 @@ function bindPropertyFunctions(p: PropertyCell): void {
 			reader = hostCall.reader
 			hostCall.reader = subscriber
 		}
+		// Another segment: what is below it on the stack can be a driver, too, whose check evaluates a computed of the host.
 		const savedNesting = segment.nesting
 		const savedAbandonedAt = segment.abandonedAt
-		// Only code that goes on after a read of its own was abandoned reads here in the middle of an unwinding.
+		const savedDriven = segment.driven
+		const savedTarget = segment.recordedTarget
+		const savedTargetOpen = segment.isTargetOpen
 		const savedUnwound = segment.unwound
+		let savedMarkedEarly = segment.markedEarly
+		const { markedFor } = segment
 		segment.unwound = null
-		if (savedNesting !== 0 && p.context.isUsedByClosure === true && p.currentNode !== null && ((p.currentNode as AlienComputedNode).flags & ALIEN_PENDING) !== 0)
-			markAboveEvaluating(p.currentNode)
-		// With no evaluation in progress outside this read, nothing outside can still use a recorded target.
-		const outerTarget = savedNesting === 0 ? null : segment.recordedTarget
+		segment.markedEarly = null
+		segment.markedFor = undefined
 		segment.nesting = 0
 		segment.abandonedAt = null
+		segment.driven = null
 		segment.recordedTarget = null
+		segment.isTargetOpen = false
 		let result: PropertyOutcome
 		try {
+			if (savedUnwound !== null && (savedMarkedEarly === null || subscriber === undefined || markedFor !== subscriber)) {
+				const marked = new Set<object>()
+				markUnwound(savedUnwound, savedMarkedEarly, marked)
+				savedMarkedEarly = marked
+			}
+			if (savedNesting !== 0 && p.context.isUsedByClosure === true && p.currentNode !== null && ((p.currentNode as AlienComputedNode).flags & ALIEN_PENDING) !== 0)
+				markAboveEvaluating(p.currentNode)
 			// `runRuntimeOperationWith` only records that an evaluation may start here: when this read is the
 			// outermost such call, the diagnostic-snapshot propagations deferred during the evaluation (and
 			// during every attempt of the driver loop) are released as soon as the computed has committed, and
@@ -1456,8 +1519,13 @@ function bindPropertyFunctions(p: PropertyCell): void {
 		finally {
 			segment.nesting = savedNesting
 			segment.abandonedAt = savedAbandonedAt
-			segment.recordedTarget = outerTarget
+			segment.driven = savedDriven
+			// With nothing in progress outside this read, nothing can still use one.
+			segment.recordedTarget = savedNesting === 0 && savedDriven === null ? null : savedTarget
+			segment.isTargetOpen = savedTargetOpen
 			segment.unwound = savedUnwound
+			segment.markedEarly = savedMarkedEarly
+			segment.markedFor = subscriber
 			if (subscriber !== undefined) {
 				hostCall.isInHostComputed = isInHostComputed
 				setActiveSub(subscriber)

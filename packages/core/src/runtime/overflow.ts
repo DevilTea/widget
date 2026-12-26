@@ -128,11 +128,13 @@ function keepReadersInReach(): void {
 	const previous = hostCall.writer as AlienNode | undefined
 	// Of the effects that ran, only that one can have been running at its write; it is quicker to go down from there.
 	if (!hostCall.rereadInEffect && previous !== undefined && (previous.flags & ALIEN_MUTABLE) === 0) {
-		// Once is enough until something is evaluated: what this write passes through leads to that effect. An effect that is still
-		// running is not told by it, so `written` stays for the end of the operation.
-		if (hostCall.keptFor !== previous || hostCall.keptVersion !== currentVersion()) {
+		// Once is enough until it runs again: what this write passes through leads to that effect. An effect that is still
+		// running is not told by it, so `written` stays for the end of the operation, and it takes once more when it has ended.
+		const run = previous.deps?.version ?? 0
+		const version = (previous.flags & ALIEN_RECURSED_CHECK) === 0 ? run : -1 - run
+		if (hostCall.keptFor !== previous || hostCall.keptVersion !== version) {
 			hostCall.keptFor = previous
-			hostCall.keptVersion = currentVersion()
+			hostCall.keptVersion = version
 			keepInReach(previous)
 		}
 		return
@@ -415,15 +417,37 @@ export function markInFlush(p: ThrownProperty): void {
 	markAbove(node)
 }
 
-/** Marks every computed above `node` that is up to date for a check, each with `Recursed` (see {@link markInFlush}). */
-export function markAbove(node: object): void {
+/**
+ * Marks every computed above `node` that is up to date for a check, each with `Recursed` (see {@link markInFlush}), and
+ * adds it to `marked`, with those that are stale already: a check in progress can still take what is above one for unchanged.
+ * Without `marked` it ends at one that is stale, except at one of `through`, which was added there before.
+ *
+ * When `node` or one of those was evaluated since, what was being checked then has been told of the new outcome, and
+ * alien-signals forgot it when the check ended. So what has not read that outcome is evaluated again.
+ */
+export function markAbove(node: object, through: Set<object> | null = null, marked: Set<object> | null = null): void {
 	const waiting = [node as AlienNode]
+	const evaluated = new Set<AlienNode>()
+	if (through !== null && ((node as AlienNode).flags & ALIEN_STALE) === 0)
+		evaluated.add(node as AlienNode)
 	for (let below = waiting.pop(); below !== undefined; below = waiting.pop()) {
+		const version = evaluated.has(below) ? versionOf(below) : 0
 		for (let link = below.subs; link !== undefined; link = link.nextSub) {
 			const { sub } = link
-			if ((sub.flags & ALIEN_MUTABLE) === 0 || (sub.flags & ALIEN_STALE) !== 0 || ((sub.flags & ALIEN_RECURSED_CHECK) !== 0 && !hasRead(sub, link)))
+			if ((sub.flags & ALIEN_MUTABLE) === 0 || ((sub.flags & ALIEN_RECURSED_CHECK) !== 0 && !hasRead(sub, link)))
 				continue
-			sub.flags |= ALIEN_PENDING | ALIEN_RECURSED
+			const isStale = (sub.flags & ALIEN_STALE) !== 0
+			if (link.version < version)
+				sub.flags |= ALIEN_DIRTY
+			const wasMarked = through !== null && through.delete(sub)
+			if (isStale && (marked === null ? !wasMarked : marked.has(sub)))
+				continue
+			if (!isStale) {
+				sub.flags |= ALIEN_PENDING | ALIEN_RECURSED
+				if (wasMarked)
+					evaluated.add(sub)
+			}
+			marked?.add(sub)
 			waiting.push(sub)
 		}
 	}
