@@ -14,7 +14,7 @@ import type { WidgetId, WidgetMemberKey } from '../types'
 import type { RuntimeContext } from './context'
 import { signal, startBatch } from 'alien-signals'
 import { EMPTY_DIAGNOSTICS } from '../diagnostic'
-import { createTrackedSubscription, endBatchDeferringFlush, hostCall, invokeListenerIsolated, isRuntimeIdle, MAX_NOTIFICATIONS_PER_CALL, reportListenerLimit, runRuntimeWrite, writeDeferringFlush } from './adapter'
+import { createTrackedSubscription, endBatchDeferringFlush, hostCall, invokeListenerIsolated, isRuntimeIdle, MAX_NOTIFICATIONS_PER_CALL, readUntracked, reportListenerLimit, runRuntimeWrite, writeDeferringFlush } from './adapter'
 import { createOperationCollector } from './collector'
 import { callbackScope } from './context'
 import { buildDefaultStateValidationDiagnostic, buildStateValidationDiagnostic, freezeDiagnosticSnapshot } from './diagnostics'
@@ -220,7 +220,7 @@ type StateCell = StatePrimitive
 
 /** Records the current value and diagnostic snapshot of `s` as its initialization outcome. */
 export function captureInitialState(s: StateCell): void {
-	s.initialValue = s.value()
+	s.initialValue = readUntracked(s.value)
 	s.initialDiagnostics = s.committedDiagnostics
 	markCleanUnlessNaN(s.dirty, s.ordinal, s.initialValue)
 }
@@ -369,8 +369,9 @@ function attemptSetUnmarked(s: StateCell, candidate: unknown): ExecutionResult<u
 	// `alien-signals`' own signal uses to decide whether a write actually changes anything (see the
 	// state conformance regressions: `NaN -> NaN` counts as changed, `+0 -> -0` does not). Publishing
 	// the inspection fact only on an authoritative change keeps inspection from becoming a second,
-	// looser change detector.
-	const previous = s.value()
+	// looser change detector. Untracked: a `compute` or an effect that writes a State would depend on it, so that its own
+	// write makes it run again.
+	const previous = readUntracked(s.value)
 	writeStateValue(s, candidate, previous)
 	commitDiagnostics(s, EMPTY_DIAGNOSTICS)
 	if (candidate !== previous)

@@ -159,6 +159,9 @@ export function invokeListenerIsolated<Value>(listener: (value: Value) => void, 
 
 /** Runs `read` with no active alien subscriber, so whatever it reads is not tracked by the caller. */
 export function readUntracked<Value>(read: () => Value): Value {
+	// The common case of a write, which reads the value it replaces.
+	if (getActiveSub() === undefined)
+		return read()
 	const previous = setActiveSub(undefined)
 	try {
 		return read()
