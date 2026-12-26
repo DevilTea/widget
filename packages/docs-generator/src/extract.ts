@@ -334,6 +334,29 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 		return members.length === 0 ? null : members.length === 1 ? members[0]! : { kind: 'union', members }
 	}
 
+	/**
+	 * Whether `type` is mapped over a type parameter of a generic Method (`Partial<T>`, `Record<K, Row>`, `Pick<Row, K>`) and
+	 * TypeScript does not say what that is for its constraint: it knows no key, or of a union only the keys that all members have.
+	 */
+	function isMappedOverParameter(type: ts.Type, properties: readonly ts.Symbol[]): boolean {
+		const isObject = (part: ts.Type): boolean => (part.flags & (ts.TypeFlags.Object | ts.TypeFlags.Intersection)) !== 0
+		const isOpen = (part: ts.Type): boolean => {
+			if ((part.flags & ts.TypeFlags.Index) !== 0)
+				return isOpen((part as ts.IndexType).type)
+			if ((part.flags & ts.TypeFlags.InstantiableNonPrimitive) !== 0) {
+				const constraint = checker.getBaseConstraintOfType(part)
+				return properties.length === 0 || (constraint !== undefined && constraint.isUnion() && constraint.types.filter(isObject).length > 1)
+			}
+			return (part.isUnionOrIntersection() && part.types.some(isOpen)) || part.aliasTypeArguments?.some(isOpen) === true
+		}
+		const declaration = type.symbol?.declarations?.find(ts.isMappedTypeNode)
+		if (declaration === undefined || checker.getIndexInfosOfType(type).length > 0)
+			return false
+		const keys = declaration.typeParameter.constraint
+		// Behind an alias, the declaration has the alias's own type parameter.
+		return type.aliasTypeArguments === undefined ? keys !== undefined && isOpen(checker.getTypeAtLocation(keys)) : type.aliasTypeArguments.some(isOpen)
+	}
+
 	function structuralShape(type: ts.Type, depth: number): Shape {
 		if (depth > MAX_DEPTH)
 			return { kind: 'unknown' }
@@ -391,6 +414,8 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 				return { kind: 'unknown' }
 			const properties = checker.getPropertiesOfType(type)
 				.filter(isWritable)
+			if (isMappedOverParameter(type, properties))
+				return { kind: 'unknown' }
 			const index = indexShapeOf(type, depth)
 			if (properties.length === 0 && index !== null)
 				return { kind: 'record', value: index }

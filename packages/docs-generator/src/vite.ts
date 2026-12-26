@@ -267,7 +267,8 @@ function createSession(devServer: ViteDevServer, generate: (name: string) => Pro
 		if (!watches)
 			return
 		for (const file of present) {
-			if (!known.has(file))
+			// Also one that was gone when it was seen last: it was made again.
+			if ((known.get(file) ?? '') === '')
 				known.set(file, stampOf(file))
 		}
 		watchDirectories(name, [...outside.filter(file => !existsSync(file)), ...result.missing, ...result.absent], present)

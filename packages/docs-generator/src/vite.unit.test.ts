@@ -1236,6 +1236,36 @@ describe('the watchers of widgetDocs in a dev server', () => {
 			.toHaveBeenCalled()
 	}, 120_000)
 
+	it('still see the deletion of a file right after a load, when it was deleted and made again before', async () => {
+		let deletes = false
+		const { directory, server, fields } = await serveOutside(undefined, (directory) => {
+			if (deletes)
+				rmSync(join(directory, 'size/index.ts'), { force: true })
+		})
+		const file = join(directory, 'size/index.ts')
+		try {
+			expect(await fields())
+				.toEqual(['first'])
+			await settle()
+			const text = readFileSync(file, 'utf8')
+			rmSync(file)
+			await vi.waitFor(async () => expect(await fields())
+				.toEqual([]), { timeout: 20_000, interval: 100 })
+			await settle()
+			writeFileSync(file, text)
+			await settle()
+			deletes = true
+			expect(await fields())
+				.toEqual(['first'])
+			deletes = false
+			await vi.waitFor(async () => expect(await fields())
+				.toEqual([]), { timeout: 20_000, interval: 100 })
+		}
+		finally {
+			await server.close()
+		}
+	}, 120_000)
+
 	it.each<[string, string, number, (file: string) => void]>([
 		['an edit right after the docs were loaded', 'change', 0, file => writeFileSync(file, 'export interface Size {\n\tedited?: string\n}\n')],
 		['a deletion right after the docs were loaded', 'unlink', 0, file => rmSync(file, { force: true })],

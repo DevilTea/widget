@@ -584,7 +584,7 @@ describe('types from elsewhere', () => {
 		const row = (description: string) => ({ description, fields: { id: text('The id.') } })
 		const both = (description: string) => ({ description, fields: { id: text('The id.'), width: text('The width.') } })
 		/** The problems that `--check` reports for these docs of the Methods and Events of one plugin, and what became of them. */
-		function document(ir: SystemIr, methods: Record<string, object>, events: Record<string, object[]> = {}, typeDocs: Record<string, object> = {}, properties: Record<string, object> | null = null) {
+		function document(ir: SystemIr, methods: Record<string, object>, events: Record<string, object[]> = {}, typeDocs: Record<string, object> = {}, properties: Record<string, object> | null = null, config: object | null = null, others: readonly object[] = []) {
 			const copy = structuredClone(ir)
 			applyPluginDocs(copy, { plugins: [{
 				type: 'Probe',
@@ -595,7 +595,7 @@ describe('types from elsewhere', () => {
 				events: null,
 				docs: {
 					description: 'A probe.',
-					config: null,
+					config,
 					slots: null,
 					state: null,
 					properties,
@@ -611,7 +611,7 @@ describe('types from elsewhere', () => {
 						: Object.fromEntries(Object.entries(events)
 								.map(([name, payload]) => [name, { description: 'An Event.', payload }])),
 				},
-			}] } as never)
+			}, ...others] } as never)
 			return { copy, problems: copy.docsIssues.map(({ kind, where }) => `${kind} ${where.replace('Probe: ', '')}`) }
 		}
 
@@ -789,6 +789,92 @@ describe('types from elsewhere', () => {
 				.toEqual([])
 			expect(document(ir, {}, {}, {}, { ...docs, wide: { description: 'Wide.', values: { fields: { key: text('No such key.') } } } }).problems)
 				.toEqual(expect.arrayContaining(['name-mismatch properties.wide.values.fields.key']))
+		}, 120_000)
+
+		it('of one tuple of several are about its own types, with the description of its items and the type docs that it names', () => {
+			const ir = extractInterfaces(`{ methods: { ${[
+				'put: (...args: [names: string[]] | [rows: Row[]]) => void',
+				'at: (...args: [at: Row] | [at: Column]) => void',
+			].join(', ')} }, events: { ${[
+				'listed: [names: string[]] | [rows: Row[]]',
+				'nested: [at: { x: Row }] | [at: { x: Column }]',
+				'open: [at: Row] | [at: { label: string }]',
+			].join(', ')} } }`, types)
+			const names = { description: 'Names.', items: text('A name.') }
+			const at = { description: 'Where.', ref: 'Row' }
+			const { copy, problems } = document(ir, { put: { params: [names] }, at: { params: [at] } }, { listed: [names], nested: [{ description: 'A move.', fields: { x: at } }], open: [at] }, { Row: row('A row.') })
+			expect([problems, copy.types.Row!.doc.summary, fieldTexts(copy)])
+				.toEqual([[], 'A row.', ['The id.', 'Where.']])
+			expect(document(ir, { put: { params: [names] }, at: { params: [row('Where.')] } }, { listed: [names], nested: [{ description: 'A move.', fields: { x: row('Where.') } }], open: [row('Where.')] }).copy.types.Row!.doc.summary)
+				.toBe('')
+			// Of none of them.
+			expect(document(ir, { put: { params: [names] }, at: { params: [{ description: 'Where.', ref: 'Other' }] } }, { listed: [names], nested: [{ description: 'A move.', fields: { x: { description: 'Where.', ref: 'Other' } } }], open: [at] }, { Row: row('A row.'), Other: row('Another one.') }).problems)
+				.toEqual(['name-mismatch methods.at.params.0.ref', 'name-mismatch events.nested.payload.0.fields.x.ref'])
+		}, 120_000)
+
+		it('of a value that can also be a named literal, or `unknown`, are those that Core asks for', () => {
+			const ir = extractInterfaces(`{ properties: { ${[
+				'tone: Tone | Row',
+				'cells: { cell: Tone | Row | null }[]',
+				'either: { kind: \'row\', value: Row } | { kind: \'raw\', value: unknown }',
+				'list: Row[] | unknown[]',
+				'main: { main: Wide, [key: string]: Row }',
+			].join(', ')} } }`, [...types, 'type Tone = \'info\' | \'warn\'', 'interface Wide { id: string, more: string }'])
+			const docs = {
+				tone: { description: 'A tone or a row.', ref: 'Row' },
+				cells: { description: 'Cells.', items: { fields: { cell: { description: 'A cell.', ref: 'Row' } } } },
+				either: { description: 'Either.', fields: { kind: text('Which.'), value: text('The value.') } },
+				list: { description: 'A list.', items: text('An item.') },
+				main: { description: 'By name.', values: { ref: 'Row' } },
+			}
+			const { copy, problems } = document(ir, {}, {}, { Row: row('A row.') }, docs)
+			expect([problems, copy.types.Tone!.doc.summary])
+				.toEqual([[], ''])
+			expect(document(ir, {}, {}, { Column: { description: 'A column.', fields: { width: text('The width.') } } }, { ...docs, tone: { description: 'A tone or a row.', ref: 'Column' }, cells: { description: 'Cells.', items: { fields: { cell: row('A cell.') } } }, main: { description: 'By name.', values: row('A row.') } }).problems)
+				.toEqual(expect.arrayContaining(['name-mismatch properties.tone.ref']))
+		}, 120_000)
+
+		it('of a type that is mapped over the type parameter of a generic Method are not checked', () => {
+			const ir = extractInterfaces(`{ methods: { ${[
+				'patch: <T extends Row | Column>(patch: Partial<T>) => void',
+				'freeze: <T extends { kind: \'a\', id: string } | { kind: \'b\', at: number }>(item: Readonly<T>) => void',
+				'record: <K extends \'a\' | \'b\'>(rows: Record<K, Row>) => void',
+				'own: <K extends \'a\' | \'b\'>(rows: { [P in K]: Row }) => void',
+				'known: <T extends Row>(patch: Partial<T>) => void',
+			].join(', ')} } }`, types)
+			expect(ir.plugins[0]!.methods.map(({ params }) => params[0]!.shape.kind))
+				.toEqual(['unknown', 'unknown', 'unknown', 'unknown', 'object'])
+			const rows = { params: [{ description: 'Rows.', fields: { a: row('First.'), b: row('Second.') } }] }
+			expect(document(ir, {
+				patch: { params: [both('A patch.')] },
+				freeze: { params: [{ description: 'An item.', fields: { kind: text('Which.'), id: text('The id.'), at: text('Where.') } }] },
+				record: rows,
+				own: rows,
+				known: { params: [row('A patch.')] },
+			}).problems)
+				.toEqual([])
+		}, 120_000)
+
+		it('that lack fields keep the reference to a type whose entry says the same, and are read with the type docs of their own plugin', () => {
+			const inline = extractInterfaces('{ config: { raw: { rows: { main: Wide, [key: string]: Row }, wide: Wide }, resolved: { wide: Wide } } }', [...types, 'interface Wide { id: string, more: string }'])
+			const wide = { description: 'Wide.', fields: { id: text('The id.'), more: text('More.') } }
+			const config = (id: string) => ({ description: 'A config.', raw: { fields: { rows: { description: 'Rows.', values: { fields: { id: text(id) } } }, wide } }, resolved: { fields: { wide } } })
+			const mainOf = (ir: SystemIr): any => (ir.plugins[0]!.config!.rawShape as any).properties[0].shape.properties[0].shape
+			const same = document(inline, {}, {}, {}, null, config('The id.'))
+			expect([same.problems, mainOf(same.copy)])
+				.toEqual([[], { kind: 'ref', name: 'Wide' }])
+			const other = document(inline, {}, {}, {}, null, config('Another id.'))
+			expect([other.problems, mainOf(other.copy).properties.map((property: any) => property.doc.summary)])
+				.toEqual([[], ['Another id.', 'More.']])
+
+			const ir = extractInterfaces('{ events: { moved: [at: Outer] | [at: Slim] } }', ['interface Inner { x: number }', 'interface Outer { a: string, inner: Inner }', 'interface Slim { a: string }'])
+			ir.plugins.push({ ...structuredClone(ir.plugins[0]!), type: 'Other' })
+			const others = (payload: object, typeDocs: object) => [{ type: 'Other', docs: { description: 'Another one.', config: null, slots: null, state: null, properties: null, methods: null, watchers: null, reasons: null, types: typeDocs, events: { moved: { description: 'An Event.', payload: [payload] } } } }]
+			const slim = { description: 'Where.', fields: { a: text('The a.') } }
+			const outer = { description: 'Where.', fields: { a: text('The a.'), inner: { description: 'The inner.', ref: 'Inner' } } }
+			const { copy, problems } = document(ir, {}, { moved: [slim] }, {}, null, null, others(outer, { Inner: { description: 'An inner.', fields: { x: text('The x.') } } }))
+			expect([problems, copy.types.Inner!.doc.summary, fieldTexts(copy)])
+				.toEqual([[], 'An inner.', ['The a.', 'The inner.', 'The x.']])
 		}, 120_000)
 
 		it('take the docs of a Method that returns no value, and of an overloaded one, as Core does', () => {

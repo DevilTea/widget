@@ -303,7 +303,8 @@ wrote `widget-plugin-authoring`; it no longer does.
 - In a union of a string and an untyped or recursive type, both are strings in the flat form. Text of a
   JSON object or array that fits the other type is read as that value, also when the author meant a string. When the
   string comes first, text of a number, a boolean or `null` stays a string; `treeToFlat` writes such a value as it is,
-  which converts back but does not fit the LLM schema.
+  which converts back but does not fit the LLM schema. A type that is untyped as a whole takes the string in:
+  `string | JsonValue` is one untyped value, so there the text `5` is the number and a string is written as JSON text (`"5"` with its quotes).
 - An overloaded Method is described by its last overload only, the one whose parameters Core's types let you document.
 - In a union of two array types, or of two object types that no literal property tells apart, a value of one can have the
   flat form of a value of the other when a dictionary or JSON text is involved: `[[]]` is `[{}]` of
