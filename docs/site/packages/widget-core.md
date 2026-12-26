@@ -3359,7 +3359,8 @@ widgetInspection.getEvent('change')
   authoritative value, publishing a fresh `{ value }` snapshot only when a
   write actually changes it (a rejected write publishes nothing). When a subscriber
   that hears of a write sets the State again before that call has returned, the value that was replaced is published first, except
-  after a `set()` of your own in a Runtime without watchers: only the last value is published there. Property
+  after a `set()` of your own in a Runtime without watchers: a value of that `set()` which a subscriber of a State or
+  a Property, or an effect, has replaced is not published there. Property
   inspection starts `{ status: 'never-evaluated' }` and publishes a fresh
   `{ status: 'completed', result }` on every naturally completed evaluation
   attempt (ok or semantic failure) — two equal completions still notify
@@ -3485,10 +3486,17 @@ A listener that runs there must not end another subscription either, or the writ
 `signal` can throw an error of `alien-signals`; and the isolated-error handler can run
 between two subscribers.
 
-Put the value in a State instead, and write that: a State has none of these limits. Only the first one
-can also show in a chain of `computed`s of your own that you read outside every effect: when the evaluation of a Property
-there changes diagnostics that are observed, an effect that writes a State then can leave the `computed` above the one
-that reads the Property with the old value.
+Put the value in a State instead, and write that: Core then settles what the evaluation causes before anyone is told.
+What stays is a limit of `computed`s of your own that you read outside every effect, or for the first time in one: reading one
+that is stale, `alien-signals` can start the evaluation of a Property below it itself, too.
+
+- When that evaluation leads to a write of a State that a chain of `computed`s reads too (by an inspection listener, by an
+  effect that hears of changed diagnostics, or by a `computed` that sets a State), a `computed` further up in the chain can
+  keep the old value until something below it changes again.
+- When it calls an inspection listener that reads another Property which depends on that one, the other Property can keep the old
+  value, and miss later changes in the same way.
+
+Read the Property that the `computed` reads on its own before you read the `computed`.
 
 Whatever is written, an `effect` of your own that both reads a value and writes a State
 or calls a Method can miss a value, or even hear of no later one. The write notifies the others at once, while the
