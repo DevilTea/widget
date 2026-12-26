@@ -21,7 +21,7 @@
  */
 
 import type { FSWatcher } from 'node:fs'
-import type { HmrContext, Logger, ModuleNode, Plugin, ViteDevServer } from 'vite'
+import type { DevEnvironment, HmrContext, Logger, ModuleNode, Plugin, ViteDevServer } from 'vite'
 import type { DocsCache, DocsCacheOptions, DocsResult } from './docs-cache'
 import { existsSync, watch } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
@@ -87,37 +87,74 @@ function isWithin(directory: string, path: string): boolean {
 	return !between.startsWith('..') && !isAbsolute(between)
 }
 
-/** Whether `devServer` was closed: it closes its watcher first. */
-function isClosed(devServer: ViteDevServer): boolean {
-	return (devServer.watcher as { closed?: boolean }).closed === true
+/** A dev server's watcher, which stands for the server here: Vite puts what a restart makes into the object of the server it replaces. */
+type Watcher = ViteDevServer['watcher']
+
+/** Whether the server of `watcher` was closed: it closes its watcher first. */
+function isClosed(watcher: Watcher): boolean {
+	return (watcher as { closed?: boolean }).closed === true
 }
 
-export function widgetDocs(options: WidgetDocsOptions): Plugin {
-	let root = process.cwd()
-	let logger: Logger | undefined
-	let cache: DocsCache | undefined
-	let serving = false
-	let building = false
+/** The input files outside its root that each dev server's watcher was given, and what to do once it was given them anew. */
+const given = new Map<Watcher, { files: Set<string>, checkAgain: () => void }>()
+
+/**
+ * Takes `files` from the watcher of every dev server that has them and gives them to it again, all at once. Vite's watcher
+ * keeps the files of a directory that was moved, where they are now, until they are taken from it, and all watchers of a
+ * process share what they opened for a path. Not before they are given to it again: the application may import them too.
+ */
+function giveAgain(files: readonly string[]): void {
+	if (files.length === 0)
+		return
+	const servers = [...given]
+		.map(([watcher, { files: has, checkAgain }]) => ({ watcher, own: files.filter(file => has.has(file)), checkAgain }))
+		.filter(({ own }) => own.length > 0)
+	for (const { watcher, own } of servers)
+		watcher.unwatch(own)
+	for (const { watcher, own, checkAgain } of servers) {
+		watcher.add(own)
+		checkAgain()
+	}
+}
+
+function forgetClosedServers(): void {
+	for (const watcher of given.keys()) {
+		if (isClosed(watcher))
+			given.delete(watcher)
+	}
+}
+
+/** What one dev server serves: the inputs of the docs it loaded, and the watchers for them. */
+interface Session {
+	environments: ViteDevServer['environments']
+	/** Whether the server reports changes. */
+	watches: boolean
+	load: (name: string) => Promise<DocsResult>
+	/** Vite's watcher reported a change of `file`. */
+	onChange: (file: string) => void
+	/** The virtual modules that `file` is an input of. */
+	idsOf: (file: string) => string[]
+	close: () => void
+}
+
+function createSession(devServer: ViteDevServer, generate: (name: string) => Promise<DocsResult>): Session {
+	const { environments, watcher, config: { root, isProduction, server: { watch: watchOptions } } } = devServer
+	const watches = !isProduction && watchOptions !== null
 	/** Whether Vite's watcher reports every change at once: no options of the user's leave files out or report later. */
-	let reportsEarly = false
-	/** The dev server; the input files of a System outside its root are added to its watcher when the System is loaded. */
-	let server: ViteDevServer | undefined
+	const reportsEarly = !watchOptions?.ignored && !watchOptions?.usePolling && !watchOptions?.awaitWriteFinish
+	const pending = new Map<string, Promise<DocsResult>>()
 	/** System name to the input files, and the locations where a new file would change them, of its last generation (absolute, as TypeScript and Vite spell them). */
 	const inputs = new Map<string, ReadonlySet<string>>()
-	const pending = new Map<string, Promise<DocsResult>>()
-	/** Per System, the dev server that loaded it and the watchers of the directories outside Vite's root in which something new would change it. */
-	const directories = new Map<string, { devServer: ViteDevServer, watchers: FSWatcher[] }>()
+	/** Per System, the watchers of the directories outside Vite's root in which something new would change it. */
+	const directories = new Map<string, FSWatcher[]>()
 	/** Per System, the directories that such a watcher has reported since the System was loaded. */
 	const reported = new Map<string, Set<string>>()
-
-	const systemOf = (name: string) => Object.hasOwn(options.systems, name) ? options.systems[name] : undefined
-
 	/** Per System, the files it depends on of which Vite has reported no change yet, each with its state when the docs were loaded. */
 	const unreported = new Map<string, Map<string, string>>()
 
 	/** Invalidates the virtual modules of the System `name`. */
-	function invalidate(devServer: ViteDevServer, name: string): void {
-		for (const environment of Object.values(devServer.environments)) {
+	function invalidate(name: string): void {
+		for (const environment of Object.values(environments)) {
 			const module = environment.moduleGraph.getModuleById(`${RESOLVED_PREFIX}${name}`)
 			if (module !== undefined)
 				environment.moduleGraph.invalidateModule(module)
@@ -128,12 +165,10 @@ export function widgetDocs(options: WidgetDocsOptions): Plugin {
 	 * Vite's watcher opens a file some time after it was given it, and those of its root some time after the server
 	 * started. It never reports a change before that, so look for one for a while, less and less often, and report it instead.
 	 */
-	function reportEarlyChanges(name: string, devServer: ViteDevServer, files: readonly string[]): void {
-		const stamps = new Map(files.map(file => [file, stampOf(file)]))
-		unreported.set(name, stamps)
+	function reportEarlyChanges(name: string, stamps: Map<string, string>): void {
 		const later = (delay: number, run: () => void): void => {
 			setTimeout(() => {
-				if (!isClosed(devServer) && unreported.get(name) === stamps)
+				if (!isClosed(watcher) && unreported.get(name) === stamps)
 					run()
 			}, delay)
 				.unref()
@@ -145,7 +180,7 @@ export function widgetDocs(options: WidgetDocsOptions): Plugin {
 				// The watcher itself takes about 100 ms for a file that was deleted or replaced.
 				later(300, () => {
 					if (stamps.delete(file))
-						devServer.watcher.emit(stamp === '' ? 'add' : existsSync(file) ? 'change' : 'unlink', file)
+						watcher.emit(stamp === '' ? 'add' : existsSync(file) ? 'change' : 'unlink', file)
 				})
 			}
 			if (delay < 30_000)
@@ -154,12 +189,18 @@ export function widgetDocs(options: WidgetDocsOptions): Plugin {
 		check(50)
 	}
 
+	/** Another server took files from this one's watcher for a moment. */
+	function checkAgain(): void {
+		for (const [name, stamps] of unreported)
+			reportEarlyChanges(name, stamps)
+	}
+
 	/**
 	 * Watches, outside Vite's root, for `files`, which do not exist, and for the directories of `present`, which do: Vite's
 	 * watcher does not report that the directory of a file was moved. Opened anew for every load: the watcher of a directory that was
 	 * deleted and made again reports nothing.
 	 */
-	function watchDirectories(name: string, devServer: ViteDevServer, files: readonly string[], present: readonly string[]): void {
+	function watchDirectories(name: string, files: readonly string[], present: readonly string[]): void {
 		/** Per directory that exists, the names in it that would be one of the files, or a directory above it. */
 		const names = new Map<string, Set<string>>()
 		const watchFor = (entry: string): void => {
@@ -191,7 +232,7 @@ export function widgetDocs(options: WidgetDocsOptions): Plugin {
 					if (entry !== null && !awaited.has(entry))
 						return
 					moved.add(entry === null ? directory : join(directory, entry))
-					invalidate(devServer, name)
+					invalidate(name)
 				})
 				watcher.on('error', () => {})
 				watchers.push(watcher)
@@ -201,53 +242,126 @@ export function widgetDocs(options: WidgetDocsOptions): Plugin {
 			}
 		}
 		const previous = directories.get(name)
-		directories.set(name, { devServer, watchers })
-		closeAll(previous?.watchers)
+		directories.set(name, watchers)
+		closeAll(previous)
 	}
 
-	function load(name: string): Promise<DocsResult> {
-		const running = pending.get(name)
+	function watchInputs(name: string, result: DocsResult): void {
+		const watched = watchedFiles(result)
+		inputs.set(name, new Set(watched))
+		// Adding a file to a watcher that was closed meanwhile opens it again, and nothing closes it then.
+		if (isClosed(watcher))
+			return
+		// Vite watches its root itself. Only files that exist: a path that does not makes the watcher skip its
+		// directory, and no later change of any other file in it is noticed, whoever added that file.
+		const outside = result.files.filter(file => !isWithin(root, file))
+		const present = outside.filter(file => existsSync(file))
+		const moved = [...reported.get(name) ?? []]
+		forgetClosedServers()
+		giveAgain(present.filter(file => moved.some(directory => isWithin(directory, file))))
+		watcher.add(present)
+		if (!given.has(watcher))
+			given.set(watcher, { files: new Set(), checkAgain })
+		for (const file of present)
+			given.get(watcher)!.files.add(file)
+		if (!watches)
+			return
+		watchDirectories(name, [...outside.filter(file => !existsSync(file)), ...result.missing, ...result.absent], present)
+		if (reportsEarly) {
+			const files = [...result.files, ...[...result.missing, ...result.absent].filter(file => isWithin(root, file))]
+			const stamps = new Map(files.map(file => [file, stampOf(file)]))
+			unreported.set(name, stamps)
+			reportEarlyChanges(name, stamps)
+		}
+	}
+
+	const namesOf = (file: string): string[] => [...inputs].filter(([, files]) => files.has(file))
+		.map(([name]) => name)
+
+	return {
+		environments,
+		watches,
+		load(name) {
+			const running = pending.get(name)
+			if (running !== undefined)
+				return running
+			const promise = generate(name)
+				.then((result) => {
+					watchInputs(name, result)
+					return result
+				})
+				.finally(() => pending.delete(name))
+			pending.set(name, promise)
+			return promise
+		},
+		onChange(file) {
+			for (const stamps of unreported.values())
+				stamps.delete(file)
+			for (const name of namesOf(file))
+				invalidate(name)
+		},
+		idsOf: file => namesOf(file)
+			.map(name => `${RESOLVED_PREFIX}${name}`),
+		close() {
+			for (const watchers of directories.values())
+				closeAll(watchers)
+			directories.clear()
+			forgetClosedServers()
+		},
+	}
+}
+
+export function widgetDocs(options: WidgetDocsOptions): Plugin {
+	let root = process.cwd()
+	let logger: Logger | undefined
+	let building = false
+	/** By Vite's root: servers may share the plugin object. */
+	const caches = new Map<string, DocsCache>()
+	const generating = new Map<string, Promise<DocsResult>>()
+	/** The dev servers that are open. A restarted one is there before the one it replaces is closed. */
+	const sessions = new Map<Watcher, Session>()
+
+	const systemOf = (name: string) => Object.hasOwn(options.systems, name) ? options.systems[name] : undefined
+
+	/** The session of the dev server that `environment` belongs to; none for a build. */
+	function sessionOf(environment: unknown): Session | undefined {
+		return [...sessions.values()].find(({ environments }) => Object.values(environments)
+			.includes(environment as DevEnvironment))
+	}
+
+	function closeSessions(): void {
+		for (const [watcher, session] of sessions) {
+			if (isClosed(watcher)) {
+				session.close()
+				sessions.delete(watcher)
+			}
+		}
+	}
+
+	function generate(name: string, from: string): Promise<DocsResult> {
+		const key = `${name}\0${from}`
+		const running = generating.get(key)
 		if (running !== undefined)
 			return running
 		const system = systemOf(name)!
-		cache ??= createDocsCache({
-			cacheDir: options.cacheDir === false ? null : options.cacheDir === undefined ? defaultCacheDir(root) : resolve(root, options.cacheDir),
-			root,
-			runtime: options.runtime,
-			warn: message => logger === undefined ? console.warn(message) : logger.warn(message),
-			createProgram: options.createProgram,
-			loadRuntime: options.loadRuntime,
-		})
-		const devServer = server
-		const promise = cache.load(name, {
-			module: resolve(root, system.module),
+		if (!caches.has(from)) {
+			caches.set(from, createDocsCache({
+				cacheDir: options.cacheDir === false ? null : options.cacheDir === undefined ? defaultCacheDir(from) : resolve(from, options.cacheDir),
+				root: from,
+				runtime: options.runtime,
+				warn: message => logger === undefined ? console.warn(message) : logger.warn(message),
+				createProgram: options.createProgram,
+				loadRuntime: options.loadRuntime,
+			}))
+		}
+		const promise = caches.get(from)!.load(name, {
+			module: resolve(from, system.module),
 			export: system.export,
-			tsconfig: system.tsconfig === undefined ? undefined : resolve(root, system.tsconfig),
-			sourceTsconfig: system.sourceTsconfig === undefined ? undefined : resolve(root, system.sourceTsconfig),
+			tsconfig: system.tsconfig === undefined ? undefined : resolve(from, system.tsconfig),
+			sourceTsconfig: system.sourceTsconfig === undefined ? undefined : resolve(from, system.sourceTsconfig),
 		})
-			.then((result) => {
-				const watched = watchedFiles(result)
-				inputs.set(name, new Set(watched))
-				// Adding a file to a watcher that was closed meanwhile opens it again, and nothing closes it then.
-				if (devServer !== undefined && !isClosed(devServer)) {
-					// Vite watches its root itself. Only files that exist: a path that does not makes the watcher skip its
-					// directory, and no later change of any other file in it is noticed, whoever added that file.
-					const outside = result.files.filter(file => !isWithin(root, file))
-					const present = outside.filter(file => existsSync(file))
-					// It keeps the files of a directory that was moved, where they are now, until they are taken from it. Not
-					// before they are given to it again: the application may import them too.
-					devServer.watcher.unwatch(present.filter(file => [...reported.get(name) ?? []].some(directory => isWithin(directory, file))))
-					devServer.watcher.add(present)
-					if (serving) {
-						watchDirectories(name, devServer, [...outside.filter(file => !existsSync(file)), ...result.missing, ...result.absent], present)
-						if (reportsEarly)
-							reportEarlyChanges(name, devServer, [...result.files, ...[...result.missing, ...result.absent].filter(file => isWithin(root, file))])
-					}
-				}
-				return result
-			})
-			.finally(() => pending.delete(name))
-		pending.set(name, promise)
+			.finally(() => generating.delete(key))
+		generating.set(key, promise)
 		return promise
 	}
 
@@ -257,9 +371,6 @@ export function widgetDocs(options: WidgetDocsOptions): Plugin {
 			root = config.root
 			logger = config.logger
 			building = config.command === 'build'
-			serving = config.command === 'serve' && !config.isProduction && config.server.watch !== null
-			const { ignored, usePolling, awaitWriteFinish } = config.server.watch ?? {}
-			reportsEarly = !ignored && !usePolling && !awaitWriteFinish
 		},
 		resolveId(id) {
 			if (!id.startsWith(WIDGET_DOCS_PREFIX))
@@ -275,10 +386,11 @@ export function widgetDocs(options: WidgetDocsOptions): Plugin {
 			if (!id.startsWith(RESOLVED_PREFIX))
 				return null
 			const name = id.slice(RESOLVED_PREFIX.length)
-			const result = await load(name)
-			// In dev `load()` adds the files to Vite's watcher and `watchChange`/`handleHotUpdate` invalidate; in a watched
+			const session = sessionOf(this.environment)
+			const result = await (session === undefined ? generate(name, root) : session.load(name))
+			// In dev the session adds the files to Vite's watcher and `watchChange`/`handleHotUpdate` invalidate; in a watched
 			// build Rollup re-runs on these files. A hit reports the problems stored with the docs.
-			if (!serving) {
+			if (session?.watches !== true) {
 				// A dev server that watches nothing (`vitest run`) resolves these paths as imports: only files that exist.
 				for (const file of building ? watchedFiles(result) : result.files)
 					this.addWatchFile(file)
@@ -289,37 +401,24 @@ export function widgetDocs(options: WidgetDocsOptions): Plugin {
 			return `export default JSON.parse(${JSON.stringify(JSON.stringify(docs))})\n`
 		},
 		configureServer(devServer) {
-			server = devServer
+			closeSessions()
+			const from = devServer.config.root
+			sessions.set(devServer.watcher, createSession(devServer, name => generate(name, from)))
 		},
 		// Runs for every watched change, with or without HMR, and for created and deleted files (`handleHotUpdate`
 		// only sees edits, and only with HMR on).
 		watchChange(id) {
-			if (server === undefined)
-				return
-			const file = resolve(id)
-			for (const [name, files] of inputs) {
-				unreported.get(name)
-					?.delete(file)
-				if (files.has(file))
-					invalidate(server, name)
-			}
+			sessionOf(this.environment)
+				?.onChange(resolve(id))
 		},
 		closeBundle() {
-			// A restarted server is there before the one it replaces is closed.
-			for (const [name, { devServer, watchers }] of directories) {
-				if (isClosed(devServer)) {
-					closeAll(watchers)
-					directories.delete(name)
-				}
-			}
+			closeSessions()
 		},
 		handleHotUpdate(context: HmrContext) {
-			const file = resolve(context.file)
 			const affected: ModuleNode[] = []
-			for (const [name, files] of inputs) {
-				if (!files.has(file))
-					continue
-				const module = context.server.moduleGraph.getModuleById(`${RESOLVED_PREFIX}${name}`)
+			for (const id of sessions.get(context.server.watcher)
+				?.idsOf(resolve(context.file)) ?? []) {
+				const module = context.server.moduleGraph.getModuleById(id)
 				if (module !== undefined) {
 					context.server.moduleGraph.invalidateModule(module)
 					affected.push(module)

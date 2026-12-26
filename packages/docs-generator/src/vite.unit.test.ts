@@ -1174,7 +1174,7 @@ describe('the watchers of widgetDocs in a dev server', () => {
 			server: { middlewareMode: true, hmr: false, ws: false, ...(ignored === undefined ? {} : { watch: { ignored: [ignored] } }) },
 			plugins,
 		})
-		const plugins: Plugin[] = [
+		const createPlugins = (): Plugin[] => [
 			widgetDocs({ systems: { badge: { ...system } }, cacheDir: false, ...(loadRuntime === undefined ? { runtime: false } : { loadRuntime }) }),
 			{
 				name: 'on-loaded',
@@ -1184,13 +1184,14 @@ describe('the watchers of widgetDocs in a dev server', () => {
 				},
 			},
 		]
+		const plugins = createPlugins()
 		const server = await createDevServer(plugins)
 		const fields = async (): Promise<string[]> => {
 			const { default: docs } = await server.ssrLoadModule('virtual:widget-docs/badge') as { default: WidgetDocs }
 			return Object.keys(docs.types.Size?.fields ?? {})
 		}
 		const invalidated = vi.spyOn(server.environments.ssr.moduleGraph, 'invalidateModule')
-		return { directory, server, fields, invalidated, createSecondServer: () => createDevServer(plugins) }
+		return { directory, server, fields, invalidated, createSecondServer: (isShared = true) => createDevServer(isShared ? plugins : createPlugins()) }
 	}
 	const settle = (): Promise<void> => new Promise(resolveTimer => setTimeout(resolveTimer, 500))
 
@@ -1321,6 +1322,38 @@ describe('the watchers of widgetDocs in a dev server', () => {
 				expect(Object.keys(later.types.Size!.fields!))
 					.toEqual(['second'])
 			}, { timeout: 20_000, interval: 100 })
+		}
+		finally {
+			await server.close()
+			await second.close()
+		}
+	}, 120_000)
+
+	// Two applications in one process, or a client and a server build.
+	it.each([true, false])('let every server see an edit after a directory was replaced (one plugin object for both: %s)', async (isShared) => {
+		const { directory, server, fields, createSecondServer } = await serveOutside(undefined, undefined, '**/unrelated/**')
+		const second = await createSecondServer(isShared)
+		const both = async (): Promise<string[][]> => {
+			const { default: docs } = await second.ssrLoadModule('virtual:widget-docs/badge') as { default: WidgetDocs }
+			return [await fields(), Object.keys(docs.types.Size!.fields!)]
+		}
+		const expectBoth = async (field: string): Promise<void> => {
+			await vi.waitFor(async () => expect(await both())
+				.toEqual([[field], [field]]), { timeout: 20_000, interval: 100 })
+		}
+		try {
+			await expectBoth('first')
+			await settle()
+			mkdirSync(join(directory, 'new'))
+			writeFileSync(join(directory, 'new/index.ts'), 'export interface Size {\n\tmoved?: string\n}\n')
+			renameSync(join(directory, 'size'), join(directory, 'old'))
+			renameSync(join(directory, 'new'), join(directory, 'size'))
+			await expectBoth('moved')
+			for (const field of ['edited', 'again']) {
+				await settle()
+				writeFileSync(join(directory, 'size/index.ts'), `export interface Size {\n\t${field}?: string\n}\n`)
+				await expectBoth(field)
+			}
 		}
 		finally {
 			await server.close()
