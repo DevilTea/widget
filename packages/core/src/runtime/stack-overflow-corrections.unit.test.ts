@@ -126,19 +126,19 @@ describe('an overflow that a deep read left behind', () => {
 		}
 	})
 
-	it.each([false, true])('is corrected before the next watcher runs, also when another one was before (%s)', (hasOther) => {
+	it.each([[1, false], [1, true], [2, false], [3, false]])('is corrected before the next watcher runs after %i that read deep, also when another overflow was before (%s)', (count, hasOther) => {
 		const copied: unknown[] = []
 		const { widget } = createHost({
 			states: ['input'],
 			properties: { low, caught, other: property(['state.input'], read => control.deep ? (() => { throw engineOverflow })() : read('state.input')) },
 			watchers: {
-				first: {
+				...Object.fromEntries(Array.from({ length: count }, (_, index) => [`deep${index}`, {
 					description: undocumented,
 					registerDeps: ({ dep }: any) => ({ input: dep.self.state.get('input'), caught: dep.self.properties.get('caught') }),
 					on: ({ deps }: any) => [deps.input],
 					execute: ({ deps }: any) => void deeply(() => deps.caught()),
-				},
-				second: {
+				}])),
+				last: {
 					description: undocumented,
 					registerDeps: ({ dep }: any) => ({ caught: dep.self.properties.get('caught') }),
 					on: ({ deps }: any) => [deps.caught],

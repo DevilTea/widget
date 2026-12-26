@@ -14,7 +14,7 @@ import type { WidgetId, WidgetMemberKey } from '../types'
 import type { RuntimeContext } from './context'
 import { signal } from 'alien-signals'
 import { EMPTY_DIAGNOSTICS } from '../diagnostic'
-import { createTrackedSubscription, endInvocationBatch, hostCall, invokeListenerIsolated, isRuntimeIdle, MAX_NOTIFICATIONS_PER_CALL, readUntracked, reportListenerLimit, runRuntimeWrite, startInvocationBatch, writeDiagnostics } from './adapter'
+import { createTrackedSubscription, endInvocationBatch, hostCall, invokeListenerIsolated, isRuntimeIdle, MAX_NOTIFICATIONS_PER_CALL, noteDiagnosticsRead, readUntracked, reportListenerLimit, runRuntimeWrite, startInvocationBatch, writeDeferringFlush, writeDiagnostics } from './adapter'
 import { createOperationCollector } from './collector'
 import { callbackScope } from './context'
 import { buildDefaultStateValidationDiagnostic, buildStateValidationDiagnostic, freezeDiagnosticSnapshot } from './diagnostics'
@@ -281,8 +281,18 @@ function publishInspectionSnapshot(s: StateCell, value: unknown): void {
 		reportLimitedListeners()
 }
 
+/** How many writes of a State are in progress, each until its change is published. */
+let writesInProgress = 0
+
+/** The States that were published during the outermost of them; a write that starts takes its own State out. */
+let publishedMeanwhile: Set<StateCell> | null = null
+
 /** What follows a changed value, once its diagnostic snapshot is committed too. */
 function publishChange(s: StateCell, value: unknown): void {
+	if (writesInProgress !== 0) {
+		publishedMeanwhile ??= new Set()
+		publishedMeanwhile.add(s)
+	}
 	if (s.triggers !== null && s.context.watchers !== null)
 		s.context.watchers.mark(s.triggers)
 	publishInspectionSnapshot(s, value)
@@ -291,11 +301,16 @@ function publishChange(s: StateCell, value: unknown): void {
 function commitDiagnostics(s: StateCell, next: readonly RuntimeStateDiagnostic[]): void {
 	if (next === s.committedDiagnostics)
 		return
-	writeDiagnostics(s.context, s.diagnostics, () => {
+	const write = (): void => {
 		s.committedDiagnostics = next
 		s.diagnostics(next)
 		s.onDiagnosticsCommitted()
-	})
+	}
+	// Outside an evaluation the end of the batch also delivers what a listener has written before, observed or not.
+	if (hostCall.evaluating === 0)
+		writeDeferringFlush(write)
+	else
+		writeDiagnostics(s.context, s.diagnostics, write)
 }
 
 /**
@@ -374,9 +389,29 @@ function attemptSetUnmarked(s: StateCell, candidate: unknown): ExecutionResult<u
 	// looser change detector. Untracked: a `compute` or an effect that writes a State would depend on it, so that its own
 	// write makes it run again.
 	const previous = readUntracked(s.value)
-	writeStateValue(s, candidate, previous)
-	commitDiagnostics(s, EMPTY_DIAGNOSTICS)
-	if (candidate !== previous)
+	if (candidate === previous) {
+		writeStateValue(s, candidate, previous)
+		commitDiagnostics(s, EMPTY_DIAGNOSTICS)
+		return { ok: true, value: candidate }
+	}
+	let isSuperseded = false
+	const outer = writesInProgress
+	writesInProgress = outer + 1
+	try {
+		if (publishedMeanwhile !== null)
+			publishedMeanwhile.delete(s)
+		writeStateValue(s, candidate, previous)
+		commitDiagnostics(s, EMPTY_DIAGNOSTICS)
+		// Whoever heard of the value first may have written another one, which is published already.
+		if (publishedMeanwhile !== null)
+			isSuperseded = publishedMeanwhile.has(s)
+	}
+	finally {
+		writesInProgress = outer
+		if (outer === 0)
+			publishedMeanwhile = null
+	}
+	if (!isSuperseded)
 		publishChange(s, candidate)
 	return { ok: true, value: candidate }
 }
@@ -432,10 +467,12 @@ function createPublicState(s: StateCell): RuntimeState<unknown> {
 		},
 		getDiagnostics() {
 			s.context.assertActive()
+			noteDiagnosticsRead(s.context)
 			return s.diagnostics()
 		},
 		subscribeDiagnostics(listener) {
 			s.context.assertActive()
+			s.context.areDiagnosticsObserved = true
 			return createTrackedSubscription(s.context, s.diagnostics, listener, 'the diagnostics of State', s)
 		},
 	}

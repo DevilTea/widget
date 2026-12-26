@@ -392,6 +392,7 @@ export const hostCall = {
 	rereadInEffect: false,
 	written: null as Set<StatePrimitive> | null,
 	isFlushEvaluation: false,
+	isReadingTrigger: false,
 }
 
 /**
@@ -1139,13 +1140,18 @@ export function writeDiagnostics(context: RuntimeContext, diagnostics: () => unk
 /** The nodes of the signals that {@link hasSubscriber} was asked about. */
 const signalNodes = new WeakMap<() => unknown, AlienNode>()
 
-export function hasSubscriber(signal: () => unknown): boolean {
+/** See {@link nodeOfSignal}, which reads the signal the first time. */
+export function knownNodeOf(signal: () => unknown): AlienNode {
 	let node = signalNodes.get(signal)
 	if (node === undefined) {
 		node = nodeOfSignal(signal) as AlienNode
 		signalNodes.set(signal, node)
 	}
-	return node.subs !== undefined
+	return node
+}
+
+export function hasSubscriber(signal: () => unknown): boolean {
+	return knownNodeOf(signal).subs !== undefined
 }
 
 /** Called before diagnostics are read, for {@link writeDiagnostics}: until something has observed any, nothing does. */

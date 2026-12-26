@@ -319,6 +319,8 @@ export class WatcherScheduler {
 			return entry.state.get(operation.key)!.value()
 		if (operation.type !== 'property-get')
 			throw new Error(`widget-core: internal error — a ${operation.type} dependency reached the triggers of a watcher.`)
+		const { isReadingTrigger } = hostCall
+		hostCall.isReadingTrigger = true
 		try {
 			const result = entry.properties.get(operation.name)!.getResult()
 			this.reported[index]![position] = NONE
@@ -332,6 +334,9 @@ export class WatcherScheduler {
 				reportTrackedReadException(error)
 			}
 			return FAILED
+		}
+		finally {
+			hostCall.isReadingTrigger = isReadingTrigger
 		}
 	}
 

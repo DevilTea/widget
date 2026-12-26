@@ -2618,7 +2618,8 @@ a State, Core therefore makes the overflowed Properties of that Runtime stale on
 more before a watcher's triggers are read, and before the call returns it evaluates
 those again that a subscriber waits for, itself or through other Properties. The call
 has no more stack than there, so watchers and subscribers get what a shallower read
-gives, also when a listener or a watcher had read it deep in a recursion. That can fail
+gives, also when a listener or a watcher had read it deep in a recursion. A subscriber can
+hear of what the `compute` made of that overflow first, and of the right value right after. That can fail
 for a `compute` that itself reads another Property deep in a recursion: each time
 that one is evaluated again there, it can overflow once more, and after a few rounds
 Core keeps what the `compute` made of the overflow. When no
@@ -3354,7 +3355,8 @@ widgetInspection.getEvent('change')
 - Retained facts start at Runtime creation, independent of whether/when
   `inspectRuntime()` is first called. State inspection reflects the current
   authoritative value, publishing a fresh `{ value }` snapshot only when a
-  write actually changes it (a rejected write publishes nothing). Property
+  write actually changes it (a rejected write publishes nothing). When a subscriber
+  that hears of a write first sets another value, only the last value is published. Property
   inspection starts `{ status: 'never-evaluated' }` and publishes a fresh
   `{ status: 'completed', result }` on every naturally completed evaluation
   attempt (ok or semantic failure) — two equal completions still notify
@@ -3465,14 +3467,14 @@ effects and subscribers can then keep an old value, and `get()` can return one, 
 after later writes of that `signal`, when:
 
 - the evaluation changes the diagnostics of a Property, or of a Method that a `compute`
-  calls, while a listener is subscribed to them or an effect reads them, alone or as
-  part of the diagnostics of the widget or the Runtime;
+  calls, while a listener is subscribed to them, or an effect or a `computed` of your own
+  has read them, alone or as part of the diagnostics of the widget or the Runtime;
 - an inspection listener of a Property that is evaluated there does more than read
   States: it reads other Properties, calls a Method or writes;
-- a `compute` that is evaluated there creates a Runtime, subscribes to it and writes it;
+- a `compute` that is evaluated there creates a Runtime, subscribes to it or reads it, and writes it then;
 - a listener of a Property that is notified there writes a State or calls a Method, and
   that comes back to the Property, for example through another listener that writes;
-- a `computed` of your own calls a Method, also one that only reads;
+- a `computed` of your own calls a Method, also one that only reads, `loadState()` or `resetState()`;
 - a Property below overflowed the stack.
 
 A listener that runs there must not end another subscription either, or the write of the

@@ -10,7 +10,7 @@
  */
 
 import type { DedupeDescriptor } from './collector'
-import type { ThrownProperty } from './overflow'
+import type { StaleRecord, ThrownProperty } from './overflow'
 import type { WatcherScheduler } from './watchers'
 import { WidgetSystemRuntimeDisposedError } from '../diagnostic'
 import { invokeListenerIsolated } from './adapter'
@@ -115,12 +115,12 @@ export interface RuntimeContext {
 	writtenIn: number
 	/** How often the overflowed Properties were evaluated again at the end of an operation since then. */
 	remarks: number
-	/** Whether they were marked for a watcher since then. */
-	isMarkedForWatcher: boolean
 	/** Whether `writeStates` is running, which marks them once for all it writes. */
 	isWritingMany: boolean
 	/** Whether a subscriber, an effect or a computed has ever read diagnostics of this Runtime (see `writeDiagnostics` in `./adapter`). */
 	areDiagnosticsObserved: boolean
+	/** The stale computeds that had no effect above them (see `keepAboveInReach` in `./overflow`). */
+	unobserved: WeakMap<object, StaleRecord> | null
 	/** The signal that every commit of diagnostics changes (see `./aggregate`). */
 	diagnosticsRevision: (() => number) | null
 	/** The next Runtime of `hostCall.unheard` (see `./overflow`); `undefined` while this one is not in that list. */
@@ -163,9 +163,9 @@ export function createRuntimeContext(): RuntimeContext {
 		thrown: null,
 		writtenIn: 0,
 		remarks: 0,
-		isMarkedForWatcher: false,
 		isWritingMany: false,
 		areDiagnosticsObserved: false,
+		unobserved: null,
 		diagnosticsRevision: null,
 		nextUnheard: undefined,
 

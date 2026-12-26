@@ -1175,8 +1175,8 @@ function bindPropertyFunctions(p: PropertyCell): void {
 					hostCall.evaluateAgain = evaluateOverflowAgain as (p: ThrownProperty) => void
 					hostCall.hasLeftover = true
 				}
-				// For the watchers once only until another write, or one that always overflows would let them run for ever.
-				if (!keepsLinks || (p.context.remarks === 0 && !p.context.isMarkedForWatcher))
+				// Not where a trigger is read: nothing is evaluated with more stack than there.
+				if (!hostCall.isReadingTrigger)
 					hostCall.hasNewUnheard = true
 			}
 			// Not one less: a deeper evaluation may have had no stack left to do this.

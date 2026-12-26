@@ -7,7 +7,7 @@
 import type { RuntimeContext } from './context'
 import type { StatePrimitive } from './state'
 import { computed, effect, getActiveSub, getBatchDepth, setActiveSub, signal, startBatch } from 'alien-signals'
-import { endBatchDeferringFlush, hasSubscriber, hostCall, isEngineStackOverflow, writeDeferringFlush } from './adapter'
+import { endBatchDeferringFlush, hasSubscriber, hostCall, isEngineStackOverflow, knownNodeOf, writeDeferringFlush } from './adapter'
 
 export const computeExceptionKey: unique symbol = Symbol('@deviltea/widget-core:compute-exception')
 
@@ -74,7 +74,6 @@ export function writeStateValue(s: StatePrimitive, value: unknown, previous: unk
 	hostCall.idleRounds = 0
 	s.context.writtenIn = hostCall.number
 	s.context.remarks = 0
-	s.context.isMarkedForWatcher = false
 	// In a `compute`, which writes only States of a Runtime that it created: an open level would run the other effects of a
 	// flush in the middle of it (see `writeDiagnostics`), and is needed only to hold back what the write itself notifies.
 	if (hostCall.evaluating !== 0 && getBatchDepth() === 0 && hasSubscriber(s.value))
@@ -108,6 +107,8 @@ export function writeStateValue(s: StatePrimitive, value: unknown, previous: unk
 function noteWritten(s: StatePrimitive): void {
 	hostCall.written ??= new Set()
 	hostCall.written.add(s)
+	// Now, since it is up to date: finding the node of one that was written would read it.
+	knownNodeOf(s.value)
 	hostCall.hasLeftover = true
 }
 
@@ -281,10 +282,8 @@ export function retryUnheard(marked: Set<ThrownProperty> | null): void {
  */
 export function markUnheardForWatcher(): void {
 	hostCall.hasNewUnheard = false
-	for (let context = hostCall.unheard; context; context = context.nextUnheard!) {
-		context.isMarkedForWatcher = true
+	for (let context = hostCall.unheard; context; context = context.nextUnheard!)
 		markOverflowedStale(context)
-	}
 }
 
 /** How often the overflowed Properties of a Runtime are evaluated once more at the end of an operation for one write. */
@@ -481,51 +480,103 @@ export function nodeOfSignal(read: () => unknown): AlienNode {
 	return node!
 }
 
-/** The computeds that {@link keepAboveInReach} found stale with no effect above them, each with the version of its last evaluation. */
-const unobserved = new WeakMap<AlienNode, number>()
+/** The reason of a computed that alien-signals evaluates in any case when it is read next. */
+const WRITTEN = Symbol('written')
+
+/**
+ * A computed that {@link keepAboveInReach} found stale, with the version of its last evaluation, and what made it stale:
+ * another computed, or a write of what it reads itself (`null` when that is not known).
+ */
+export interface StaleRecord {
+	readonly node: AlienNode
+	readonly version: number | undefined
+	readonly cause: StaleRecord | typeof WRITTEN | null
+}
+
+/**
+ * Whether the computed of `record` has been stale ever since. Its version alone does not say so: alien-signals can check it,
+ * find that nothing it depends on has changed, and take it for up to date without an evaluation. But then it has evaluated
+ * one of those below it, through which the write came.
+ */
+function isStillStale(record: StaleRecord): boolean {
+	let cause: StaleRecord['cause'] = record
+	while (cause !== null && cause !== WRITTEN) {
+		if (cause.node.deps?.version !== cause.version)
+			return false
+		cause = cause.cause
+	}
+	return cause === WRITTEN
+}
+
+/**
+ * Whether `sub` is evaluated when it is read next, because of a write of the signal `dep`, which it reads. Every write here
+ * is another value than the last one that was read, and a read of the signal marks `sub` `Dirty`.
+ */
+function causeBy(dep: AlienNode | undefined, sub: AlienNode): typeof WRITTEN | null {
+	return dep !== undefined && ((dep.flags | sub.flags) & ALIEN_DIRTY) !== 0 ? WRITTEN : null
+}
 
 /**
  * Called when Properties were marked, or the States `written` changed, while an effect or a computed, which can be one of the host, runs and may have read
  * them: alien-signals queues neither for that, and passes no later write through a computed that is stale, unless it is
  * `Recursed`. A write that arrives there by two ways, and a second write, takes that away again. So every stale computed above
  * them is marked here, or the effect would hear of no later write until something else reads them. From below, since the
- * effect may read any number of others.
+ * effect may read any number of others. A write also marks every overflowed Property of its Runtime.
  *
- * Nothing is marked when no effect, and no computed that is evaluated, is above. What is stale stays so until it is evaluated, and nothing can come to depend
- * on it without that, so the next walk ends there: an effect that only writes, one State after another, would otherwise walk
+ * Nothing is marked when no effect, and no computed that is evaluated, is above. Nothing can come to depend on a computed, or on what is above it,
+ * while it stays stale, so the next walk ends there (see {@link isStillStale}): an effect that only writes, one State after another, would otherwise walk
  * through all that is above them each time.
  */
 export function keepAboveInReach(marked: Set<ThrownProperty> | null, written: Set<StatePrimitive> | null): void {
-	const stale: AlienNode[] = []
+	const stale: { record: StaleRecord, context: RuntimeContext }[] = []
 	let isNeeded = false
 	const seen = new Set<AlienNode>()
-	const waiting: AlienNode[] = []
+	// First in, first out: the shortest way from below, which {@link isStillStale} follows back.
+	const waiting: { node: AlienNode, cause: StaleRecord['cause'], context: RuntimeContext }[] = []
+	const contexts = new Set<RuntimeContext>()
 	for (const s of written ?? []) {
-		for (let link = nodeOfSignal(s.value).subs; link !== undefined; link = link.nextSub)
-			waiting.push(link.sub)
+		const { context } = s
+		contexts.add(context)
+		const node = knownNodeOf(s.value) as AlienNode
+		for (let link = node.subs; link !== undefined; link = link.nextSub)
+			waiting.push({ node: link.sub, cause: causeBy(node, link.sub), context })
 	}
-	for (const { currentNode } of marked ?? []) {
-		if (currentNode !== null)
-			waiting.push(currentNode as AlienNode)
+	const startAt = (p: ThrownProperty): void => {
+		const node = p.currentNode as AlienNode | null
+		// An evaluation reads its `retrySignal` first.
+		if (node !== null)
+			waiting.push({ node, cause: causeBy(node.deps?.dep, node), context: p.context })
 	}
-	for (let node = waiting.pop(); node !== undefined; node = waiting.pop()) {
+	for (const context of contexts) {
+		for (let p = context.thrown as ThrownProperty | null | undefined; p; p = p.nextThrown)
+			startAt(p)
+	}
+	marked?.forEach(startAt)
+	for (let index = 0; index < waiting.length; index++) {
+		const { node, cause, context } = waiting[index]!
 		if ((node.flags & ALIEN_MUTABLE) === 0 || (node.flags & ALIEN_RECURSED_CHECK) !== 0)
 			isNeeded = true
 		if ((node.flags & ALIEN_MUTABLE) === 0 || seen.has(node))
 			continue
 		seen.add(node)
+		let record: StaleRecord | null = null
 		if ((node.flags & ALIEN_STALE) !== 0) {
-			if ((node.flags & ALIEN_RECURSED) === 0 && unobserved.get(node) === node.deps?.version)
+			const known = context.unobserved?.get(node)
+			if (known !== undefined && isStillStale(known))
 				continue
-			stale.push(node)
+			record = { node, version: node.deps?.version, cause }
+			stale.push({ record, context })
 		}
 		for (let link = node.subs; link !== undefined; link = link.nextSub)
-			waiting.push(link.sub)
+			waiting.push({ node: link.sub, cause: record, context })
 	}
-	for (const node of stale) {
-		if (isNeeded)
-			node.flags |= ALIEN_RECURSED
-		else
-			unobserved.set(node, node.deps?.version ?? 0)
+	if (isNeeded) {
+		for (const { record } of stale)
+			record.node.flags |= ALIEN_RECURSED
+		return
+	}
+	for (const { record, context } of stale) {
+		context.unobserved ??= new WeakMap()
+		context.unobserved.set(record.node, record)
 	}
 }
