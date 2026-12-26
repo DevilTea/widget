@@ -8,7 +8,7 @@
  * that names `Types`.
  */
 
-import type { Capability, EventIr, MemberIr, MethodIr, NamedType, PluginIr, ReasonIr, RuntimeFacts, Shape, ShapeProperty, SlotIr, StateIr, SystemIr } from './ir'
+import type { Capability, EventIr, MemberIr, MethodIr, NamedType, PluginIr, PositionIr, ReasonIr, RuntimeFacts, Shape, ShapeProperty, SlotIr, StateIr, SystemIr } from './ir'
 import { dirname, relative, resolve } from 'node:path'
 import process from 'node:process'
 import ts from 'typescript'
@@ -260,11 +260,13 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 	// In the scope of a library file there are only global names.
 	const libraryFile = program.getSourceFiles()
 		.find(file => program.isSourceFileDefaultLibrary(file))
-	const errorSymbol = libraryFile === undefined
-		? undefined
-		: checker.getSymbolsInScope(libraryFile, ts.SymbolFlags.Interface)
-				.find(symbol => symbol.name === 'Error')
-	const errorType = errorSymbol === undefined ? undefined : checker.getDeclaredTypeOfSymbol(errorSymbol)
+	const globalInterfaces = libraryFile === undefined ? [] : checker.getSymbolsInScope(libraryFile, ts.SymbolFlags.Interface)
+	const globalType = (name: string): ts.Type | undefined => {
+		const symbol = globalInterfaces.find(candidate => candidate.name === name)
+		return symbol === undefined ? undefined : checker.getDeclaredTypeOfSymbol(symbol)
+	}
+	const errorType = globalType('Error')
+	const functionType = globalType('Function')
 
 	/**
 	 * The built-in objects, as Core lists them: the members of the type `BuiltInLeaf` of its `docs.ts`. It is not exported,
@@ -290,6 +292,7 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 		builtInObjects ??= readBuiltInObjects()
 		return builtInObjects.some(target => checker.isTypeAssignableTo(type, target))
 			|| (errorType !== undefined && type.getProperty('stack') !== undefined && checker.isTypeAssignableTo(type, errorType))
+			|| (functionType !== undefined && checker.isTypeAssignableTo(type, functionType) && checker.isTypeAssignableTo(functionType, type))
 	}
 
 	function baseTypesOf(type: ts.Type): readonly ts.Type[] {
@@ -361,8 +364,8 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 		if (checker.isTupleType(type)) {
 			const elements = checker.getTypeArguments(type as ts.TypeReference)
 				.map(element => shapeOf(element, depth + 1))
-			// The empty tuple has no elements, and a schema needs a type for the items.
-			return { kind: 'array', items: elements.length === 0 ? { kind: 'unknown' } : elements.length === 1 ? elements[0]! : { kind: 'union', members: elements } }
+			// The empty tuple has items of no type: a union without members (see `isEmptyTuple` in `schema.ts`).
+			return { kind: 'array', items: elements.length === 1 ? elements[0]! : { kind: 'union', members: elements } }
 		}
 		if (checker.isArrayType(type))
 			return { kind: 'array', items: shapeOf(checker.getTypeArguments(type as ts.TypeReference)[0]!, depth + 1) }
@@ -453,13 +456,22 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 	 * `null` when the annotation is not the property's type (an instantiated generic member, for example).
 	 */
 	function writtenShape(property: ts.Symbol, type: ts.Type, depth: number): Shape | null {
-		const declaration = property.valueDeclaration
-		if (declaration === undefined || !(ts.isPropertySignature(declaration) || ts.isPropertyDeclaration(declaration)) || declaration.type === undefined)
+		return shapeOfAnnotation(annotationOf(property), type, depth, (property.flags & ts.SymbolFlags.Optional) !== 0)
+	}
+
+	function annotationOf({ valueDeclaration }: ts.Symbol): ts.TypeNode | undefined {
+		return valueDeclaration !== undefined && (ts.isPropertySignature(valueDeclaration) || ts.isPropertyDeclaration(valueDeclaration) || ts.isParameter(valueDeclaration))
+			? valueDeclaration.type
+			: undefined
+	}
+
+	/** {@link writtenShape} for the annotation of anything that has the type `type`. */
+	function shapeOfAnnotation(node: ts.TypeNode | undefined, type: ts.Type, depth: number, isOptional = false): Shape | null {
+		if (node === undefined)
 			return null
-		let node: ts.TypeNode = declaration.type
 		while (ts.isParenthesizedTypeNode(node))
 			node = node.type
-		if (!ts.isUnionTypeNode(node) && !(property.flags & ts.SymbolFlags.Optional))
+		if (!ts.isUnionTypeNode(node) && !isOptional)
 			return null
 		const written = withoutUndefined(checker.getTypeFromTypeNode(node))
 		const actual = withoutUndefined(type)
@@ -640,9 +652,9 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 			throw new Error(`Cannot read the plugin type and Interfaces of ${textOf(pluginType)}: expected WidgetPlugin<'Literal', Interfaces>.`)
 		const type = (typeArgument as ts.StringLiteralType).value
 		const refs = new Set<string>()
-		const track = (memberType: ts.Type): Shape => {
+		const track = (memberType: ts.Type, annotation?: ts.TypeNode): Shape => {
 			walk = createWalk()
-			const shape = shapeOf(memberType)
+			const shape = shapeOfAnnotation(annotation, memberType, 0, true) ?? shapeOf(memberType)
 			while (waiting.length > 0)
 				waiting.pop()!()
 			addTypeNames(shape, refs)
@@ -650,6 +662,27 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 			for (const name of refs)
 				addTypeNames(types[name]!.shape, refs)
 			return shape
+		}
+		/** The positions of a tuple; `node` is its annotation, for the elements that have no label. */
+		const positionsOf = (tuple: ts.Type, node: ts.TypeNode | undefined): PositionIr<{ label: string | null, optional: boolean }>[] => {
+			const { labeledElementDeclarations: labels, elementFlags } = (tuple as ts.TupleTypeReference).target
+			const elements = node !== undefined && ts.isTupleTypeNode(node) ? node.elements : undefined
+			return checker.getTypeArguments(tuple as ts.TypeReference)
+				.map((element, index) => {
+					const label = labels?.[index]
+					const flags = elementFlags[index]!
+					const isRest = (flags & ts.ElementFlags.Rest) !== 0
+					const text = textOf(element)
+					const shape = track(element, isRest ? undefined : label?.type ?? elements?.[index])
+					return {
+						label: label === undefined ? null : label.name.getText(),
+						typeText: isRest ? `${/^[\w.]+$/.test(text) ? text : `(${text})`}[]` : text,
+						optional: (flags & ts.ElementFlags.Optional) !== 0,
+						shape: isRest ? { kind: 'array', items: shape } : shape,
+						doc: '',
+						...(isRest ? { rest: true as const } : {}),
+					}
+				})
 		}
 		const interfacesSymbol = interfaces.aliasSymbol ?? interfaces.getSymbol()
 		const plugin: PluginIr = {
@@ -702,28 +735,35 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 		}
 
 		plugin.state = (membersOf(interfaces, 'state') ?? []).map(({ symbol, type: memberType }): StateIr => {
-			return { name: symbol.name, typeText: textOf(memberType), shape: track(memberType), doc: emptyDoc(), authorWritable: null }
+			return { name: symbol.name, typeText: textOf(memberType), shape: track(memberType, annotationOf(symbol)), doc: emptyDoc(), authorWritable: null }
 		})
 		plugin.properties = (membersOf(interfaces, 'properties') ?? []).map(({ symbol, type: memberType }): MemberIr => {
-			return { name: symbol.name, typeText: textOf(memberType), shape: track(memberType), doc: emptyDoc() }
+			return { name: symbol.name, typeText: textOf(memberType), shape: track(memberType, annotationOf(symbol)), doc: emptyDoc() }
 		})
 		plugin.methods = (membersOf(interfaces, 'methods') ?? []).map(({ symbol, type: memberType }): MethodIr => {
 			const signature = checker.getSignaturesOfType(memberType, ts.SignatureKind.Call)[0]
 			if (signature === undefined)
 				throw new Error(`${type}.methods.${symbol.name} is not callable.`)
 			const params = signature.getParameters()
-				.map((parameter) => {
+				.flatMap((parameter): MethodIr['params'] => {
 					const parameterType = checker.getTypeOfSymbol(parameter)
 					const declaration = parameter.valueDeclaration
-					const optional = declaration !== undefined && ts.isParameter(declaration) && checker.isOptionalParameter(declaration)
-					return { name: parameter.name, typeText: textOf(parameterType), optional, doc: '', shape: track(parameterType) }
+					const isParameter = declaration !== undefined && ts.isParameter(declaration)
+					if (isParameter && declaration.dotDotDotToken !== undefined) {
+						if (checker.isTupleType(parameterType)) {
+							return positionsOf(parameterType, undefined)
+								.map(({ label, optional, ...position }, index) => ({ name: label ?? `${parameter.name}_${index}`, optional, ...position }))
+						}
+						return [{ name: parameter.name, typeText: textOf(parameterType), optional: false, doc: '', shape: track(parameterType), rest: true }]
+					}
+					return [{ name: parameter.name, typeText: textOf(parameterType), optional: isParameter && checker.isOptionalParameter(declaration), doc: '', shape: track(parameterType, annotationOf(parameter)) }]
 				})
 			const returnType = signature.getReturnType()
-			const returnShape = track(returnType)
+			const returnShape = track(returnType, signature.getDeclaration()?.type)
 			const returnText = textOf(returnType)
 			return {
 				name: symbol.name,
-				signature: `${symbol.name}(${params.map(param => `${param.name}${param.optional ? '?' : ''}: ${param.typeText}`)
+				signature: `${symbol.name}(${params.map(param => `${param.rest === true ? '...' : ''}${param.name}${param.optional ? '?' : ''}: ${param.typeText}`)
 					.join(', ')}): ${returnText}`,
 				params,
 				returnText,
@@ -734,21 +774,19 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 		})
 		plugin.watchers = (membersOf(interfaces, 'watchers') ?? []).map(({ symbol }) => ({ name: symbol.name, doc: emptyDoc() }))
 		plugin.events = (membersOf(interfaces, 'events') ?? []).map(({ symbol, type: memberType }): EventIr => {
-			const elements = checker.isTupleType(memberType) ? checker.getTypeArguments(memberType as ts.TypeReference) : []
-			const labels = checker.isTupleType(memberType) ? (memberType as ts.TupleTypeReference).target.labeledElementDeclarations : undefined
 			return {
 				name: symbol.name,
-				payload: elements.map((element, index) => {
-					const label = labels?.[index]
-					return { label: label === undefined ? null : label.name.getText(), typeText: textOf(element), shape: track(element), doc: '' }
-				}),
+				payload: checker.isTupleType(memberType)
+					? positionsOf(memberType, annotationOf(symbol))
+							.map(({ optional: _optional, ...position }) => position)
+					: [],
 				doc: emptyDoc(),
 			}
 		})
 		const reasons = membersOf(interfaces, 'reasons')
 		if (reasons !== null) {
 			plugin.reasons = reasons.map(({ symbol, type: memberType }): ReasonIr => {
-				const payload = (memberType.flags & ts.TypeFlags.Void) !== 0 ? null : { typeText: textOf(memberType), shape: track(memberType) }
+				const payload = (memberType.flags & ts.TypeFlags.Void) !== 0 ? null : { typeText: textOf(memberType), shape: track(memberType, annotationOf(symbol)) }
 				return { name: symbol.name, payload, doc: emptyDoc() }
 			})
 		}

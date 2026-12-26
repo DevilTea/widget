@@ -97,6 +97,11 @@ function literalEnum(members: readonly Shape[]): (string | number | boolean)[] |
 	return values
 }
 
+/** Whether an array shape is the empty tuple `[]`: no value fits its items, and a schema cannot say so in an `anyOf` or an `enum` without entries. */
+function isEmptyTuple(shape: Extract<Shape, { kind: 'array' }>): boolean {
+	return shape.items.kind === 'union' && shape.items.members.length === 0
+}
+
 function jsonTypeOf(value: string | number | boolean): string {
 	return typeof value === 'string' ? 'string' : typeof value === 'number' ? 'number' : 'boolean'
 }
@@ -140,7 +145,9 @@ function createFullShapeEmitter(ir: SystemIr, ref: (prefix: string, name: string
 			case 'literal':
 				return { const: shape.value }
 			case 'array':
-				return { type: 'array', items: withDoc(fullShape(shape.items), shape.itemsDoc) }
+				return isEmptyTuple(shape)
+					? { type: 'array', maxItems: 0 }
+					: { type: 'array', items: withDoc(fullShape(shape.items), shape.itemsDoc) }
 			case 'record':
 				return { type: 'object', additionalProperties: withDoc(fullShape(shape.value), shape.valuesDoc) }
 			case 'ref':
@@ -323,7 +330,10 @@ export function emitLlmSchema(ir: SystemIr): JsonSchema {
 			case 'literal':
 				return { type: jsonTypeOf(shape.value), const: shape.value }
 			case 'array':
-				return { type: 'array', items: withDoc(llmShape(shape.items), shape.itemsDoc) }
+				// The profile has no `maxItems`, and wants a type for the items.
+				return isEmptyTuple(shape)
+					? { type: 'array', items: { type: 'string' }, description: 'Always the empty list: [].' }
+					: { type: 'array', items: withDoc(llmShape(shape.items), shape.itemsDoc) }
 			case 'record':
 				return {
 					type: 'array',

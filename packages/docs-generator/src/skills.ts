@@ -171,7 +171,7 @@ function rendererReference(ir: SystemIr, plugin: PluginIr): string {
 	for (const method of plugin.methods) {
 		lines.push(`### \`${method.signature}\``, '', prose(method.doc))
 		for (const param of method.params)
-			lines.push(`- \`${param.name}${param.optional ? '?' : ''}: ${param.typeText}\`${param.doc === '' ? '' : `: ${oneLine(param.doc)}`}`)
+			lines.push(`- \`${param.rest === true ? '...' : ''}${param.name}${param.optional ? '?' : ''}: ${param.typeText}\`${param.doc === '' ? '' : `: ${oneLine(param.doc)}`}`)
 		lines.push(`- Returns \`${method.returnText}\`${method.returnsDoc === ''
 			? ''
 			: `: ${oneLine(method.returnsDoc)

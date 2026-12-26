@@ -449,21 +449,31 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 	 * the keys of every member).
 	 */
 	const projected = (node: DocsNode, shape: Shape): DocsNode => {
-		if (node.ref !== undefined)
-			return node
+		if (node.ref !== undefined) {
+			const { ref: _ref, ...plain } = node
+			return membersOf(shape)
+				.some(member => member.kind === 'ref' || member.kind === 'object' || member.kind === 'array' || member.kind === 'record')
+				? node
+				: plain
+		}
 		const { fields, items, values, ...rest } = node
 		if (fields === undefined && items === undefined && values === undefined)
 			return node
 		const parts = partsAt(shape)
 		const inside = (field: DocsNode | null, value: Shape): DocsNode | null => field === null ? null : projected(field, value)
+		// Of a list of strings beside one of objects: nothing in `items` is about the strings.
+		const element = (key: 'items' | 'values', docs: DocsNode | null | undefined, value: Shape | null): DocsNode => {
+			const own = docs === undefined || value === null ? undefined : inside(docs, value)
+			return own === undefined || (own !== null && Object.keys(own).length === 0) ? {} : { [key]: own }
+		}
 		const own = Object.entries(fields ?? {})
 			.filter(([key]) => parts.fields.has(key))
 		return {
 			...rest,
 			// A member without keys (a named array or dictionary) takes no `fields`.
 			...(fields === undefined || parts.fields.size === 0 ? {} : { fields: Object.fromEntries(own.map(([key, field]) => [key, inside(field, parts.fields.get(key)!)])) }),
-			...(items === undefined || parts.items === null ? {} : { items: inside(items, parts.items) }),
-			...(values === undefined || parts.values === null ? {} : { values: inside(values, parts.values) }),
+			...element('items', items, parts.items),
+			...element('values', values, parts.values),
 		}
 	}
 
@@ -604,14 +614,16 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 	}
 
 	/** One entry per position: the parameters of a Method, the payload of an Event. */
-	const applyPositions = <Position extends { shape: Shape }>(
+	const applyPositions = <Position extends { shape: Shape, doc: string, rest?: true }>(
 		docs: readonly (DocsNode | null)[] | undefined,
 		positions: readonly Position[],
 		site: Site,
 		waived: boolean,
 		plugin: PluginDocsData,
-		set: (position: Position, text: string) => void,
 	): void => {
+		// A rest position takes any number of entries, each about one value: the first one's fields are shown, and every text.
+		const rest = positions.at(-1)?.rest === true ? positions.at(-1)! : undefined
+		const valueShape = (position: Position): Shape => position === rest && position.shape.kind === 'array' ? position.shape.items : position.shape
 		positions.forEach((position, index) => {
 			const entry = docs?.[index]
 			const at = child(site, String(index))
@@ -622,11 +634,21 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 			}
 			if (entry === null)
 				return
-			set(position, textOf(entry.description))
-			apply(entry, position.shape, at, { waived: false, describesType: false, checkKeys: true, plugin })
+			position.doc = textOf(entry.description)
+			apply(entry, valueShape(position), at, { waived: false, describesType: false, checkKeys: true, plugin })
 		})
-		if (docs !== undefined && docs.length > positions.length) {
-			// A rest parameter takes any number of entries; a fixed list takes one per position.
+		if (docs !== undefined && rest !== undefined) {
+			docs.slice(positions.length)
+				.forEach((entry, index) => {
+					if (entry === null)
+						return
+					checkFieldNames(entry, valueShape(rest), child(site, String(positions.length + index)), plugin)
+					const text = textOf(entry.description)
+					if (text !== '' && text !== rest.doc)
+						rest.doc = rest.doc === '' ? text : `${rest.doc}\n\n${text}`
+				})
+		}
+		else if (docs !== undefined && docs.length > positions.length) {
 			issue('name-mismatch', site, `${where(site)} has ${docs.length} entries, but the types declare ${positions.length} position(s).`)
 		}
 	}
@@ -698,9 +720,7 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 			const at = child(site, `methods.${method.name}`)
 			const waived = entry.description === null
 			method.doc = docOfDescription(entry.description)
-			applyPositions(entry.params, method.params, child(at, 'params'), waived, docs, (param, text) => {
-				param.doc = text
-			})
+			applyPositions(entry.params, method.params, child(at, 'params'), waived, docs)
 			const returnsValue = !['void', 'undefined', 'never'].includes(method.returnText)
 			if (entry.returns === undefined) {
 				if (returnsValue && !waived)
@@ -722,9 +742,7 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 			if (entry === undefined)
 				continue
 			event.doc = docOfDescription(entry.description)
-			applyPositions(entry.payload, event.payload, child(site, `events.${event.name}.payload`), entry.description === null, docs, (item, text) => {
-				item.doc = text
-			})
+			applyPositions(entry.payload, event.payload, child(site, `events.${event.name}.payload`), entry.description === null, docs)
 		}
 
 		compareSection(plugin, 'reasons', plugin.reasons === null ? null : plugin.reasons.map(reason => reason.name), docs.reasons)

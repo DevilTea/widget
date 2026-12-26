@@ -253,6 +253,7 @@ describe('applyPluginDocs: one documentation for several types at a place', () =
 		['the items of two lists', union(array(string()), array(range)), field => ({ items: value(field).fields!.value! }), 'items.fields'],
 		['the values of two dictionaries', union(record(string()), record(range)), field => ({ values: value(field).fields!.value! }), 'values.fields'],
 		['the fixed keys and the values of one dictionary', { ...object(['id', string()]), additional: range } as Shape, field => ({ values: value(field).fields!.value! }), 'values.fields'],
+		['a fixed key and the values of one dictionary', { ...object(['id', range]), additional: string() } as Shape, field => ({ values: value(field).fields!.value! }), 'values.fields'],
 	]
 	// The element's own description is about no named type here, which another check reports.
 	const mismatches = (issues: string[][]): string[][] => issues.filter(([kind]) => kind !== 'unused-doc')
@@ -262,6 +263,36 @@ describe('applyPluginDocs: one documentation for several types at a place', () =
 			.toEqual([])
 		expect(mismatches(issuesOf(shape, docs('mid'), types)))
 			.toEqual(['raw', 'resolved'].map(key => ['name-mismatch', `Filter: config.${key}.fields.f.${path}.mid`]))
+	})
+
+	it('gives a named member of a union only what is about it, so that its docs agree with those of another place', () => {
+		const spread = { items: { fields: rangeDocs }, values: { fields: rangeDocs } }
+		const text = { value: { description: 'The value.' } }
+		const cases: [string, Shape, Shape, DocsNode, DocsNode][] = [
+			['a list of strings beside one of ranges', object(['value', array(string())]), object(['value', array(range)]), { fields: { value: { description: 'The value.', items: { fields: rangeDocs } } } }, { fields: text }],
+			['a dictionary of strings beside one of ranges', object(['value', record(string())]), object(['value', record(range)]), { fields: { value: { description: 'The value.', values: { fields: rangeDocs } } } }, { fields: text }],
+			['a list or an object beside another list', union(array(string()), object(['value', string()])), array(range), { fields: text, items: { fields: rangeDocs } }, { fields: text }],
+			['a string beside a named range', object(['value', string()]), object(['value', ref('Range')]), { fields: { value: { description: 'The value.', ref: 'Range' } } }, { fields: text }],
+			['an object beside a list and a dictionary', object(['value', string()]), union(array(range), record(range)), { fields: text, ...spread }, { fields: text }],
+		]
+		for (const [name, shape, other, docs, own] of cases) {
+			const { docsIssues } = applied([
+				// Two State values: where a config documents a type differently, it gets a copy.
+				{ type: 'Filter', raw: object(), docs: {}, state: { shape: union(ref('Text'), other), docs: { description: 'The value.', ...docs } }, types: { Range: { description: 'A range.', fields: rangeDocs } } },
+				{ type: 'Label', raw: object(), docs: {}, state: { shape: ref('Text'), docs: { description: 'The value.', ...own } } },
+			], { Text: shape, Range: range })
+			expect([name, docsIssues])
+				.toEqual([name, []])
+		}
+	})
+
+	it('checks the fields of type docs against the named type', () => {
+		const docs = (...fields: string[]): Record<string, DocsNode> => ({ Row: { description: 'A row.', fields: Object.fromEntries(fields.map(field => [field, { description: 'A field.' }])) } })
+		const types = { Row: object(['a', string()]) }
+		expect(issuesOf(ref('Row'), { ref: 'Row' }, types, docs('a')))
+			.toEqual([])
+		expect(issuesOf(ref('Row'), { ref: 'Row' }, types, docs('a', 'old')))
+			.toEqual([['name-mismatch', 'Filter: types.Row.fields.old']])
 	})
 
 	it('checks type docs that a `ref` names against every unnamed type there', () => {

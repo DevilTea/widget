@@ -87,11 +87,20 @@ export interface StateIr extends MemberIr {
 	authorWritable: boolean | null
 }
 
+/** A parameter of a Method, or a position of an Event's payload. */
+export type PositionIr<Own> = Own & {
+	typeText: string
+	shape: Shape
+	doc: string
+	/** The last one, which takes any number of values: the type is that of their array, the docs are those of one value. */
+	rest?: true
+}
+
 export interface MethodIr {
 	name: string
-	/** `name(a: A, b?: B): R` */
+	/** `name(a: A, b?: B, ...rest: C[]): R` */
 	signature: string
-	params: { name: string, typeText: string, optional: boolean, doc: string, shape: Shape }[]
+	params: PositionIr<{ name: string, optional: boolean }>[]
 	returnText: string
 	returnShape: Shape
 	returnsDoc: string
@@ -106,7 +115,7 @@ export interface WatcherIr {
 
 export interface EventIr {
 	name: string
-	payload: { label: string | null, typeText: string, shape: Shape, doc: string }[]
+	payload: PositionIr<{ label: string | null }>[]
 	doc: Doc
 }
 

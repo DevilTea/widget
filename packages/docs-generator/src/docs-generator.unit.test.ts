@@ -9,6 +9,7 @@ import { surveySystem } from '../fixtures/survey-system'
 import { shapesSystem } from './fixtures/shapes-system'
 import { undocumentedSystem } from './fixtures/undocumented-system'
 import { applyRuntimeFacts, checkIr, collectRuntimeFacts, createFlatConverter, emitConfigSchema, emitDocs, emitFullSchema, emitLlmSchema, emitSkills, extractIr, FlatConversionError, generateFiles, validateSchema } from './index'
+import { applyPluginDocs } from './prose'
 import { namedTypesOf } from './schema'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -428,15 +429,19 @@ describe('the shape of a named type', () => {
 
 describe('types from elsewhere', () => {
 	function extractState(members: Record<string, string>, declarations: readonly string[] = [], lib?: string[]): SystemIr {
+		return extractInterfaces(`{ state: { ${Object.entries(members)
+			.map(([name, type]) => `${name}: ${type}`)
+			.join(', ')} } }`, declarations, lib)
+	}
+
+	function extractInterfaces(interfaces: string, declarations: readonly string[] = [], lib?: string[]): SystemIr {
 		const directory = mkdtempSync(join(tmpdir(), 'widget-docs-extract-'))
 		try {
 			writeFileSync(join(directory, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, module: 'esnext', moduleResolution: 'bundler', target: 'esnext', ...(lib === undefined ? {} : { lib }), skipLibCheck: true, types: [], paths: { '@deviltea/widget-core': [resolve(root, 'packages/core/dist/index.d.mts')] } } }))
 			writeFileSync(join(directory, 'system.ts'), [
 				'import type { WidgetPlugin, WidgetSystem } from \'@deviltea/widget-core\'',
 				...declarations,
-				`export declare const system: WidgetSystem<readonly [WidgetPlugin<'Probe', { state: { ${Object.entries(members)
-					.map(([name, type]) => `${name}: ${type}`)
-					.join(', ')} } }>]>`,
+				`export declare const system: WidgetSystem<readonly [WidgetPlugin<'Probe', ${interfaces}>]>`,
 				'',
 			].join('\n'))
 			return extractIr({ modulePath: join(directory, 'system.ts'), exportName: 'system', tsconfigPath: join(directory, 'tsconfig.json'), cwd: directory })
@@ -456,8 +461,8 @@ describe('types from elsewhere', () => {
 	}, 120_000)
 
 	it('is a built-in object exactly where Core takes no documentation of the fields', () => {
-		const built = ['Function', 'URLSearchParams', 'Task', 'Query', 'Store', 'Date & { zone: string }', 'Readonly<Date>', 'bigint & { readonly brand: \'Id\' }']
-		const others = ['Partial<Date>', 'Pick<Date, \'getTime\'>', '{ then: string }', '{ get: (key: string) => string }']
+		const built = ['Function', 'CallableFunction', 'NewableFunction', 'Readonly<Function>', 'Function & { readonly tag?: 1 }', '((value: string) => void) & { unit: string }', 'URLSearchParams', 'Task', 'Query', 'Store', 'Date & { zone: string }', 'Readonly<Date>', 'bigint & { readonly brand: \'Id\' }']
+		const others = ['Pick<Function, \'name\'>', 'Partial<Date>', 'Pick<Date, \'getTime\'>', '{ then: string }', '{ get: (key: string) => string }']
 		const members = Object.fromEntries([...built, ...others].map((type, index) => [`m${index}`, type]))
 		const ir = extractState(members, [
 			'interface Task extends PromiseLike<string> { cancel: () => void }',
@@ -475,19 +480,89 @@ describe('types from elsewhere', () => {
 			.toEqual(['unknown', 'object'])
 	}, 120_000)
 
-	it('gives the empty tuple items that a schema can name', () => {
-		const [empty, either] = extractState({ empty: '[]', either: '[] | [number]' }).plugins[0]!.state
-		expect([empty!.shape, either!.shape])
-			.toEqual([
-				{ kind: 'array', items: { kind: 'unknown' } },
-				{ kind: 'union', members: [{ kind: 'array', items: { kind: 'unknown' } }, { kind: 'array', items: { kind: 'number' } }] },
-			])
+	it('gives the empty tuple schemas without an empty `anyOf`, and no part in reading the items of another list', () => {
+		const ir = extractState({ value: '{ empty: [], either: [] | [string, string] }' })
+		const plugin = ir.plugins[0]!
+		const rawShape = plugin.state[0]!.shape
+		const withConfig: SystemIr = { ...ir, plugins: [{ ...plugin, capabilities: { ...plugin.capabilities, config: true }, config: { doc: plugin.doc, rawText: 'Raw', resolvedText: 'Raw', rawShape, resolvedShape: rawShape, omittable: false } }] }
+		const [full, llm] = [emitFullSchema(withConfig), emitLlmSchema(withConfig)]
+		expect(JSON.stringify([full, llm])).not.toContain('[]}')
+		expect(profileViolations(llm))
+			.toEqual([])
+		const { flatToTree, treeToFlat } = createFlatConverter(withConfig)
+		for (const either of [[], ['1', 'null']]) {
+			const tree = { id: 'a', type: 'Probe', config: { empty: [], either } }
+			const flat = { nodes: [{ id: 'a', type: 'Probe', config: { empty: [], either } }] }
+			expect([validateSchema(full, tree), validateSchema(llm, flat)])
+				.toEqual([[], []])
+			expect([flatToTree(flat), treeToFlat(tree)])
+				.toEqual([tree, flat])
+		}
+		expect(validateSchema(full, { id: 'a', type: 'Probe', config: { empty: [1], either: [] } })).not.toEqual([])
 	}, 120_000)
 
 	it('are read once each, however often they name one another', () => {
 		const [element, event] = extractState({ element: 'HTMLElement | null', event: 'MouseEvent' }, [], ['esnext', 'dom']).plugins[0]!.state
 		expect([element!.shape, event!.shape])
-			.toEqual([{ kind: 'union', members: [{ kind: 'null' }, { kind: 'unknown' }] }, { kind: 'unknown' }])
+			.toEqual([{ kind: 'union', members: [{ kind: 'unknown' }, { kind: 'null' }] }, { kind: 'unknown' }])
+	}, 120_000)
+
+	it('keep the name of a union beside `null` wherever a member writes it', () => {
+		const ir = extractInterfaces([
+			'{ state: { a: Either | null }',
+			'properties: { b: Either | null }',
+			'methods: { c: (first: Either | null, second?: Either) => Either | null }',
+			'events: { d: [Either | null], e: [labelled: Either | null] }',
+			'reasons: { f: Either | null } }',
+		].join(', '), ['interface Text { text: string }', 'interface Span { from: number }', 'type Either = Text | Span'])
+		const { state, properties, methods, events, reasons } = ir.plugins[0]!
+		const nullable = { kind: 'union', members: [{ kind: 'ref', name: 'Either' }, { kind: 'null' }] }
+		expect([...state, ...properties, ...methods[0]!.params.slice(0, 1), ...events.flatMap(({ payload }) => payload), reasons![0]!.payload!].map(({ shape }) => shape))
+			.toEqual(Array.from({ length: 6 })
+				.fill(nullable))
+		expect([methods[0]!.returnShape, methods[0]!.params[1]!.shape])
+			.toEqual([nullable, { kind: 'ref', name: 'Either' }])
+	}, 120_000)
+
+	it('take the docs of one value for each entry of a rest parameter or element, as Core does', () => {
+		const ir = extractInterfaces([
+			'{ methods: { add: (...rows: Row[]) => void',
+			'tag: (name: string, ...tags: string[]) => void',
+			'pair: (...both: [first: string, second?: Row]) => void }',
+			'events: { added: [count: number, ...rows: Row[]] } }',
+		].join(', '), ['interface Row { id: string }'])
+		const plugin = ir.plugins[0]!
+		expect(plugin.methods.map(({ signature }) => signature))
+			.toEqual(['add(...rows: Row[]): void', 'tag(name: string, ...tags: string[]): void', 'pair(first: string, second?: Row | undefined): void'])
+		expect(plugin.events[0]!.payload.map(({ label, typeText, rest }) => [label, typeText, rest]))
+			.toEqual([['count', 'number', undefined], ['rows', 'Row[]', true]])
+		const row = (description: string, field = 'id') => ({ description, fields: { [field]: { description: 'The id.' } } })
+		const problemsWith = (methods: Record<string, object[]>, added: object[]) => {
+			const copy = structuredClone(ir)
+			applyPluginDocs(copy, { plugins: [{
+				type: 'Probe',
+				capabilities: plugin.capabilities,
+				slots: null,
+				state: null,
+				properties: null,
+				events: null,
+				docs: { description: 'A probe.', config: null, slots: null, state: null, properties: null, watchers: null, reasons: null, types: {}, methods: Object.fromEntries(Object.entries(methods)
+					.map(([name, params]) => [name, { description: 'A Method.', params }])), events: { added: { description: 'Added.', payload: added } } },
+			}] } as never)
+			return { copy, problems: copy.docsIssues.map(({ kind, where }) => [kind, where]) }
+		}
+		const text = (description: string) => ({ description })
+		const { copy, problems } = problemsWith({ add: [row('A row.')], tag: [text('The name.'), text('The first tag.'), text('Another tag.')], pair: [text('The first.'), row('The second.')] }, [text('How many.'), row('A row.')])
+		expect(problems)
+			.toEqual([])
+		expect(copy.plugins[0]!.methods.map(({ params }) => params.map(({ doc }) => doc)))
+			.toEqual([['A row.'], ['The name.', 'The first tag.\n\nAnother tag.'], ['The first.', 'The second.']])
+		expect(problemsWith({ add: [row('A row.'), row('Another.', 'key')], tag: [text('The name.')], pair: [text('The first.'), row('The second.'), text('A third.')] }, [text('How many.'), row('A row.')]).problems)
+			.toEqual([
+				['name-mismatch', 'Probe: methods.add.params.1.fields.key'],
+				['missing-doc', 'Probe: methods.tag.params.1'],
+				['name-mismatch', 'Probe: methods.pair.params'],
+			])
 	}, 120_000)
 
 	it('may form a long chain of named types', () => {

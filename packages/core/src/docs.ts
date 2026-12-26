@@ -106,7 +106,7 @@ type AnyFunctionType = Function
 
 /**
  * Whether one member of an object part is a built-in leaf. `Error` counts only with its `stack` key, so a plain
- * `{ name, message }` object type stays an object, and `Function` only as that very type: what is callable is no object
+ * `{ name, message }` object type stays an object, and `Function` only as that very type (or one that is the same to TypeScript, such as `CallableFunction`): what is callable is no object
  * part, and a class with static members is documented by them.
  */
 type IsBuiltInLeaf<O> = O extends BuiltInLeaf
