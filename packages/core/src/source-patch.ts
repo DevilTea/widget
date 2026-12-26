@@ -487,8 +487,8 @@ function structurallyEqual(left: unknown, right: unknown): boolean {
 			return false
 		if (leftKind.value === 'opaque' || rightKind.value === 'opaque')
 			return false
-		// Only shared (identical) subtrees can legitimately be this deep; never recurse past the bound.
-		if (depth > MAX_JSON_DEPTH)
+		// A patch makes new containers along its path, and below that the operand's: what is deeper is shared (identical).
+		if (depth > MAX_PATH_SEGMENTS + MAX_JSON_DEPTH)
 			return false
 
 		const partners = compared.get(currentLeft)

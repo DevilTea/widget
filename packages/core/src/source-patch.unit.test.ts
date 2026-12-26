@@ -497,6 +497,22 @@ describe('sourcePatch SameValueZero numbers', () => {
 			{ op: 'replace', path: '/y', value: { a: [2] } },
 		]))
 			.toMatchObject({ ok: true, value: { changed: true } })
+		// The replacement shares its own, too: the same two objects are compared twice.
+		const equal = { a: [1] }
+		expect(applySourcePatch({ meta: source }, [{ op: 'replace', path: '/meta', value: { x: equal, y: equal } }]))
+			.toMatchObject({ ok: true, value: { changed: false } })
+	})
+
+	it.each([84, 85, 86])('sees no change when the deepest widget that a path reaches is replaced by an equal one (%i levels)', (levels) => {
+		const createLeaf = () => ({ id: 'leaf', type: 'box', config: { list: [{ a: 1 }] } })
+		let source: object = createLeaf()
+		for (let level = levels; level > 0; level--)
+			source = { id: `box-${level}`, type: 'box', slots: { items: [source] } }
+		const path = '/slots/items/0'.repeat(levels)
+		expect(applySourcePatch(source, [{ op: 'replace', path, value: createLeaf() }]))
+			.toMatchObject({ ok: true, value: { changed: false } })
+		expect(applySourcePatch(source, [{ op: 'replace', path, value: { ...createLeaf(), config: { list: [{ a: 2 }] } } }]))
+			.toMatchObject({ ok: true, value: { changed: true } })
 	})
 
 	it('writes +0 when a multi-op patch commits an explicit -0 operand', () => {
