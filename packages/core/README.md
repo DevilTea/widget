@@ -277,7 +277,7 @@ Blueprint invalid; `meta` is the reserved extension key (any JSON value,
 preserved and never interpreted). An `id` is any string, including `''`.
 Authored source may nest at most `MAX_JSON_DEPTH` (256) containers deep.
 `blueprint.getSourcePath(node)` returns the structured `SourcePath` of a node
-inside `blueprint.source`, usable directly as a `SourcePatch` path — also for the
+inside `blueprint.source`, usable directly as a `SourcePatch` path for a source of JSON data — also for the
 node recovery stops at for depth, whose path has at most `MAX_JSON_DEPTH + 2`
 segments, the longest path a `SourcePatch` accepts.
 

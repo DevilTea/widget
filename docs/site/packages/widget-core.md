@@ -1955,11 +1955,13 @@ inside `blueprint.source` (`[]` for the root, `['slots', 'content', 0]` for the
 first child in `content`), or `null` for a node that does not belong to this
 Blueprint. The path is usable verbatim as a `SourcePatch` path against the same
 source, which is how a diagnostic's `location.node` becomes an edit (see
-[Persisted documents](#persisted-documents)). That holds for every node the
-Blueprint materializes, including the one recovery stops at for depth: a node
+[Persisted documents](#persisted-documents)). That holds for every node that the
+Blueprint materializes from JSON data, including the one recovery stops at for depth: a node
 is recovered further only while it is nested inside fewer than `MAX_JSON_DEPTH`
 containers, so no node's path has more than `MAX_JSON_DEPTH + 2` segments,
-which is exactly the longest path a `SourcePatch` accepts. Blueprint inspection
+which is exactly the longest path a `SourcePatch` accepts. In a source built in
+memory, a patch can only `add` at the path of a hole in a slot array, and does not
+enter a class instance: replace a node above it instead. Blueprint inspection
 nodes carry the same value as `sourcePath`.
 
 ### Diagnostics
