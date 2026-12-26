@@ -41,9 +41,6 @@ function child(site: Site, segment: string): Site {
 	return { plugin: site.plugin, path: site.path === '' ? segment : `${site.path}.${segment}` }
 }
 
-/** How deep `together` writes type docs in the place of a `ref`. */
-const MAX_REFS_IN_PLACE = 8
-
 /** The nested docs of a named type, from one place, with what is needed to compare and apply them. */
 interface Candidate {
 	/** The type's own description from this place: `undefined` when this place does not describe the type itself. */
@@ -485,12 +482,24 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 			checkFieldNames(node.values, parts.values, child(site, 'values'), plugin, partial, entered)
 	}
 
+	/** Per plugin, the types without type docs of their own whose docs are those of a union (see {@link projected}), with its name. */
+	const withUnion = new Map<PluginDocsData, Map<string, string>>()
+
 	/**
 	 * The docs of a union at the place of one named member: what that member has, at any depth (a union's docs document
-	 * the keys of every member).
+	 * the keys of every member). Where a member refers to itself, the docs refer to those of the union, since there are no
+	 * others: that is a `ref` to the member's here.
 	 */
-	const projected = (node: DocsNode, shape: Shape): DocsNode => {
+	const projected = (node: DocsNode, shape: Shape, plugin: PluginDocsData): DocsNode => {
 		if (node.ref !== undefined) {
+			const { ref } = node
+			const [only, ...others] = membersOf(shape)
+				.filter((member): member is Extract<Shape, { kind: 'ref' }> => member.kind === 'ref')
+			if (only !== undefined && others.length === 0 && only.name !== ref && plugin.types[ref] !== undefined && isUnionOf(ref, [only])) {
+				if (plugin.types[only.name] === undefined)
+					withUnion.set(plugin, new Map([...withUnion.get(plugin) ?? [], [only.name, ref]]))
+				return { ...node, ref: only.name }
+			}
 			const { ref: _ref, ...plain } = node
 			return membersOf(shape)
 				.some(member => member.kind === 'ref' || member.kind === 'object' || member.kind === 'array' || member.kind === 'record')
@@ -501,7 +510,7 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 		if (fields === undefined && items === undefined && values === undefined)
 			return node
 		const parts = partsAt(shape)
-		const inside = (field: DocsNode | null, value: Shape): DocsNode | null => field === null ? null : projected(field, value)
+		const inside = (field: DocsNode | null, value: Shape): DocsNode | null => field === null ? null : projected(field, value, plugin)
 		// Of a list of strings beside one of objects: nothing in `items` is about the strings.
 		const element = (key: 'items' | 'values', docs: DocsNode | null | undefined, value: Shape | null): DocsNode => {
 			const own = docs === undefined || value === null ? undefined : inside(docs, value)
@@ -530,25 +539,34 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 
 	/**
 	 * Two documentations of one value as one. Of a text that both have, the first one, or both (`keepsBoth`). Type docs
-	 * that only one of them refers to are written in place, but not without end (they can refer to themselves).
+	 * that only one of them refers to are written in place, the same two only once (they can refer to themselves, or to each other).
 	 */
-	const together = (first: DocsNode | null | undefined, second: DocsNode | null | undefined, keepsBoth: boolean, plugin: PluginDocsData, depth = 0): DocsNode | null => {
+	const together = (first: DocsNode | null | undefined, second: DocsNode | null | undefined, keepsBoth: boolean, plugin: PluginDocsData, joined: Map<string, DocsNode | null> = new Map()): DocsNode | null => {
 		if (first === null || first === undefined || second === null || second === undefined)
 			return first ?? second ?? null
 		const texts = [...new Set([textOf(first.description), textOf(second.description)])].filter(Boolean)
 		const text = texts.length === 0 ? undefined : keepsBoth ? texts.join('\n\n') : texts[0]
 		const description = first.description === null || second.description === null ? null : text
 		if (first.ref !== second.ref) {
-			if (depth > MAX_REFS_IN_PLACE)
+			const [one, other] = [inPlace(first, plugin), inPlace(second, plugin)]
+			if (one === first && other === second)
 				return first
-			return together(inPlace(first, plugin), inPlace(second, plugin), keepsBoth, plugin, depth + 1)
+			if (first.ref === undefined || second.ref === undefined)
+				return together(one, other, keepsBoth, plugin, joined)
+			const key = JSON.stringify([first.ref, first.description, second.ref, second.description])
+			if (!joined.has(key)) {
+				// Until they are joined, for where one of them refers to itself.
+				joined.set(key, first)
+				joined.set(key, together(one, other, keepsBoth, plugin, joined))
+			}
+			return joined.get(key)!
 		}
 		const node: DocsNode = { ...first, ...second, description }
 		if (first.fields !== undefined && second.fields !== undefined)
-			node.fields = Object.fromEntries([...new Set([...Object.keys(first.fields), ...Object.keys(second.fields)])].map(key => [key, together(first.fields![key], second.fields![key], keepsBoth, plugin, depth)]))
+			node.fields = Object.fromEntries([...new Set([...Object.keys(first.fields), ...Object.keys(second.fields)])].map(key => [key, together(first.fields![key], second.fields![key], keepsBoth, plugin, joined)]))
 		for (const key of ['items', 'values'] as const) {
 			if (first[key] !== undefined && second[key] !== undefined)
-				node[key] = together(first[key], second[key], keepsBoth, plugin, depth)
+				node[key] = together(first[key], second[key], keepsBoth, plugin, joined)
 		}
 		return node
 	}
@@ -586,7 +604,7 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 		if (options.describesType && typeof node.description === 'string') {
 			const [name] = typeNames
 			// Of one of several types: the description is this one's only when the rest is about it.
-			const isAbout = typeNames.length === 1 && (!partial || (node.ref === undefined ? !saysNothing(projected(node, name!)) : node.ref === name!.name))
+			const isAbout = typeNames.length === 1 && (!partial || (node.ref === undefined ? !saysNothing(projected(node, name!, options.plugin)) : node.ref === name!.name))
 			if (isAbout)
 				addCandidate(name!.name, { description: node.description, node: {}, site, docs: options.plugin, waived: false, checkKeys: false, typeDocs: null })
 			else if (options.elementKept !== true && !partial)
@@ -594,6 +612,12 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 		}
 		if (node.ref !== undefined) {
 			const typeDocs = options.plugin.types[node.ref]
+			const union = withUnion.get(options.plugin)
+				?.get(node.ref)
+			if (typeDocs === undefined && union !== undefined) {
+				apply({ ref: union }, shape, site, options)
+				return
+			}
 			if (typeDocs === undefined) {
 				issue('name-mismatch', child(site, 'ref'), `${where(site)} refers to the type docs "${node.ref}", which the plugin's docs do not have.`)
 				return
@@ -602,8 +626,10 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 				.filter((member): member is Extract<Shape, { kind: 'ref' }> => member.kind === 'ref')
 			const matching = named.filter(member => member.name === node.ref)
 			// Of one of several types: the type docs are about the one of their name, if that is here.
-			if (partial && matching.length === 0 && isUnionOf(node.ref, named)) {
-				apply(inPlace(node, options.plugin), shape, site, { ...options, checkKeys: false })
+			// Nor is there another way to document the members of a union where they stand without its name.
+			if (matching.length === 0 && (partial ? isUnionOf(node.ref, named) : named.length > 0 && named.every(member => isUnionOf(node.ref!, [member])))) {
+				// The description of the union is not that of the member.
+				apply({ ...inPlace(node, options.plugin), description: node.description }, shape, site, { ...options, checkKeys: false })
 				return
 			}
 			// Beside the one of their name, a type without any object in it (a union of literals) has nothing to document.
@@ -624,7 +650,7 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 		const members = membersOf(shape)
 		const named = members.filter((member): member is Extract<Shape, { kind: 'ref' }> => member.kind === 'ref')
 		for (const member of named) {
-			const own = projected(node, member)
+			const own = projected(node, member, options.plugin)
 			// They say nothing about this one.
 			if (partial && saysNothing(own))
 				continue
@@ -655,7 +681,7 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 		for (const member of membersOf(shape)) {
 			if (member.kind !== 'ref')
 				continue
-			const own = projected(node, member)
+			const own = projected(node, member, docs)
 			if (!partial || !saysNothing(own))
 				addCandidate(member.name, { description: undefined, node: own, site, docs, waived, partial, checkKeys: false, typeDocs: null, at: member })
 		}
@@ -764,7 +790,10 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 		const partial = lists.length > 1 || membersOf(others)
 			.some(member => member.kind === 'unknown')
 		const extra = Math.max(0, (docs?.length ?? 0) - positions.length)
-		const entries: { entry: DocsNode, at: Site, position: PositionIr<unknown> }[] = []
+		interface Entry { entry: DocsNode, at: Site, position: PositionIr<unknown> }
+		const entries: Entry[] = []
+		const namesIn = (shape: Shape): (string | null)[] => membersOf(shape)
+			.map(member => member.kind === 'ref' ? member.name : null)
 		for (let index = 0; index < Math.max(docs?.length ?? 0, lead + 1); index++) {
 			const entry = docs?.[index]
 			const at = child(site, String(index))
@@ -789,22 +818,37 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 			const own = entries.filter(entry => entry.position === position)
 			position.doc = [...new Set(own.map(({ entry }) => textOf(entry.description)))].filter(Boolean)
 				.join('\n\n')
-			const names = membersOf(valueOf(position))
-				.map(member => member.kind === 'ref' ? member.name : null)
-			// Type docs of another name: those of a union that this type is one of.
-			const usable = (entry: DocsNode): DocsNode => entry.ref === undefined || names.includes(entry.ref) || positions.length - lead === 1 ? entry : inPlace(entry, plugin)
-			let node: DocsNode | null = null
-			for (const { entry } of own)
-				node = together(node, usable(entry), true, plugin)
-			for (const { entry } of entries)
-				node = together(node, usable(entry), false, plugin)
-			if (node === null)
+			const names = namesIn(valueOf(position))
+			const isOfAnother = ({ entry }: Entry): boolean => entry.ref !== undefined && !names.includes(entry.ref) && namesIn(others)
+				.includes(entry.ref)
+			// The type docs of the type of another position say nothing about this one, unless there are no others.
+			const isLent = entries.every(isOfAnother)
+			const about = isLent ? entries : entries.filter(entry => !isOfAnother(entry))
+			const applyAll = (list: readonly Entry[], isPartial: boolean): void => {
+				// Type docs of another name: also those of a union that this type is one of.
+				const usable = (entry: DocsNode): DocsNode => entry.ref === undefined || names.includes(entry.ref) || positions.length - lead === 1 ? entry : inPlace(entry, plugin)
+				let node: DocsNode | null = null
+				for (const { entry } of list.filter(({ position: at }) => at === position))
+					node = together(node, usable(entry), true, plugin)
+				for (const { entry } of list)
+					node = together(node, usable(entry), false, plugin)
+				if (node === null)
+					return
+				const { at } = list.find(({ position: at }) => at === position) ?? list[0]!
+				if (position.rest === true)
+					applyRest(node, position.shape, at, isPartial, plugin)
+				else
+					apply(node, position.shape, at, { waived: false, partial: isPartial, describesType: false, checkKeys: false, plugin })
+			}
+			// Several type docs, each of one of the types here: each is about its own, and what is left about the others.
+			const referred = [...new Set(about.map(({ entry }) => entry.ref))].filter(name => name !== undefined && names.includes(name))
+			if (referred.length < 2) {
+				applyAll(about, partial || isLent)
 				continue
-			const at = (own[0] ?? entries[0]!).at
-			if (position.rest === true)
-				applyRest(node, position.shape, at, partial, plugin)
-			else
-				apply(node, position.shape, at, { waived: false, partial, describesType: false, checkKeys: false, plugin })
+			}
+			for (const name of referred)
+				applyAll(about.filter(({ entry }) => entry.ref === name), true)
+			applyAll(about.filter(({ entry }) => !referred.includes(entry.ref)), true)
 		}
 	}
 
@@ -964,18 +1008,28 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 	}
 	/** Whether the entry says all that the candidate does, in the same words. */
 	const covers = (entry: Candidate, candidate: Candidate): boolean => {
-		const says = (one: DocsNode | null | undefined, other: DocsNode | null | undefined, depth: number): boolean => {
+		const compared = new Set<string>()
+		const says = (one: DocsNode | null | undefined, other: DocsNode | null | undefined): boolean => {
 			if (other === null || other === undefined || (one !== null && one !== undefined && one.ref !== undefined && one.ref === other.ref))
 				return true
-			if (one === null || one === undefined || depth > MAX_REFS_IN_PLACE)
+			if (one === null || one === undefined)
 				return false
-			if (one.ref !== undefined || other.ref !== undefined)
-				return says(inPlace(one, entry.docs), inPlace(other, candidate.docs), depth + 1)
-			const isSaid = (own: DocsNode | null | undefined, theirs: DocsNode | null | undefined): boolean => (textOf(theirs?.description) === '' || textOf(own?.description) === textOf(theirs?.description)) && says(own, theirs, depth)
+			if (one.ref !== undefined || other.ref !== undefined) {
+				const [own, theirs] = [inPlace(one, entry.docs), inPlace(other, candidate.docs)]
+				if (own === one && theirs === other)
+					return false
+				const key = JSON.stringify([one.ref, other.ref])
+				// Those of two types that refer to themselves are compared once.
+				if (one.ref !== undefined && other.ref !== undefined && compared.has(key))
+					return true
+				compared.add(key)
+				return says(own, theirs)
+			}
+			const isSaid = (own: DocsNode | null | undefined, theirs: DocsNode | null | undefined): boolean => (textOf(theirs?.description) === '' || textOf(own?.description) === textOf(theirs?.description)) && says(own, theirs)
 			return Object.keys(other.fields ?? {})
 				.every(key => isSaid(one.fields?.[key], other.fields![key])) && isSaid(one.items, other.items) && isSaid(one.values, other.values)
 		}
-		return says(entry.node, candidate.node, 0)
+		return says(entry.node, candidate.node)
 	}
 	/**
 	 * Inline docs that differ from the docs of the type's entry belong to their place: the reference there becomes a

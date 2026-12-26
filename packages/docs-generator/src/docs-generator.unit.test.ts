@@ -812,6 +812,79 @@ describe('types from elsewhere', () => {
 				.toEqual(['name-mismatch methods.at.params.0.ref', 'name-mismatch events.nested.payload.0.fields.x.ref'])
 		}, 120_000)
 
+		it('of a rest parameter are each about the types that they name, also of types that refer to themselves', () => {
+			const own = ['children', 'before', 'after', 'header', 'footer', 'aside']
+			const fieldsOf = (type: string) => `interface ${type} { label: string, ${own.map(key => `${key}: ${type}[]`)
+				.join(', ')} }`
+			const treeOf = (type: string) => ({ description: `A ${type}.`, fields: { label: text(`The label of a ${type}.`), ...Object.fromEntries(own.map(key => [key, { description: `The ${key} of a ${type}.`, items: { ref: type } }])) } })
+			const ir = extractInterfaces(`{ methods: { ${[
+				'open: (node?: Folder, ...more: Node[]) => void',
+				'either: (...nodes: (Folder | Node)[]) => void',
+				'tuples: (...args: [at: Folder] | [name: string, at: Node]) => void',
+			].join(', ')} } }`, [fieldsOf('Folder'), fieldsOf('Node')])
+			const both = { params: [{ description: 'One.', ref: 'Folder' }, { description: 'More.', ref: 'Node' }] }
+			const { copy, problems } = document(ir, { open: both, either: both, tuples: both }, {}, { Folder: treeOf('Folder'), Node: treeOf('Node') })
+			expect(problems)
+				.toEqual([])
+			for (const name of ['Folder', 'Node']) {
+				expect([copy.types[name]!.doc.summary, ...(copy.types[name]!.shape as any).properties.map((property: any) => property.doc.summary)])
+					.toEqual([`A ${name}.`, `The label of a ${name}.`, ...own.map(key => `The ${key} of a ${name}.`)])
+			}
+			// Alone, with one entry for both parameters, and with two entries for three.
+			const [open, one, three] = [`(node?: Folder, ...more: Node[]) => void`, `(node?: Folder, ...more: Node[]) => void`, `(node?: Folder, other?: Node, ...more: Leaf[]) => void`]
+				.map((type, index) => {
+					const params = index === 1 ? both.params.slice(0, 1) : both.params
+					return document(extractInterfaces(`{ methods: { open: ${type} } }`, [fieldsOf('Folder'), fieldsOf('Node'), fieldsOf('Leaf')]), { open: { params } }, {}, { Folder: treeOf('Folder'), Node: treeOf('Node') })
+				})
+			expect([open!.problems, one!.problems, three!.problems])
+				.toEqual([[], [], []])
+			expect([open!.copy.types.Folder!.doc.summary, open!.copy.types.Node!.doc.summary])
+				.toEqual(['A Folder.', 'A Node.'])
+			const plain = document(extractInterfaces('{ methods: { open: (row?: Row, ...more: Column[]) => void } }', types), { open: { params: [{ description: 'One.', ref: 'Row' }, { description: 'More.', ref: 'Column' }] } }, {}, { Row: row('A row.'), Column: { description: 'A column.', fields: { width: text('The width.') } } })
+			expect([plain.problems, plain.copy.types.Row!.doc.summary, plain.copy.types.Column!.doc.summary])
+				.toEqual([[], 'A row.', 'A column.'])
+		}, 120_000)
+
+		it('of a union of types that refer to themselves are those of its members', () => {
+			const ir = extractInterfaces('{ methods: { open: (entry: Entry) => void, add: (folder: Folder) => void, list: (cards: Card[]) => void } }', [
+				'interface Folder { label: string, children: Folder[] }',
+				'interface Panel { title: string, children: Panel[] }',
+				'type Entry = Folder | Panel',
+				'interface Front { label: string, one: Front, others: Back[] }',
+				'interface Back { label: string, one: Back, others: Front[] }',
+				'type Card = Front | Back',
+			])
+			const typeDocs = {
+				Entry: { description: 'An entry.', fields: { label: text('The label.'), title: text('The title.'), children: { description: 'What is in it.', items: { ref: 'Entry' } } } },
+				Folder: { description: 'A folder.', fields: { label: text('The label.'), children: { description: 'What is in it.', items: { ref: 'Folder' } } } },
+				Card: { description: 'A card.', fields: { label: text('The label.'), one: { description: 'One like it.', ref: 'Card' }, others: { description: 'The others.', items: { ref: 'Card' } } } },
+			}
+			const methods = (entry: string, folder: string) => ({ open: { params: [{ description: 'It.', ref: entry }] }, add: { params: [{ description: 'It.', ref: folder }] }, list: { params: [{ description: 'Cards.', items: { ref: 'Card' } }] } })
+			const { copy, problems } = document(ir, methods('Entry', 'Folder'), {}, typeDocs)
+			expect(problems)
+				.toEqual([])
+			expect(Object.fromEntries(Object.entries(copy.types)
+				.map(([name, { doc, shape }]) => [name, [doc.summary, ...(shape.kind === 'object' ? shape.properties.map(property => property.doc.summary) : [])]])))
+				.toEqual({
+					Entry: ['An entry.'],
+					Folder: ['A folder.', 'The label.', 'What is in it.'],
+					Panel: ['', 'The title.', 'What is in it.'],
+					Card: ['A card.'],
+					Front: ['', 'The label.', 'One like it.', 'The others.'],
+					Back: ['', 'The label.', 'One like it.', 'The others.'],
+				})
+			expect(document(ir, methods('Entry', 'Folder'), {}, { ...typeDocs, Folder: { ...typeDocs.Folder, fields: { ...typeDocs.Folder.fields, label: text('Another label.') } } }).problems)
+				.toEqual(['docs-conflict types.Entry'])
+		}, 120_000)
+
+		it('of one tuple of several contradict the whole docs of a type where a text in a list or a dictionary differs', () => {
+			const ir = extractInterfaces('{ methods: { put: (sheet: Sheet) => void }, events: { moved: [] | [sheet: Sheet] } }', ['interface Sheet { rows: { id: string }[], byName: Record<string, { id: string }> }'])
+			const sheet = (inList: string, inDictionary: string) => ({ description: 'A sheet.', fields: { rows: { description: 'Rows.', items: { fields: { id: text(inList) } } }, byName: { description: 'By name.', values: { fields: { id: text(inDictionary) } } } } })
+			const problemsOf = (inList: string, inDictionary: string) => document(ir, { put: { params: [sheet('The id.', 'The id.')] } }, { moved: [sheet(inList, inDictionary)] }).problems
+			expect([problemsOf('The id.', 'The id.'), problemsOf('Another id.', 'The id.'), problemsOf('The id.', 'Another id.')])
+				.toEqual([[], ['docs-conflict events.moved.payload.0'], ['docs-conflict events.moved.payload.0']])
+		}, 120_000)
+
 		it('of a value that can also be a named literal, or `unknown`, are those that Core asks for', () => {
 			const ir = extractInterfaces(`{ properties: { ${[
 				'tone: Tone | Row',
