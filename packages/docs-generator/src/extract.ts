@@ -352,8 +352,12 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 		const declaration = type.symbol?.declarations?.find(ts.isMappedTypeNode)
 		if (declaration === undefined || checker.getIndexInfosOfType(type).length > 0)
 			return false
+		// What it maps over, with the type arguments of the alias or the interface around it in place. TypeScript keeps it on
+		// the type when it lists the properties, but does not publish it.
+		const { constraintType } = type as { constraintType?: ts.Type }
+		if (constraintType !== undefined)
+			return isOpen(constraintType)
 		const keys = declaration.typeParameter.constraint
-		// Behind an alias, the declaration has the alias's own type parameter.
 		return type.aliasTypeArguments === undefined ? keys !== undefined && isOpen(checker.getTypeAtLocation(keys)) : type.aliasTypeArguments.some(isOpen)
 	}
 

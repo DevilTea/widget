@@ -950,6 +950,196 @@ describe('types from elsewhere', () => {
 				.toEqual([[], 'An inner.', ['The a.', 'The inner.', 'The x.']])
 		}, 120_000)
 
+		it('of a mapped type are checked where its type parameter has a type, also behind a generic interface', () => {
+			const generic = [
+				...types,
+				'interface Change<T> { kind: string, set: { [K in keyof T]?: T[K] } }',
+				'interface Standard<T> { set: Partial<T> }',
+				'interface Holder<T> { it: { [K in keyof T]: T[K] } }',
+				'type Styled<T extends Row | Column> = { over: { [K in keyof T]: T[K] | null } }',
+			]
+			const keysOf = (shape: any): string[] | string => shape.kind === 'object' ? shape.properties.map(({ name }: { name: string }) => name) : shape.kind
+			const inner = (shape: any) => keysOf(shape.properties.at(-1).shape)
+			const concrete = extractInterfaces('{ properties: { a: Change<Both>, b: Standard<Both>, c: Holder<Both>, d: Styled<Both> } }', [...generic, 'interface Both { id: string, width: number }'])
+			expect(concrete.plugins[0]!.properties.map(({ shape }) => inner(shape.kind === 'ref' ? concrete.types[shape.name]!.shape : shape)))
+				.toEqual([['id', 'width'], ['id', 'width'], ['id', 'width'], ['id', 'width']])
+			const open = extractInterfaces(`{ methods: { ${[
+				...['Change', 'Standard', 'Holder', 'Styled'].map(name => `${name.toLowerCase()}: <X extends Row | Column>(value: ${name}<X>) => void`),
+				'ends: <X extends Row | Column>(value: Record<\'from\' | \'to\', X>) => void',
+			].join(', ')} } }`, generic)
+			expect(open.plugins[0]!.methods.map(({ params }) => params[0]!.shape)
+				.map((shape, index) => index === 4 ? keysOf(shape) : inner(shape)))
+				.toEqual(['unknown', 'unknown', 'unknown', 'unknown', ['from', 'to']])
+		}, 120_000)
+
+		it('of types that refer to themselves can be joined where one says in place what the other refers to', () => {
+			const declarations = ['interface Folder { name: string, owner: User }', 'interface User { login: string, home: Folder }', 'interface Place { folder: Folder }']
+			const user = (rest: object) => ({ login: text('The login.'), home: { description: 'The home.', ...rest } })
+			const folder = (rest: object) => ({ name: text('Its name.'), owner: { description: 'Who owns it.', ...rest } })
+			const typeDocs = {
+				Folder: { description: 'A folder.', fields: folder({ fields: user({ ref: 'Folder' }) }) },
+				User: { description: 'A user.', fields: user({ fields: folder({ ref: 'User' }) }) },
+				Place: { description: 'A place.', fields: { folder: { description: 'The folder.', ref: 'Folder' } } },
+			}
+			const texts = ['Its name.', 'The home.', 'The login.', 'Who owns it.']
+			const both = [{ description: 'One.', ref: 'Folder' }, { description: 'More.', ref: 'User' }]
+			for (const entries of [both, both.toReversed()]) {
+				const rest = document(extractInterfaces('{ methods: { open: (...nodes: (Folder | User)[]) => void } }', declarations), { open: { params: entries } }, {}, typeDocs)
+				expect([rest.problems, fieldTexts(rest.copy)])
+					.toEqual([[], texts])
+			}
+			// The docs of the values beside the entry of `Place`.
+			const values = document(
+				extractInterfaces('{ config: { raw: { place: Place }, resolved: { first: Place, [key: string]: Place } } }', declarations),
+				{},
+				{},
+				typeDocs,
+				null,
+				{ description: 'A config.', raw: { fields: { place: { description: 'A place.', ref: 'Place' } } }, resolved: { values: { fields: { folder: { description: 'The folder.', fields: folder({ ref: 'User' }) } } } } },
+			)
+			expect([values.problems, fieldTexts(values.copy)])
+				.toEqual([[], ['A place.', 'Its name.', 'The folder.', ...texts.slice(1)]])
+		}, 120_000)
+
+		it('of types with many references to the next one are joined in a time that does not grow with the paths', () => {
+			const depth = 40
+			const indexes = Array.from({ length: depth }, (_, index) => index)
+			const declarations = [
+				...['A', 'B'].flatMap(name => [...indexes.map(index => `interface ${name}${index} { left?: ${name}${index + 1}, right?: ${name}${index + 1} }`), `interface ${name}${depth} { end: string }`]),
+				...[...indexes, depth].map(index => `type Either${index} = A${index} | B${index}`),
+			]
+			const node = (ref: string) => ({ description: 'A node.', fields: { left: { description: 'Left.', ref }, right: { description: 'Right.', ref } } })
+			const typeDocs = Object.fromEntries(['A', 'Either'].flatMap(name => [
+				...indexes.map((index): [string, object] => [`${name}${index}`, node(`${name}${index + 1}`)]),
+				[`${name}${depth}`, { description: 'A node.', fields: { end: text('The end.') } }],
+			]))
+			const ir = extractInterfaces(`{ events: { a: [] | [node: A0], either: [] | [node: Either0] }, methods: { open: (...nodes: Either0[]) => void } }`, declarations)
+			const { copy, problems } = document(ir, { open: { params: [node('A1'), node('Either1')] } }, { a: [node('A1')], either: [node('Either1')] }, typeDocs)
+			expect([problems, fieldTexts(copy)])
+				.toEqual([[], ['Left.', 'Right.', 'The end.']])
+		}, 120_000)
+
+		it('of a union document its members also where the types do not name it, or name a smaller one', () => {
+			const cell = { description: 'A cell.', fields: { id: text('The id.'), width: text('The width.') } }
+			const cells = [...types, 'type Cell = Row | Column', 'interface Tree { label: string, children: Tree[] }', 'interface Pane { title: string, parent?: Entry, children: Pane[] }', 'type Entry = Tree | Pane', 'type Leaf = Row | Column', 'interface Group { content: Block[] }', 'interface Figure { content: Leaf[] }', 'type Block = Group | Figure | Row | Column']
+			const at = (interfaces: string) => extractInterfaces(interfaces, cells)
+			const entry = { description: 'An entry.', fields: { label: text('The label.'), title: text('The title.'), parent: { description: 'The parent.', ref: 'Entry' }, children: { description: 'The children.', items: { ref: 'Entry' } } } }
+			const entryTexts = ['The children.', 'The label.', 'The parent.', 'The title.']
+			// `Cell` is no type of the first ones, and `Entry` only one of a member.
+			const unnamed = document(at('{ properties: { cell: Row | Column, list: Row[] | Column[], pair: [from: Row, to: Column] } }'), {}, {}, { Cell: cell }, {
+				cell: { description: 'It.', ref: 'Cell' },
+				list: { description: 'Them.', items: { ref: 'Cell' } },
+				pair: { description: 'Both.', items: { ref: 'Cell' } },
+			})
+			expect([unnamed.problems, fieldTexts(unnamed.copy)])
+				.toEqual([[], ['Both.', 'It.', 'The id.', 'The width.', 'Them.']])
+			const wrong = document(at('{ properties: { cell: Row | Column } }'), {}, {}, { Cell: { ...cell, fields: { ...cell.fields, wide: text('Wide.') } } }, { cell: { description: 'It.', ref: 'Cell' } })
+			expect(wrong.problems)
+				.toEqual(['name-mismatch types.Cell.fields.wide'])
+			// Beside one of its members.
+			const beside = document(at('{ properties: { cell: Cell, span: [from: Row, to: Cell] }, events: { opened: [cell: Row | Column] | [options: { deep: boolean }, at: number] } }'), {}, { opened: [{ description: 'It.', ref: 'Cell' }] }, { Cell: cell, Row: row('A row.') }, {
+				cell: { description: 'It.', ref: 'Cell' },
+				span: { description: 'Both.', items: { ref: 'Cell' } },
+			})
+			expect(beside.problems)
+				.toEqual([])
+			// A smaller union inside it.
+			const block = document(at('{ properties: { block: Block } }'), {}, {}, { Block: { description: 'A block.', fields: { ...cell.fields, content: { description: 'What is in it.', items: { ref: 'Block' } } } } }, { block: { description: 'It.', ref: 'Block' } })
+			expect([block.problems, fieldTexts(block.copy)])
+				.toEqual([[], ['It.', 'The id.', 'The width.', 'What is in it.']])
+			const parts = extractInterfaces('{ properties: { all: All, some: Some, other: Other, tone: Tone, whole: Whole } }', [...types, 'type Whole = Part | Column', 'type Part = Row | { deep: boolean }', 'type Tone = \'a\' | \'b\'', 'type Some = Row | { deep: boolean } | \'none\'', 'type Other = Row | { wide: boolean }', 'type All = Row | Column | { deep: boolean }'])
+			const all = { description: 'It.', ref: 'All' }
+			expect(document(parts, {}, {}, { All: { ...cell, fields: { ...cell.fields, deep: text('How deep.') } } }, { all, some: all, other: all, tone: all }).problems
+				.filter(problem => problem.endsWith('.ref')))
+				.toEqual(['name-mismatch properties.other.ref', 'name-mismatch properties.tone.ref'])
+			expect(document(parts, {}, {}, { Whole: { ...cell, fields: { ...cell.fields, deep: text('How deep.') } } }, { whole: { description: 'It.', ref: 'Whole' }, some: { description: 'It.', ref: 'Whole' }, all: { description: null }, other: { description: null }, tone: { description: null } }).problems
+				.filter(problem => !problem.startsWith('undocumented')))
+				.toEqual([])
+			expect(document(at('{ properties: { row: Row } }'), {}, {}, { Cell: cell }, { row: { description: 'It.', ref: 'Cell' } }).problems)
+				.toEqual(expect.arrayContaining(['name-mismatch properties.row.ref']))
+			// A member that holds the members of the union without its name.
+			const kids = document(extractInterfaces('{ properties: { entry: Entry } }', ['interface Tree { label: string, children: (Tree | Pane | string)[] }', 'interface Pane { title: string }', 'type Entry = Tree | Pane']), {}, {}, { Entry: { description: 'An entry.', fields: { label: entry.fields.label, title: entry.fields.title, children: entry.fields.children } }, Tree: { description: 'A tree.', fields: { label: entry.fields.label, children: entry.fields.children } } }, { entry: { description: 'It.', ref: 'Entry' } })
+			expect([kids.problems, fieldTexts(kids.copy)])
+				.toEqual([[], ['It.', 'The children.', 'The label.', 'The title.']])
+			// Docs that are joined with others keep what their members have from the union.
+			for (const interfaces of ['{ events: { opened: [] | [entry: Tree | Pane] } }', '{ events: { opened: [] | [entry: Entry | string] } }', '{ events: { opened: [entry: Tree | Pane] | [name: string, at: number] } }']) {
+				const { copy, problems } = document(at(interfaces), {}, { opened: [{ description: 'It.', ref: 'Entry' }] }, { Entry: entry })
+				expect([problems, fieldTexts(copy)])
+					.toEqual([[], entryTexts])
+			}
+			// Also with those of a plugin that has no type docs, whichever comes first.
+			const ir = at('{ events: { opened: [] | [entry: Tree | Pane] } }')
+			ir.plugins.push({ ...structuredClone(ir.plugins[0]!), type: 'Other' })
+			const own = (label: string) => ({ description: 'It.', fields: { label: text(label), title: text('The title.') } })
+			const other = (payload: object, typeDocs: object) => [{ type: 'Other', docs: { description: 'Another one.', config: null, slots: null, state: null, properties: null, methods: null, watchers: null, reasons: null, types: typeDocs, events: { opened: { description: 'An Event.', payload: [payload] } } } }]
+			const byRef = { description: 'It.', ref: 'Entry' }
+			for (const { copy, problems } of [
+				document(ir, {}, { opened: [byRef] }, { Entry: entry }, null, null, other(own('The label.'), {})),
+				document(ir, {}, { opened: [own('The label.')] }, {}, null, null, other(byRef, { Entry: entry })),
+			]) {
+				expect([problems, fieldTexts(copy)])
+					.toEqual([[], entryTexts])
+			}
+			expect(document(ir, {}, { opened: [byRef] }, { Entry: entry }, null, null, other(own('Another label.'), {})).problems)
+				.toEqual(['docs-conflict Other: events.opened.payload.0'])
+		}, 120_000)
+
+		it('of a union are about a member that has a copy with other docs in another union', () => {
+			const declarations = [...types, 'type Cell = Row | Column', 'interface Slot { cell?: Row | null }', 'interface Box { cell: Cell }', 'type Place = Slot | Box']
+			const ir = extractInterfaces('{ properties: { row: Row, cell: Cell, place: Place } }', declarations)
+			const place = { description: 'A place.', fields: { cell: { description: 'What is there.', ref: 'Cell' } } }
+			const cell = { description: 'A cell.', fields: { id: text('The id of the cell.'), width: text('The width.') } }
+			for (const members of [['cell', 'place', 'row'], ['row', 'place', 'cell'], ['place', 'row', 'cell']]) {
+				const docs: Record<string, object> = { row: { description: 'A row.', ref: 'Row' }, cell: { description: 'A cell.', ref: 'Cell' }, place: { description: 'A place.', ref: 'Place' } }
+				const { problems } = document(ir, {}, {}, { Row: row('A row.'), Cell: cell, Place: place }, Object.fromEntries(members.map(name => [name, docs[name]!])))
+				expect(problems)
+					.toEqual([])
+			}
+		}, 120_000)
+
+		it('that lack fields are completed by the entry with the type docs of its own plugin', () => {
+			const ir = extractInterfaces('{ config: { raw: { place?: Place, places?: { first: Place, [key: string]: Base } }, resolved: {} } }', ['interface Base { name: string }', 'interface Folder { path: string }', 'interface Place { name: string, folder: Folder }'])
+			ir.plugins.push({ ...structuredClone(ir.plugins[0]!), type: 'Other' })
+			const place = { description: 'A place.', fields: { name: text('Its name.'), folder: { description: 'The folder.', ref: 'Folder' } } }
+			const folder = { description: 'A folder.', fields: { path: text('Its path.') } }
+			const first = { description: 'A config.', raw: { fields: { place, places: { description: null } } }, resolved: { description: null } }
+			const other = { description: 'A config.', raw: { fields: { place: { description: null }, places: { description: 'By name.', values: { fields: { name: text('Another name.') } } } } }, resolved: { description: null } }
+			const { copy, problems } = document(ir, {}, {}, { Folder: folder }, null, first, [{ type: 'Other', docs: { description: 'Another one.', config: other, slots: null, state: null, properties: null, methods: null, events: null, watchers: null, reasons: null, types: {} } }])
+			expect(problems.filter(problem => !problem.startsWith('undocumented')))
+				.toEqual([])
+			const placeAt = (copy.plugins[1]!.config!.rawShape as any).properties[1].shape.properties[0].shape
+			expect([placeAt.copyOf, placeAt.properties.map((property: any) => property.doc.summary), copy.types.Folder!.doc.summary])
+				.toEqual(['Place', ['Another name.', 'The folder.'], 'A folder.'])
+		}, 120_000)
+
+		it('that lack fields conflict where one says something else in place than the type docs that the other refers to', () => {
+			const ir = extractInterfaces('{ events: { a: [] | [shelf: Shelf], b: [] | [shelf: Shelf] } }', [...types, 'interface Shelf { main: Row }'])
+			const shelf = (main: object) => [{ description: 'It.', fields: { main: { description: 'The main one.', ...main } } }]
+			const problems = (id: string) => document(ir, {}, { a: shelf({ fields: { id: text(id) } }), b: shelf({ ref: 'Row' }) }, { Row: row('A row.') }).problems
+			expect([problems('The id.'), problems('Another id.')])
+				.toEqual([[], ['docs-conflict events.b.payload.0']])
+		}, 120_000)
+
+		it('that lack fields and are about a union are completed by its entry, with the type docs of its own plugin', () => {
+			const ir = extractInterfaces('{ config: { raw: { place?: Place, places?: { first: Place, [key: string]: Base } }, resolved: {} } }', ['interface Base { name: string }', 'interface Folder { path: string }', 'interface Room { name: string, folder: Folder }', 'interface Hall { name: string, size: number }', 'type Place = Room | Hall'])
+			ir.plugins.push({ ...structuredClone(ir.plugins[0]!), type: 'Other' })
+			const place = { description: 'A place.', fields: { name: text('Its name.'), size: text('Its size.'), folder: { description: 'The folder.', ref: 'Folder' } } }
+			const first = { description: 'A config.', raw: { fields: { place, places: { description: null } } }, resolved: { description: null } }
+			const other = { description: 'A config.', raw: { fields: { place: { description: null }, places: { description: 'By name.', values: { fields: { name: text('Another name.') } } } } }, resolved: { description: null } }
+			const { copy, problems } = document(ir, {}, {}, { Folder: { description: 'A folder.', fields: { path: text('Its path.') } } }, null, first, [{ type: 'Other', docs: { description: 'Another one.', config: other, slots: null, state: null, properties: null, methods: null, events: null, watchers: null, reasons: null, types: {} } }])
+			expect([problems.filter(problem => !problem.startsWith('undocumented')), fieldTexts(copy)])
+				.toEqual([[], ['A place.', 'Another name.', 'By name.', 'Its name.', 'Its path.', 'Its size.', 'The folder.']])
+		}, 120_000)
+
+		it('do not conflict where one of them says less about a type that refers to itself, in the same words', () => {
+			const ir = extractInterfaces('{ properties: { a: Folder, b: Entry } }', ['interface Folder { label: string, target: Folder | null }', 'interface Link { target: Row }', 'interface Row { id: string }', 'type Entry = Folder | Link'])
+			const folder = (label: string) => ({ label: text(label), target: { description: 'What it stands for.', ref: 'Folder' } })
+			const entry = (label: string) => ({ description: 'An entry.', fields: { label: text('The label.'), target: { description: 'What it stands for.', fields: { ...folder(label), id: text('The id.') } } } })
+			const problems = (label: string) => document(ir, {}, {}, { Folder: { description: 'A folder.', fields: folder('The label.') }, Entry: entry(label) }, { a: { description: 'A.', ref: 'Folder' }, b: { description: 'B.', ref: 'Entry' } }).problems
+			expect([problems('The label.'), problems('Another label.')])
+				.toEqual([[], ['docs-conflict types.Entry']])
+		}, 120_000)
+
 		it('take the docs of a Method that returns no value, and of an overloaded one, as Core does', () => {
 			const ir = extractInterfaces('{ methods: { a: () => void | undefined, b: () => Nothing, c: () => Row | undefined, d: { (first: string, second: string): Row, (first: string): void } } }', types)
 			expect(ir.plugins[0]!.methods.map(({ signature }) => signature))
