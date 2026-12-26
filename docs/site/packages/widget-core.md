@@ -3490,15 +3490,15 @@ between two subscribers.
 
 Put the value in a State instead, and write that: Core then settles what the evaluation causes before anyone is told.
 What stays is a limit of `computed`s of your own that you read outside every effect, or for the first time in one: reading one
-that is stale, `alien-signals` can start the evaluation of a Property below it itself, too.
+that is stale, `alien-signals` itself can start what is below it, too, such as the evaluation of a Property.
 
-- When that evaluation leads to a write of a State that a chain of `computed`s reads too (by an inspection listener, by an
-  effect that hears of changed diagnostics, or by a `computed` that sets a State), a `computed` further up in the chain can
+- When that leads to a write of a State that a chain of `computed`s reads too (by an inspection listener of the Property, by an
+  effect that hears of its changed diagnostics, or by a `computed` that sets the State), a `computed` further up in the chain can
   keep the old value until something below it changes again.
-- When it calls an inspection listener that reads another Property which depends on that one, the other Property can keep the old
+- When the evaluation calls an inspection listener that reads another Property which depends on that one, the other Property can keep the old
   value, and miss later changes in the same way.
 
-Read the Property that the `computed` reads on its own before you read the `computed`.
+Before you read the `computed`, read on its own what is below it: the Property, or the `computed` that sets the State.
 
 Whatever is written, an `effect` of your own that both reads a value and writes a State
 or calls a Method can miss a value, or even hear of no later one. The write notifies the others at once, while the
