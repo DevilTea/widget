@@ -473,7 +473,8 @@ function copyValue(value: unknown, canonicalizeNegativeZero = false): PatchResul
 }
 
 function structurallyEqual(left: unknown, right: unknown): boolean {
-	const matched = new WeakMap<object, object>()
+	// The pairs compared so far. One that comes up again is equal or being compared: a difference ends the comparison.
+	const compared = new WeakMap<object, WeakSet<object>>()
 
 	function equal(currentLeft: unknown, currentRight: unknown, depth: number): boolean {
 		if (sameValueZero(currentLeft, currentRight))
@@ -490,10 +491,13 @@ function structurallyEqual(left: unknown, right: unknown): boolean {
 		if (depth > MAX_JSON_DEPTH)
 			return false
 
-		const previous = matched.get(currentLeft)
-		if (previous !== undefined)
-			return previous === currentRight
-		matched.set(currentLeft, currentRight)
+		const partners = compared.get(currentLeft)
+		if (partners === undefined)
+			compared.set(currentLeft, new WeakSet([currentRight]))
+		else if (partners.has(currentRight))
+			return true
+		else
+			partners.add(currentRight)
 
 		try {
 			// Compare JSON-domain kinds, never prototypes: a plain object and a null-prototype object with the

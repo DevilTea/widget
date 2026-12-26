@@ -484,6 +484,21 @@ describe('sourcePatch SameValueZero numbers', () => {
 			.toMatchObject({ ok: false, failure: { code: 'test-failed', operationIndex: 0 } })
 	})
 
+	it('sees no change when an object that the source shares is replaced by equal ones', () => {
+		const shared = { a: [1] }
+		const source = { x: shared, y: shared }
+		expect(applySourcePatch(source, [
+			{ op: 'replace', path: '/x', value: { a: [1] } },
+			{ op: 'replace', path: '/y', value: { a: [1] } },
+		]))
+			.toMatchObject({ ok: true, value: { changed: false } })
+		expect(applySourcePatch(source, [
+			{ op: 'replace', path: '/x', value: { a: [1] } },
+			{ op: 'replace', path: '/y', value: { a: [2] } },
+		]))
+			.toMatchObject({ ok: true, value: { changed: true } })
+	})
+
 	it('writes +0 when a multi-op patch commits an explicit -0 operand', () => {
 		const result = applySourcePatch({ a: 0, b: 1 }, patchOf(
 			{ op: 'replace', path: '/a', value: -0 },
