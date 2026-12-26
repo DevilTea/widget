@@ -352,8 +352,10 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 		if (flags & ts.TypeFlags.Null)
 			return { kind: 'null' }
 		if (type.isUnion()) {
-			const members = type.types.filter(member => !(member.flags & ts.TypeFlags.Undefined))
+			const members = writtenMembersOf(type)
+				.filter(member => !(member.flags & ts.TypeFlags.Undefined))
 				.map(member => shapeOf(member, depth + 1))
+				.flatMap(shape => shape.kind === 'union' ? shape.members : [shape])
 			const hasTrue = members.some(member => member.kind === 'literal' && member.value === true)
 			const hasFalse = members.some(member => member.kind === 'literal' && member.value === false)
 			const merged = hasTrue && hasFalse
@@ -445,6 +447,17 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 		visit(shape)
 	}
 
+	/**
+	 * The members of a union. Of one without a name, the unions with a name that it was written with (`Either` of
+	 * `(Either | null)[]`): the checker flattens them, but keeps them, for its own messages, in `origin`. That is not part of
+	 * its public API (typescript@5): without it, or when they overlap, these are the flattened members. The names in a
+	 * union that is a named type itself are not looked for (`type Condition = LeafCondition | ...`).
+	 */
+	function writtenMembersOf(type: ts.UnionType): ts.Type[] {
+		const { origin } = type as { origin?: ts.Type }
+		return origin !== undefined && origin.isUnion() && namedDeclarationOf(type) === null ? origin.types : type.types
+	}
+
 	function withoutUndefined(type: ts.Type): ts.Type[] {
 		return (type.isUnion() ? type.types : [type]).filter(member => !(member.flags & ts.TypeFlags.Undefined))
 	}
@@ -473,6 +486,9 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 			node = node.type
 		if (!ts.isUnionTypeNode(node) && !isOptional)
 			return null
+		// `Row | unknown` is `unknown`.
+		if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown))
+			return null
 		const written = withoutUndefined(checker.getTypeFromTypeNode(node))
 		const actual = withoutUndefined(type)
 		if (written.length !== actual.length || !written.every(member => actual.includes(member)))
@@ -480,13 +496,28 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 		return shapeOfNode(node, depth)
 	}
 
-	function shapeOfNode(node: ts.TypeNode, depth: number): Shape {
+	/** The members of a union as written, those of a union in parentheses included. */
+	function memberNodesOf(node: ts.TypeNode): ts.TypeNode[] {
 		while (ts.isParenthesizedTypeNode(node))
 			node = node.type
-		if (!ts.isUnionTypeNode(node))
-			return shapeOf(checker.getTypeFromTypeNode(node), depth)
-		const members = node.types.filter(member => member.kind !== ts.SyntaxKind.UndefinedKeyword)
-			.map(member => shapeOfNode(member, depth + 1))
+		return ts.isUnionTypeNode(node) ? node.types.flatMap(memberNodesOf) : [node]
+	}
+
+	function shapeOfNode(node: ts.TypeNode, depth: number): Shape {
+		const type = checker.getTypeFromTypeNode(node)
+		const all = withoutUndefined(type)
+		const written = memberNodesOf(node)
+			.map(member => checker.getTypeFromTypeNode(member))
+			.map(member => ({ type: member, parts: withoutUndefined(member) }))
+			// `never`, an alias of `undefined`, or `'a'` beside `string`.
+			.filter(({ parts }) => parts.some(part => all.includes(part)))
+		// `Row` beside `Row | Span`, or written twice.
+		const kept = written.filter(({ parts }, index) => !written.some((other, at) => at !== index
+			&& (parts.length < other.parts.length || (parts.length === other.parts.length && at < index))
+			&& parts.every(part => other.parts.includes(part))))
+		if (kept.length < 2)
+			return shapeOf(kept[0]?.type ?? type, depth)
+		const members = kept.map(member => shapeOf(member.type, depth + 1))
 			.flatMap(shape => shape.kind === 'union' ? shape.members : [shape])
 		const hasTrue = members.some(member => member.kind === 'literal' && member.value === true)
 		const hasFalse = members.some(member => member.kind === 'literal' && member.value === false)
@@ -641,6 +672,16 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 		return slot
 	}
 
+	/** How the return type of a Method that returns no value is shown (as in Core's `IsNoValue`), or `null` when it returns one. */
+	function noValueText(type: ts.Type): string | null {
+		const flags = (type.isUnion() ? type.types : [type]).map(member => member.flags)
+		if (!flags.every(flag => (flag & (ts.TypeFlags.VoidLike | ts.TypeFlags.Never)) !== 0))
+			return null
+		if (flags.some(flag => (flag & ts.TypeFlags.Void) !== 0))
+			return 'void'
+		return flags.some(flag => (flag & ts.TypeFlags.Undefined) !== 0) ? 'undefined' : 'never'
+	}
+
 	function hasCapability(interfaces: ts.Type, capability: Capability): boolean {
 		const property = interfaces.getProperty(capability)
 		return property !== undefined && (property.flags & ts.SymbolFlags.Optional) === 0
@@ -683,6 +724,26 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 						...(isRest ? { rest: true as const } : {}),
 					}
 				})
+		}
+		/** The positions of a payload written as a union of tuples: the first ones together, the second ones, and so on. */
+		const positionsOfAny = (tuples: readonly ts.Type[]): Pick<EventIr, 'payload' | 'shortest'> => {
+			const all = tuples.map(tuple => positionsOf(tuple, undefined))
+			const shortest = Math.min(...all.map(positions => positions.length))
+			const unique = <Value>(values: Value[]): Value[] => [...new Map(values.map(value => [JSON.stringify(value), value]))
+				.values()]
+			const payload = Array.from({ length: Math.max(...all.map(positions => positions.length)) }, (_, index): EventIr['payload'][number] => {
+				const here = all.flatMap(positions => positions.slice(index, index + 1))
+				const labels = unique(here.map(({ label }) => label))
+				const shapes = unique(here.map(({ shape }) => shape))
+				return {
+					label: labels.length === 1 ? labels[0]! : null,
+					typeText: unique([...here.map(({ typeText }) => typeText), ...(index < shortest ? [] : ['undefined'])])
+						.join(' | '),
+					shape: shapes.length === 1 ? shapes[0]! : { kind: 'union', members: shapes },
+					doc: '',
+				}
+			})
+			return { payload, shortest }
 		}
 		const interfacesSymbol = interfaces.aliasSymbol ?? interfaces.getSymbol()
 		const plugin: PluginIr = {
@@ -741,7 +802,9 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 			return { name: symbol.name, typeText: textOf(memberType), shape: track(memberType, annotationOf(symbol)), doc: emptyDoc() }
 		})
 		plugin.methods = (membersOf(interfaces, 'methods') ?? []).map(({ symbol, type: memberType }): MethodIr => {
-			const signature = checker.getSignaturesOfType(memberType, ts.SignatureKind.Call)[0]
+			// Of an overloaded one the last, as Core's types take it.
+			const signature = checker.getSignaturesOfType(memberType, ts.SignatureKind.Call)
+				.at(-1)
 			if (signature === undefined)
 				throw new Error(`${type}.methods.${symbol.name} is not callable.`)
 			const params = signature.getParameters()
@@ -760,7 +823,7 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 				})
 			const returnType = signature.getReturnType()
 			const returnShape = track(returnType, signature.getDeclaration()?.type)
-			const returnText = textOf(returnType)
+			const returnText = noValueText(returnType) ?? textOf(returnType)
 			return {
 				name: symbol.name,
 				signature: `${symbol.name}(${params.map(param => `${param.rest === true ? '...' : ''}${param.name}${param.optional ? '?' : ''}: ${param.typeText}`)
@@ -776,10 +839,14 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 		plugin.events = (membersOf(interfaces, 'events') ?? []).map(({ symbol, type: memberType }): EventIr => {
 			return {
 				name: symbol.name,
-				payload: checker.isTupleType(memberType)
-					? positionsOf(memberType, annotationOf(symbol))
-							.map(({ optional: _optional, ...position }) => position)
-					: [],
+				...(memberType.isUnion() && memberType.types.every(tuple => checker.isTupleType(tuple))
+					? positionsOfAny(memberType.types)
+					: {
+							payload: checker.isTupleType(memberType)
+								? positionsOf(memberType, annotationOf(symbol))
+										.map(({ optional: _optional, ...position }) => position)
+								: [],
+						}),
 				doc: emptyDoc(),
 			}
 		})

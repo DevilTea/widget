@@ -293,7 +293,8 @@ wrote `widget-plugin-authoring`; it no longer does.
 - Named types with type arguments are expanded inline, not named, and two declarations with one name are told apart
   by a numeric suffix (`Foo`, `Foo2`). Give shared types distinct names.
 - Only the System's module and what it imports are read, not every file of the tsconfig. A global type that another file
-  declares is unknown there, and `--check` refuses the documentation of its fields: refer to that file in the module
+  declares is unknown there. `--check` then refuses the documentation of its fields, or the generator fails with
+  `Cannot read the plugin type and Interfaces of any` (as the type of a State value, or in a config). Refer to that file in the module
   (`/// <reference path="./globals.d.ts" />`), or export the type and import it.
 - A recursive type without a name of its own (such as Core's `JsonValue`) is untyped in the full profile and JSON text
   in the flat form.

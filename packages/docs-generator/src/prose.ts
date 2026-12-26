@@ -23,7 +23,7 @@
  * do not declare, is a `name-mismatch`; a field the types declare and documented docs leave out is a `missing-doc`.
  */
 
-import type { Doc, DocsIssue, DocsNode, NamedType, PluginDocsData, PluginIr, RuntimeFacts, Shape, SystemIr } from './ir'
+import type { Doc, DocsIssue, DocsNode, NamedType, PluginDocsData, PluginIr, PositionIr, RuntimeFacts, Shape, SystemIr } from './ir'
 import { recursiveTypeNames } from './encoding'
 import { docOfDescription, emptyDoc } from './ir'
 
@@ -613,44 +613,85 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 		}
 	}
 
-	/** One entry per position: the parameters of a Method, the payload of an Event. */
-	const applyPositions = <Position extends { shape: Shape, doc: string, rest?: true }>(
-		docs: readonly (DocsNode | null)[] | undefined,
-		positions: readonly Position[],
-		site: Site,
-		waived: boolean,
-		plugin: PluginDocsData,
-	): void => {
-		// A rest position takes any number of entries, each about one value: the first one's fields are shown, and every text.
-		const rest = positions.at(-1)?.rest === true ? positions.at(-1)! : undefined
-		const valueShape = (position: Position): Shape => position === rest && position.shape.kind === 'array' ? position.shape.items : position.shape
-		positions.forEach((position, index) => {
+	/** The docs of a rest parameter, which are those of one value, applied to it. */
+	const applyRest = (entry: DocsNode, shape: Shape, site: Site, plugin: PluginDocsData): void => {
+		// Of a union of tuples, an entry documents what one of them has there.
+		const options = { waived: membersOf(shape).length > 1, describesType: false, checkKeys: false, plugin }
+		if (shape.kind === 'array')
+			return apply(entry, shape.items, site, options)
+		// A list with a name, whose items have their docs in its entry.
+		const { description, ...items } = entry
+		apply({ description, items }, shape, site, options)
+	}
+
+	/**
+	 * The parameters of a Method that has a rest parameter, by the rule of Core's `PositionDocs`: one entry for each
+	 * parameter before the first one that is optional or the rest parameter, then one or more, each for a value of any of
+	 * the others. The first entry of the rest parameter documents its fields, and every one its description.
+	 */
+	const applyRestPositions = (docs: readonly (DocsNode | null)[] | undefined, positions: readonly PositionIr<{ optional: boolean }>[], site: Site, waived: boolean, plugin: PluginDocsData): void => {
+		const restAt = positions.findIndex(position => position.rest)
+		const lead = positions.findIndex(position => position.rest || position.optional)
+		const others: Shape = {
+			kind: 'union',
+			members: positions.slice(lead)
+				.map(({ shape, rest }) => rest === true ? partsAt(shape).items ?? shape : shape),
+		}
+		const extra = Math.max(0, (docs?.length ?? 0) - positions.length)
+		/** What the entries said about each position so far. */
+		const texts = new Map<PositionIr<unknown>, Set<string>>()
+		for (let index = 0; index < Math.max(docs?.length ?? 0, lead + 1); index++) {
 			const entry = docs?.[index]
 			const at = child(site, String(index))
 			if (entry === undefined) {
 				if (!waived)
+					issue('missing-doc', at, `${where(at)} is missing: the types need ${lead + 1} entries or more.`)
+				continue
+			}
+			if (entry === null)
+				continue
+			const position = positions[index <= restAt ? index : Math.max(restAt, index - extra)]!
+			if (index >= lead)
+				checkFieldNames(entry, others, at, plugin)
+			const said = texts.get(position)
+			const text = textOf(entry.description)
+			texts.set(position, new Set([...said ?? [], text]))
+			position.doc = [...texts.get(position)!].filter(Boolean)
+				.join('\n\n')
+			if (said !== undefined)
+				continue
+			if (position.rest === true)
+				applyRest(entry, position.shape, at, plugin)
+			else
+				apply(entry, position.shape, at, { waived: false, describesType: false, checkKeys: index < lead, plugin })
+		}
+	}
+
+	/** One entry per position: the parameters of a Method, the payload of an Event (of a union of tuples, `shortest` or more). */
+	const applyPositions = (
+		docs: readonly (DocsNode | null)[] | undefined,
+		positions: readonly { shape: Shape, doc: string }[],
+		site: Site,
+		waived: boolean,
+		plugin: PluginDocsData,
+		shortest?: number,
+	): void => {
+		positions.forEach((position, index) => {
+			const entry = docs?.[index]
+			const at = child(site, String(index))
+			if (entry === undefined) {
+				if (!waived && index < (shortest ?? positions.length))
 					issue('missing-doc', at, `${where(at)} is missing: the types declare ${positions.length} position(s).`)
 				return
 			}
 			if (entry === null)
 				return
 			position.doc = textOf(entry.description)
-			apply(entry, valueShape(position), at, { waived: false, describesType: false, checkKeys: true, plugin })
+			// Of a union of tuples, the docs are those of one of them.
+			apply(entry, position.shape, at, { waived: shortest !== undefined, describesType: false, checkKeys: true, plugin })
 		})
-		if (docs !== undefined && rest !== undefined) {
-			docs.slice(positions.length)
-				.forEach((entry, index) => {
-					if (entry === null)
-						return
-					checkFieldNames(entry, valueShape(rest), child(site, String(positions.length + index)), plugin)
-					const text = textOf(entry.description)
-					if (text !== '' && text !== rest.doc)
-						rest.doc = rest.doc === '' ? text : `${rest.doc}\n\n${text}`
-				})
-		}
-		else if (docs !== undefined && docs.length > positions.length) {
+		if (docs !== undefined && docs.length > positions.length)
 			issue('name-mismatch', site, `${where(site)} has ${docs.length} entries, but the types declare ${positions.length} position(s).`)
-		}
 	}
 
 	const compareSection = (plugin: PluginIr, section: string, fromTypes: readonly string[] | null, fromDocs: Record<string, unknown> | null): void => {
@@ -720,7 +761,8 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 			const at = child(site, `methods.${method.name}`)
 			const waived = entry.description === null
 			method.doc = docOfDescription(entry.description)
-			applyPositions(entry.params, method.params, child(at, 'params'), waived, docs)
+			const applyParams = method.params.some(param => param.rest) ? applyRestPositions : applyPositions
+			applyParams(entry.params, method.params, child(at, 'params'), waived, docs)
 			const returnsValue = !['void', 'undefined', 'never'].includes(method.returnText)
 			if (entry.returns === undefined) {
 				if (returnsValue && !waived)
@@ -742,7 +784,7 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 			if (entry === undefined)
 				continue
 			event.doc = docOfDescription(entry.description)
-			applyPositions(entry.payload, event.payload, child(site, `events.${event.name}.payload`), entry.description === null, docs)
+			applyPositions(entry.payload, event.payload, child(site, `events.${event.name}.payload`), entry.description === null, docs, event.shortest)
 		}
 
 		compareSection(plugin, 'reasons', plugin.reasons === null ? null : plugin.reasons.map(reason => reason.name), docs.reasons)

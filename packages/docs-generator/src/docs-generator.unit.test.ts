@@ -524,46 +524,192 @@ describe('types from elsewhere', () => {
 			.toEqual([nullable, { kind: 'ref', name: 'Either' }])
 	}, 120_000)
 
-	it('take the docs of one value for each entry of a rest parameter or element, as Core does', () => {
-		const ir = extractInterfaces([
-			'{ methods: { add: (...rows: Row[]) => void',
-			'tag: (name: string, ...tags: string[]) => void',
-			'pair: (...both: [first: string, second?: Row]) => void }',
-			'events: { added: [count: number, ...rows: Row[]] } }',
-		].join(', '), ['interface Row { id: string }'])
-		const plugin = ir.plugins[0]!
-		expect(plugin.methods.map(({ signature }) => signature))
-			.toEqual(['add(...rows: Row[]): void', 'tag(name: string, ...tags: string[]): void', 'pair(first: string, second?: Row | undefined): void'])
-		expect(plugin.events[0]!.payload.map(({ label, typeText, rest }) => [label, typeText, rest]))
-			.toEqual([['count', 'number', undefined], ['rows', 'Row[]', true]])
-		const row = (description: string, field = 'id') => ({ description, fields: { [field]: { description: 'The id.' } } })
-		const problemsWith = (methods: Record<string, object[]>, added: object[]) => {
+	it('keep the name of a union that is an item, a value or an element beside `null`', () => {
+		const { plugins: [plugin], types } = extractState({
+			items: '(Either | null)[]',
+			values: 'Record<string, Either | null>',
+			tuple: '[Either | null]',
+			optional: '[Either?]',
+			generic: 'Maybe<Either>[]',
+			condition: 'Condition',
+		}, [
+			'interface Text { text: string }',
+			'interface Span { from: number }',
+			'type Either = Text | Span',
+			'type Maybe<Value> = Value | null',
+			'interface Group { conditions: (Condition | null)[] }',
+			'type Condition = Either | Group',
+		])
+		const either = { kind: 'ref', name: 'Either' }
+		const nullable = { kind: 'union', members: [{ kind: 'null' }, either] }
+		expect(plugin!.state.map(({ shape }) => shape))
+			.toEqual([
+				{ kind: 'array', items: nullable },
+				{ kind: 'record', value: nullable },
+				{ kind: 'array', items: nullable },
+				{ kind: 'array', items: either },
+				{ kind: 'array', items: nullable },
+				{ kind: 'ref', name: 'Condition' },
+			])
+		expect(types.Group!.shape)
+			.toMatchObject({ properties: [{ shape: { items: { members: [{ kind: 'null' }, { kind: 'ref', name: 'Condition' }] } } }] })
+		// The members of a union that has a name itself are not looked for.
+		expect(types.Condition!.shape)
+			.toEqual({ kind: 'union', members: ['Text', 'Span', 'Group'].map(name => ({ kind: 'ref', name })) })
+	}, 120_000)
+
+	it('of a union hold what the type has, not what another member takes in', () => {
+		const row: Shape = { kind: 'ref', name: 'Row' }
+		const cases: [type: string, shape: Shape][] = [
+			['Row | unknown', { kind: 'unknown' }],
+			['Row | Anything', { kind: 'unknown' }],
+			['{ row: Row | any }', { kind: 'object', properties: [{ name: 'row', optional: false, shape: { kind: 'unknown' }, doc: { summary: '', remarks: '' } }] }],
+			['string | never', { kind: 'string' }],
+			['Row | Nothing', row],
+			['Row | Row', row],
+			['\'a\' | string', { kind: 'string' }],
+			['Row | Either | null', { kind: 'union', members: [{ kind: 'ref', name: 'Either' }, { kind: 'null' }] }],
+			['(Row | string)', { kind: 'union', members: [row, { kind: 'string' }] }],
+		]
+		const { state } = extractState(Object.fromEntries(cases.map(([type], index) => [`m${index}`, type])), ['interface Row { id: string }', 'interface Span { from: number }', 'type Either = Row | Span', 'type Anything = any', 'type Nothing = undefined']).plugins[0]!
+		for (const [index, [type, shape]] of cases.entries()) {
+			expect(state[index]!.shape, type)
+				.toMatchObject(shape)
+		}
+	}, 120_000)
+
+	describe('of a Method and an Event', () => {
+		const types = ['interface Row { id: string }', 'type Rows = Row[]', 'interface List extends Array<Row> {}', 'interface Column { width: number }', 'type Nothing = undefined']
+		const text = (description: string) => ({ description })
+		const row = (description: string) => ({ description, fields: { id: text('The id.') } })
+		const both = (description: string) => ({ description, fields: { id: text('The id.'), width: text('The width.') } })
+		/** The problems that `--check` reports for these docs of the Methods and Events of one plugin, and what became of them. */
+		function document(ir: SystemIr, methods: Record<string, object>, events: Record<string, object[]> = {}) {
 			const copy = structuredClone(ir)
 			applyPluginDocs(copy, { plugins: [{
 				type: 'Probe',
-				capabilities: plugin.capabilities,
+				capabilities: ir.plugins[0]!.capabilities,
 				slots: null,
 				state: null,
 				properties: null,
 				events: null,
-				docs: { description: 'A probe.', config: null, slots: null, state: null, properties: null, watchers: null, reasons: null, types: {}, methods: Object.fromEntries(Object.entries(methods)
-					.map(([name, params]) => [name, { description: 'A Method.', params }])), events: { added: { description: 'Added.', payload: added } } },
+				docs: {
+					description: 'A probe.',
+					config: null,
+					slots: null,
+					state: null,
+					properties: null,
+					watchers: null,
+					reasons: null,
+					types: {},
+					methods: Object.keys(methods).length === 0
+						? null
+						: Object.fromEntries(Object.entries(methods)
+								.map(([name, docs]) => [name, { description: 'A Method.', ...docs }])),
+					events: Object.keys(events).length === 0
+						? null
+						: Object.fromEntries(Object.entries(events)
+								.map(([name, payload]) => [name, { description: 'An Event.', payload }])),
+				},
 			}] } as never)
-			return { copy, problems: copy.docsIssues.map(({ kind, where }) => [kind, where]) }
+			return { copy, problems: copy.docsIssues.map(({ kind, where }) => `${kind} ${where.replace('Probe: ', '')}`) }
 		}
-		const text = (description: string) => ({ description })
-		const { copy, problems } = problemsWith({ add: [row('A row.')], tag: [text('The name.'), text('The first tag.'), text('Another tag.')], pair: [text('The first.'), row('The second.')] }, [text('How many.'), row('A row.')])
-		expect(problems)
-			.toEqual([])
-		expect(copy.plugins[0]!.methods.map(({ params }) => params.map(({ doc }) => doc)))
-			.toEqual([['A row.'], ['The name.', 'The first tag.\n\nAnother tag.'], ['The first.', 'The second.']])
-		expect(problemsWith({ add: [row('A row.'), row('Another.', 'key')], tag: [text('The name.')], pair: [text('The first.'), row('The second.'), text('A third.')] }, [text('How many.'), row('A row.')]).problems)
-			.toEqual([
-				['name-mismatch', 'Probe: methods.add.params.1.fields.key'],
-				['missing-doc', 'Probe: methods.tag.params.1'],
-				['name-mismatch', 'Probe: methods.pair.params'],
-			])
-	}, 120_000)
+
+		it('take the docs of a rest parameter as Core does', () => {
+			const ir = extractInterfaces(`{ methods: { ${[
+				'add: (...rows: Row[]) => void',
+				'tag: (name: string, ...tags: string[]) => void',
+				'pair: (...both: [first: string, second?: Row]) => void',
+				'named: (...rows: Rows) => void',
+				'list: (...rows: List) => void',
+				'late: (level?: Row, ...rest: Column[]) => void',
+				'first: (...args: [...rest: string[], last: number]) => void',
+				'either: (...args: [a: string] | [b: number, c: Row]) => void',
+				'mixed: (...args: [first: string, ...rest: (string | Row)[]]) => void',
+			].join(', ')} } }`, types)
+			expect(ir.plugins[0]!.methods.map(({ signature }) => signature))
+				.toEqual([
+					'add(...rows: Row[]): void',
+					'tag(name: string, ...tags: string[]): void',
+					'pair(first: string, second?: Row | undefined): void',
+					'named(...rows: Rows): void',
+					'list(...rows: List): void',
+					'late(level?: Row | undefined, ...rest: Column[]): void',
+					'first(...rest: string[], last: number): void',
+					'either(...args: [a: string] | [b: number, c: Row]): void',
+					'mixed(first: string, ...rest: (string | Row)[]): void',
+				])
+			const params = (docs: Record<string, object[]>) => Object.fromEntries(Object.entries(docs)
+				.map(([name, entries]) => [name, { params: entries }]))
+			const { copy, problems } = document(ir, params({
+				add: [row('A row.'), row('Another row.')],
+				tag: [text('The name.'), text('The first tag.'), text('Another tag.'), text('Another tag.')],
+				pair: [text('The first.'), row('The second.')],
+				named: [row('A row.')],
+				list: [row('A row.')],
+				late: [both('A level or a column.')],
+				first: [text('A value.'), text('Another.'), text('The last one.')],
+				either: [text('The first.'), row('A row.')],
+				mixed: [text('The first.'), row('A row or a text.')],
+			}))
+			expect(problems)
+				.toEqual([])
+			expect(copy.plugins[0]!.methods.map(method => method.params.map(({ doc }) => doc)))
+				.toEqual([
+					['A row.\n\nAnother row.'],
+					['The name.', 'The first tag.\n\nAnother tag.'],
+					['The first.', 'The second.'],
+					['A row.'],
+					['A row.'],
+					['A level or a column.', ''],
+					['A value.\n\nAnother.', 'The last one.'],
+					['The first.\n\nA row.'],
+					['The first.', 'A row or a text.'],
+				])
+			expect(generateFiles(copy)['skills/system-renderer-implementation/references/probe.md'])
+				.toContain('- `...tags: string[]`: The first tag.')
+			expect(copy.types.Row!.shape)
+				.toMatchObject({ properties: [{ doc: { summary: 'The id.' } }] })
+			expect(document(ir, params({
+				add: [],
+				tag: [text('The name.')],
+				pair: [text('The first.'), row('The second.'), text('A third.')],
+				named: [row('A row.'), { description: 'Another.', fields: { key: text('A key.') } }],
+				list: [row('A row.')],
+				late: [{ description: 'A level.', fields: { ...both('').fields, key: text('A key.') } }],
+				first: [text('A value.')],
+				either: [text('The first.')],
+				mixed: [text('The first.'), row('A row or a text.')],
+			})).problems)
+				.toEqual([
+					'missing-doc methods.add.params.0',
+					'missing-doc methods.tag.params.1',
+					'name-mismatch methods.pair.params',
+					'name-mismatch methods.named.params.1.fields.key',
+					'name-mismatch methods.late.params.0.fields.key',
+				])
+		}, 120_000)
+
+		it('take the docs of a Method that returns no value, and of an overloaded one, as Core does', () => {
+			const ir = extractInterfaces('{ methods: { a: () => void | undefined, b: () => Nothing, c: () => Row | undefined, d: { (first: string, second: string): Row, (first: string): void } } }', types)
+			expect(ir.plugins[0]!.methods.map(({ signature }) => signature))
+				.toEqual(['a(): void', 'b(): undefined', 'c(): Row | undefined', 'd(first: string): void'])
+			expect(document(ir, { a: {}, b: {}, c: {}, d: { params: [text('The first.')] } }).problems)
+				.toEqual(['missing-doc methods.c.returns'])
+		}, 120_000)
+
+		it('take the docs of a payload that is a union of tuples as Core does', () => {
+			const ir = extractInterfaces('{ events: { moved: [to: number] | [row: Row, from: string], closed: [] | [reason: string] } }', types)
+			expect(ir.plugins[0]!.events.map(({ payload, shortest }) => [shortest, payload.map(({ label, typeText }) => [label, typeText])]))
+				.toEqual([[1, [[null, 'number | Row'], ['from', 'string | undefined']]], [0, [['reason', 'string | undefined']]]])
+			expect(document(ir, {}, { moved: [text('Where to.')], closed: [] }).problems)
+				.toEqual([])
+			expect(document(ir, {}, { moved: [row('Which row.'), text('Where from.')], closed: [text('Why.')] }).copy.plugins[0]!.events.map(({ payload }) => payload.map(({ doc }) => doc)))
+				.toEqual([['Which row.', 'Where from.'], ['Why.']])
+			expect(document(ir, {}, { moved: [], closed: [text('Why.'), text('What else.')] }).problems)
+				.toEqual(['missing-doc events.moved.payload.0', 'name-mismatch events.closed.payload'])
+		}, 120_000)
+	})
 
 	it('may form a long chain of named types', () => {
 		const length = 3000

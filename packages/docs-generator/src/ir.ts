@@ -92,7 +92,7 @@ export type PositionIr<Own> = Own & {
 	typeText: string
 	shape: Shape
 	doc: string
-	/** The last one, which takes any number of values: the type is that of their array, the docs are those of one value. */
+	/** Of a Method's rest parameter, which takes any number of values: the type is that of their array, the docs are those of one value. */
 	rest?: true
 }
 
@@ -116,6 +116,8 @@ export interface WatcherIr {
 export interface EventIr {
 	name: string
 	payload: PositionIr<{ label: string | null }>[]
+	/** When the payload is a union of tuples: the length of the shortest one. Each position then has the types of all of them. */
+	shortest?: number
 	doc: Doc
 }
 

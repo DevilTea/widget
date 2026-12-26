@@ -1166,7 +1166,7 @@ describe('the watchers of widgetDocs in a dev server', () => {
 	 * A System outside Vite's root whose `./size` is `size/index.ts` until a `size.ts` is created. Vite's own watcher does
 	 * not see that: `first.ts` is the first file of the directory that does not exist.
 	 */
-	async function serveOutside(loadRuntime?: () => Promise<RuntimeFacts>, onLoaded?: (directory: string) => void, ignored?: string) {
+	async function serveOutside(loadRuntime?: () => Promise<RuntimeFacts>, onLoaded?: (directory: string) => void, ignored?: string, watch: object = {}) {
 		const { directory, system } = writableSystem()
 		const root = mkdtempSync(join(scratch, 'root-'))
 		mkdirSync(join(directory, 'size'))
@@ -1181,7 +1181,7 @@ describe('the watchers of widgetDocs in a dev server', () => {
 			root,
 			logLevel: 'silent',
 			appType: 'custom',
-			server: { middlewareMode: true, hmr: false, ws: false, ...(ignored === undefined ? {} : { watch: { ignored: [ignored] } }) },
+			server: { middlewareMode: true, hmr: false, ws: false, watch: { ...watch, ...(ignored === undefined ? {} : { ignored: [ignored] }) } },
 			plugins,
 		})
 		const createPlugins = (): Plugin[] => [
@@ -1372,7 +1372,7 @@ describe('the watchers of widgetDocs in a dev server', () => {
 	}, 120_000)
 
 	// All watchers of a process share what they opened for a path, and one that has the file that was there before reports nothing.
-	it.each<[string, (file: string) => void]>([
+	it.each<[string, (file: string) => void, string?]>([
 		['an editor saved a new file over it', (file) => {
 			writeFileSync(`${file}.tmp`, 'export interface Size {\n\treplaced?: string\n}\n')
 			renameSync(`${file}.tmp`, file)
@@ -1381,10 +1381,19 @@ describe('the watchers of widgetDocs in a dev server', () => {
 			rmSync(file)
 			writeFileSync(file, 'export interface Size {\n\treplaced?: string\n}\n')
 		}],
-	])('let every server see the edits after %s', async (_how, replace) => {
+		['it was replaced in a directory in which nothing else is looked for', (file) => {
+			writeFileSync(`${file}.tmp`, 'export interface Size {\n\treplaced?: string\n}\n')
+			renameSync(`${file}.tmp`, file)
+		}, 'parts/size.ts'],
+	])('let every server see the edits after %s', async (_how, replace, moved) => {
 		const { directory, server, fields, createSecondServer } = await serveOutside(undefined, undefined, '**/unrelated/**')
 		const second = await createSecondServer(false)
-		const file = join(directory, 'size/index.ts')
+		const file = join(directory, moved ?? 'size/index.ts')
+		if (moved !== undefined) {
+			mkdirSync(join(directory, 'parts'))
+			renameSync(join(directory, 'size/index.ts'), file)
+			writeFileSync(join(directory, 'size/index.ts'), 'export type { Size } from \'../parts/size\'\n')
+		}
 		const expectBoth = async (field: string): Promise<void> => {
 			await vi.waitFor(async () => {
 				const { default: docs } = await second.ssrLoadModule('virtual:widget-docs/badge') as { default: WidgetDocs }
@@ -1521,6 +1530,73 @@ describe('the watchers of widgetDocs in a dev server', () => {
 				.toEqual([])
 			expect(await fields())
 				.toEqual(['first'])
+		}
+		finally {
+			await server.close()
+		}
+	}, 120_000)
+
+	it('see the deletion of a file that the watcher is told to ignore, without reporting it', async () => {
+		const { directory, server, fields } = await serveOutside(undefined, undefined, '**/size/**')
+		const events: string[] = []
+		server.watcher.on('unlink', file => events.push(relative(directory, file)))
+		try {
+			expect(await fields())
+				.toEqual(['first'])
+			await settle()
+			rmSync(join(directory, 'size/index.ts'))
+			await vi.waitFor(async () => expect(await fields())
+				.toEqual([]), { timeout: 10_000, interval: 100 })
+			expect(events)
+				.toEqual([])
+		}
+		finally {
+			await server.close()
+		}
+	}, 120_000)
+
+	it('see that a directory was replaced that holds the one of an input', async () => {
+		const { directory, server, fields } = await serveOutside()
+		const write = (parts: string, field: string): void => {
+			mkdirSync(join(directory, parts, 'deep'), { recursive: true })
+			writeFileSync(join(directory, parts, 'deep/size.ts'), `export interface Size {\n\t${field}?: string\n}\n`)
+		}
+		write('parts', 'first')
+		writeFileSync(join(directory, 'size/index.ts'), 'export type { Size } from \'../parts/deep/size\'\n')
+		try {
+			expect(await fields())
+				.toEqual(['first'])
+			await settle()
+			write('new', 'moved')
+			renameSync(join(directory, 'parts'), join(directory, 'old'))
+			renameSync(join(directory, 'new'), join(directory, 'parts'))
+			await vi.waitFor(async () => expect(await fields())
+				.toEqual(['moved']), { timeout: 10_000, interval: 100 })
+		}
+		finally {
+			await server.close()
+		}
+	}, 120_000)
+
+	it.each([
+		['waits until a file was written', { awaitWriteFinish: { stabilityThreshold: 1000, pollInterval: 50 } }],
+		['polls', { usePolling: true, interval: 1500 }],
+	])('do not report an edit before a watcher that %s does', async (_how, watch) => {
+		const { directory, server, fields } = await serveOutside(undefined, undefined, undefined, watch)
+		const events: string[] = []
+		server.watcher.on('change', file => events.push(relative(directory, file)))
+		try {
+			await fields()
+			await new Promise(resolveTimer => setTimeout(resolveTimer, 2000))
+			writeFileSync(join(directory, 'size/index.ts'), 'export interface Size {\n\tedited?: string\n}\n')
+			await vi.waitFor(() => expect(events)
+				.not
+				.toEqual([]), { timeout: 10_000, interval: 50 })
+			await new Promise(resolveTimer => setTimeout(resolveTimer, 2500))
+			expect(events)
+				.toEqual(['size/index.ts'])
+			expect(await fields())
+				.toEqual(['edited'])
 		}
 		finally {
 			await server.close()
