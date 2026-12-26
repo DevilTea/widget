@@ -297,7 +297,7 @@ export function createValueEncoding(ir: SystemIr): ValueEncoding {
 	 * depth, then (in the flat form) one it fits but for JSON text at a dictionary, then one it matches only shallowly.
 	 * Among those of an object value, a member that declares every key of it comes first, then a dictionary or JSON text,
 	 * then an object type with an index signature: in the flat form a dictionary is `{ entries }`, which such an object
-	 * type would also take.
+	 * type would also take. JSON text of an object or an array comes before a string: the only way to write such a value.
 	 */
 	function candidatesOf(value: unknown, members: readonly Shape[], flat: boolean): Shape[] {
 		const candidates = membersOf(members)
@@ -308,7 +308,7 @@ export function createValueEncoding(ir: SystemIr): ValueEncoding {
 		const rankOf = (candidate: Shape): number => {
 			const misfit = fitsMember(value, candidate, flat) ? 0 : flat && fitsMember(value, candidate, flat, true) ? 4 : 8
 			if (keys === null)
-				return misfit
+				return misfit === 0 && flat && isOpaque(candidate) && isClearlyText(value) ? -1 : misfit
 			const shape = resolve(candidate)
 			if (shape.kind === 'object' && keys.every(key => shape.properties.some(property => property.name === key)))
 				return misfit
@@ -319,6 +319,15 @@ export function createValueEncoding(ir: SystemIr): ValueEncoding {
 		return candidates.map(candidate => ({ candidate, rank: rankOf(candidate) }))
 			.sort((a, b) => a.rank - b.rank)
 			.map(({ candidate }) => candidate)
+	}
+
+	/**
+	 * Whether a value that can be a string or JSON text is taken for the text: that of an object or an array, and of a string,
+	 * so that a string which looks like such text can be written as one. `5` and `null` stay strings if the string comes first.
+	 */
+	function isClearlyText(value: unknown): boolean {
+		const parsed = parseJsonText(value)
+		return (typeof parsed === 'object' && parsed !== null) || (typeof parsed === 'string' && parsed !== value)
 	}
 
 	/**

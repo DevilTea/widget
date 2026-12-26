@@ -300,10 +300,11 @@ wrote `widget-plugin-authoring`; it no longer does.
   in the flat form.
 - A tuple keeps only the union of its element types; the excerpt of an interface that `extends` another does not
   include the base; a type nested deeper than 16 levels inside one named type becomes untyped.
-- In a union of a string and an untyped or recursive type, both are strings in the flat form. When the string comes
-  first, the JSON text a model writes for the other stays a string; `treeToFlat` writes such a value as it is, which
-  converts back but does not fit the LLM schema. When the string comes second, a string that is itself JSON text of a
-  recursive type comes back as that value.
+- In a union of a string and an untyped or recursive type, both are strings in the flat form. Text of a
+  JSON object or array that fits the other type is read as that value, also when the author meant a string. When the
+  string comes first, text of a number, a boolean or `null` stays a string; `treeToFlat` writes such a value as it is,
+  which converts back but does not fit the LLM schema.
+- An overloaded Method is described by its last overload only, the one whose parameters Core's types let you document.
 - In a union of two array types, or of two object types that no literal property tells apart, a value of one can have the
   flat form of a value of the other when a dictionary or JSON text is involved: `[[]]` is `[{}]` of
   `Record<string, string>[]` and `[[]]` of `string[][]`. The converters write such a value in another way when that

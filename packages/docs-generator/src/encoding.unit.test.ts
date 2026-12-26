@@ -89,8 +89,37 @@ describe('union members are chosen by discriminant and required keys', () => {
 			.toStrictEqual({ field: value })
 	})
 
+	it.each([true, false])('reads the JSON text of a recursive type beside a string, whichever comes first (the string: %s)', (isStringFirst) => {
+		const tree: Shape = { kind: 'object', properties: [property('label', text), property('children', { kind: 'array', items: { kind: 'ref', name: 'Tree' } })] }
+		const types: SystemIr['types'] = { Tree: { name: 'Tree', text: 'interface Tree {}', file: 'types.ts', shape: tree, doc: doc() } }
+		const members: Shape[] = [text, { kind: 'ref', name: 'Tree' }]
+		const shape: Shape = { kind: 'object', properties: [property('list', { kind: 'array', items: { kind: 'union', members: isStringFirst ? members : members.toReversed() } })] }
+		const ir = system([plugin('Pick', shape)], types)
+		const value = { list: [{ label: 'a', children: [] }, 'plain', '5', '[1]', '{"label":"a"}', '"quoted"'] }
+		const flat = { list: ['{"label":"a","children":[]}', 'plain', '5', '[1]', '{"label":"a"}', '"quoted"'] }
+		const { encode, decode } = createValueEncoding(ir)
+		expect(encode(value, shape))
+			.toStrictEqual(flat)
+		expect(decode(flat, shape))
+			.toStrictEqual(value)
+		expect(validateSchema(emitLlmSchema(ir), { nodes: [{ id: 'p', type: 'Pick', config: flat }] }))
+			.toEqual([])
+	})
+
+	it.each([true, false])('keeps strings beside an untyped value (the string comes first: %s)', (isStringFirst) => {
+		const members: Shape[] = [text, { kind: 'unknown' }]
+		const shape: Shape = { kind: 'union', members: isStringFirst ? members : members.toReversed() }
+		const { encode, decode } = createValueEncoding(system([plugin('Pick', shape)]))
+		for (const value of ['plain', '5', 'null', '[1]', '{"a":1}', '"quoted"', '"\\"twice\\""', '', { a: [1] }, ['x'], 5, null]) {
+			expect(decode(JSON.parse(JSON.stringify(encode(value, shape))), shape))
+				.toStrictEqual(value)
+		}
+		expect(decode('{"a":1}', shape))
+			.toStrictEqual({ a: 1 })
+	})
+
 	it('writes a value whose own flat form would read as another member in a way that converts back', () => {
-		// JSON text of a `Tree` is a string, and the string member comes first; `[[]]` is also the flat form of `[{}]`.
+		// `[[]]` is also the flat form of `[{}]`.
 		const tree: Shape = { kind: 'object', properties: [property('label', text), property('children', { kind: 'array', items: { kind: 'ref', name: 'Tree' } })] }
 		const types: SystemIr['types'] = { Tree: { name: 'Tree', text: 'interface Tree {}', file: 'types.ts', shape: tree, doc: doc() } }
 		const style: Shape = { kind: 'object', properties: [property('bold', { kind: 'boolean' }, true)] }

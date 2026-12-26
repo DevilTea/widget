@@ -114,10 +114,13 @@ function isAmbiguous(shape: Shape): boolean {
 	})
 }
 
-/** Whether `shape` has a union of a string and JSON text: the text of a value reads as the string, so it is written as it is. */
+/**
+ * Whether `shape` has a union of a string and JSON text that can be of a number, a boolean or `null`: such text reads as the
+ * string, so the value is written as it is. A `Tree` is an object.
+ */
 function hasStringOrText(shape: Shape): boolean {
 	return some(shape, union => union.kind === 'union' && membersOf(union)
-		.some(isOpaque) && membersOf(union)
+		.some(member => isOpaque(member) && !(member.kind === 'ref' && member.name === 'Tree')) && membersOf(union)
 		.some(member => member.kind === 'string' || (member.kind === 'literal' && typeof member.value === 'string')))
 }
 
