@@ -565,8 +565,8 @@ your own is documented field by field). `null` and `undefined` are ignored, so
 required description: one field, parameter, payload position or return value.
 A Method's `params` needs one entry per parameter (by position, because the
 labels of a parameter tuple are not visible to the type system) and at least
-one for a rest parameter; it may be left out when the Method takes no
-parameter. `returns` is left out when the Method returns no value (`void`,
+one for a rest parameter, unless its type is a union of tuples with an empty one;
+it may be left out when the Method takes no parameter. `returns` is left out when the Method returns no value (`void`,
 `undefined`, `never`) and required otherwise. An Event's `payload` may be left
 out for an empty payload. A reason's `details` is required when its payload is
 not `void` and a type error when it is.
@@ -1298,7 +1298,8 @@ createWidgetPlugin('counter')
   entry per parameter, by position (the labels of a parameter tuple are not
   visible to the type system), each a description plus the field docs of the
   parameter's type; it may be left out when the Method takes no parameter, and
-  a rest parameter needs at least one entry. `returns` documents the result the
+  a rest parameter needs at least one entry (none when its type is a union of
+  tuples that has an empty one). `returns` documents the result the
   same way; it is required unless the Method returns no value (`void`,
   `undefined`, `void | undefined`, `never`), where it is not written. A method
   declared as `add: (step: number) => number` takes
@@ -3456,7 +3457,6 @@ The flush then happens after every Runtime call has returned, so subscribers and
 inspection listeners can again run while Core is notifying, and a listener that
 writes can make another subscriber miss its last value.
 
-#### Event inspection: `getEvent(name)`
 A `compute` that reads a `signal` of your own, made with that copy, is evaluated again
 when the signal changes, and its subscribers are notified. But that write is not a call
 into the Runtime: `alien-signals` starts the evaluation itself, while it notifies, so
@@ -3476,6 +3476,7 @@ or calls a Method can miss a value. The write notifies the others at once, while
 effect still runs, and `alien-signals` does not run an effect again for what one of them
 changes meanwhile. Give the write an effect of its own that reads only what it writes from.
 
+#### Event inspection: `getEvent(name)`
 
 `RuntimeWidgetInspection.getEvent(name)` is a passive occurrence channel for
 Events (see [Events](#events)). Unlike State and Property inspection it has no

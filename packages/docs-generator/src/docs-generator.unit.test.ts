@@ -584,7 +584,7 @@ describe('types from elsewhere', () => {
 		const row = (description: string) => ({ description, fields: { id: text('The id.') } })
 		const both = (description: string) => ({ description, fields: { id: text('The id.'), width: text('The width.') } })
 		/** The problems that `--check` reports for these docs of the Methods and Events of one plugin, and what became of them. */
-		function document(ir: SystemIr, methods: Record<string, object>, events: Record<string, object[]> = {}) {
+		function document(ir: SystemIr, methods: Record<string, object>, events: Record<string, object[]> = {}, typeDocs: Record<string, object> = {}, properties: Record<string, object> | null = null) {
 			const copy = structuredClone(ir)
 			applyPluginDocs(copy, { plugins: [{
 				type: 'Probe',
@@ -598,10 +598,10 @@ describe('types from elsewhere', () => {
 					config: null,
 					slots: null,
 					state: null,
-					properties: null,
+					properties,
 					watchers: null,
 					reasons: null,
-					types: {},
+					types: typeDocs,
 					methods: Object.keys(methods).length === 0
 						? null
 						: Object.fromEntries(Object.entries(methods)
@@ -690,12 +690,131 @@ describe('types from elsewhere', () => {
 				])
 		}, 120_000)
 
+		/** The text of every field in the shapes of the plugin's members and of the named types. */
+		const fieldTexts = (ir: SystemIr): string[] => {
+			const texts: string[] = []
+			JSON.stringify([ir.plugins, ir.types], (key, value) => {
+				if (key === 'properties' && Array.isArray(value)) {
+					texts.push(...value.map(property => property.doc?.summary)
+						.filter(Boolean))
+				}
+				return value
+			})
+			return [...new Set(texts)].sort()
+		}
+		const width = (description: string) => ({ description, fields: { width: text('The width.') } })
+
+		it('take the docs of a rest parameter whose type is a union of tuples, also under a name, and show every text', () => {
+			const ir = extractInterfaces(`{ methods: { ${[
+				'named: (...args: Args) => void',
+				'both: (...args: [row: Row] | [row: Row, column: Column]) => void',
+				'late: (level?: Row, ...rest: Column[]) => void',
+				'none: (...args: [] | [reason: string]) => void',
+				'more: (name: string, ...args: [] | [reason: string]) => void',
+				'deep: (...args: [move: { to: { x: number } }] | [move: { to: { from: number } }]) => void',
+				'open: (at?: { place: string }, ...rest: any[]) => void',
+			].join(', ')} } }`, [...types, 'type Args = [row: Row] | [column: Column]'])
+			const { copy, problems } = document(ir, {
+				named: { params: [row('A row.')] },
+				both: { params: [row('A row.'), width('A column.')] },
+				late: { params: [both('A level or a column.')] },
+				none: {},
+				more: { params: [text('The name.')] },
+				deep: { params: [{ description: 'A move.', fields: { to: { description: 'Where to.', fields: { x: text('Across.') } } } }] },
+				open: { params: [text('Anything.')] },
+			})
+			expect(problems)
+				.toEqual([])
+			expect(fieldTexts(copy))
+				.toEqual(['Across.', 'The id.', 'The width.', 'Where to.'])
+			expect(document(ir, { none: { params: [text('Why.')] }, more: {} }).problems.filter(problem => /none|more/.test(problem)))
+				.toEqual(['missing-doc methods.more.params.0'])
+		}, 120_000)
+
+		it('join what several entries of a rest parameter say about a field, and take type docs that one of them names', () => {
+			const ir = extractInterfaces('{ methods: { add: (...rows: { id: string }[]) => void, put: (label?: string, ...rest: Either[]) => void } }', [...types, 'type Either = Row | Column'])
+			const { copy, problems } = document(ir, {
+				add: { params: [row('First.'), { description: 'Then.', fields: { id: text('Another id.') } }] },
+				put: { params: [{ description: 'A label or a value.', ref: 'Either' }] },
+			}, {}, { Either: { description: 'Either.', fields: { id: text('Of a row.'), width: text('Of a column.') } } })
+			expect(problems)
+				.toEqual([])
+			expect(copy.plugins[0]!.methods[0]!.params[0]!.shape)
+				.toMatchObject({ items: { properties: [{ doc: { summary: 'The id.', remarks: 'Another id.' } }] } })
+			expect(fieldTexts(copy))
+				.toEqual(expect.arrayContaining(['Of a column.', 'Of a row.']))
+		}, 120_000)
+
+		it('of one tuple of several do not contradict the whole docs of a type at another place, unless a text differs', () => {
+			const ir = extractInterfaces('{ methods: { put: (row: Wide) => void }, events: { moved: [at: Row] | [at: Wide] } }', [...types, 'interface Wide { id: string, more: string }'])
+			const put = { params: [{ description: 'A row.', fields: { id: text('The id.'), more: text('More.') } }] }
+			const { copy, problems } = document(ir, { put }, { moved: [row('Where.')] })
+			expect([problems, fieldTexts(copy)])
+				.toEqual([[], ['More.', 'The id.']])
+			expect(document(ir, { put }, { moved: [{ description: 'Where.', fields: { id: text('Another id.') } }] }).problems)
+				.toEqual(['docs-conflict events.moved.payload.0'])
+			// Type docs that name one of the types there are about that one.
+			expect(document(ir, { put }, { moved: [{ description: 'Where.', ref: 'Row' }] }, { Row: row('A row.') }).problems)
+				.toEqual([])
+		}, 120_000)
+
+		it('of a generic Method are those of what its type parameter extends', () => {
+			const ir = extractInterfaces('{ methods: { keep: <T extends Row>(row: T, ...others: T[]) => T, any: <T>(value: T) => void } }', types)
+			expect(ir.plugins[0]!.methods.map(({ params, returnShape }) => [...params.map(({ shape }) => shape), returnShape]))
+				.toEqual([
+					[{ kind: 'ref', name: 'Row' }, { kind: 'array', items: { kind: 'ref', name: 'Row' } }, { kind: 'ref', name: 'Row' }],
+					[{ kind: 'unknown' }, { kind: 'unknown' }],
+				])
+			expect(document(ir, { keep: { params: [row('A row.'), row('Others.')], returns: row('The row.') }, any: { params: [text('A value.')] } }).problems)
+				.toEqual([])
+		}, 120_000)
+
+		it('reach a type behind an alias that adds nothing to it', () => {
+			const ir = extractInterfaces('{ properties: { a: MaybeRow, b: (MaybeRow | null)[], c: Two } }', [...types, 'type MaybeRow = Row | undefined', 'type Columns = Column[]', 'type Two = Columns & { readonly length: 2 }'])
+			expect(Object.keys(ir.types))
+				.not.toContain('MaybeRow')
+			const { copy, problems } = document(ir, {}, {}, {}, { a: row('A.'), b: { description: 'B.', items: { fields: { id: text('The id.') } } }, c: { description: 'C.', items: { fields: { width: text('The width.') } } } })
+			expect([problems, fieldTexts(copy)])
+				.toEqual([[], expect.arrayContaining(['The id.', 'The width.'])])
+		}, 120_000)
+
+		it('of a dictionary with fixed keys describe any value of it, and those of an enum object its names', () => {
+			const ir = extractInterfaces('{ properties: { wide: { row: Row & { more: string }, [key: string]: Row }, open: { row: { more: string }, [key: string]: any }, levels: typeof Level } }', [...types, 'enum Level { Low, High }'])
+			const docs = {
+				wide: { description: 'Wide.', values: { fields: { id: text('The id.') } } },
+				open: { description: 'Open.', values: text('Any value.') },
+				levels: { description: 'Levels.', fields: { Low: text('Low.'), High: text('High.') } },
+			}
+			expect(document(ir, {}, {}, {}, docs).problems)
+				.toEqual([])
+			expect(document(ir, {}, {}, {}, { ...docs, wide: { description: 'Wide.', values: { fields: { key: text('No such key.') } } } }).problems)
+				.toEqual(expect.arrayContaining(['name-mismatch properties.wide.values.fields.key']))
+		}, 120_000)
+
 		it('take the docs of a Method that returns no value, and of an overloaded one, as Core does', () => {
 			const ir = extractInterfaces('{ methods: { a: () => void | undefined, b: () => Nothing, c: () => Row | undefined, d: { (first: string, second: string): Row, (first: string): void } } }', types)
 			expect(ir.plugins[0]!.methods.map(({ signature }) => signature))
 				.toEqual(['a(): void', 'b(): undefined', 'c(): Row | undefined', 'd(first: string): void'])
 			expect(document(ir, { a: {}, b: {}, c: {}, d: { params: [text('The first.')] } }).problems)
 				.toEqual(['missing-doc methods.c.returns'])
+		}, 120_000)
+
+		it('show the types of a payload that is a union of tuples as one union', () => {
+			const ir = extractInterfaces(`{ events: { ${[
+				'a: [] | [retry: () => void]',
+				'b: [retry: () => void] | [count: number]',
+				'c: [text: string] | [text: string, at?: number]',
+				'd: [row: Row | null] | [row: string | null]',
+				'e: [list: (string | null)[]] | [list: \'a | null\']',
+			].join(', ')} } }`, types)
+			expect(ir.plugins[0]!.events.map(({ payload }) => payload.map(({ typeText }) => typeText)))
+				.toEqual([
+					['(() => void) | undefined'],
+					['(() => void) | number'],
+					['string', 'number | undefined'],
+					['Row | string | null'],
+					['(string | null)[] | "a | null"'],
+				])
 		}, 120_000)
 
 		it('take the docs of a payload that is a union of tuples as Core does', () => {

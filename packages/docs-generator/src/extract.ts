@@ -318,6 +318,9 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 	/** The type of the keys that are not named: the string index signature's, which covers the others, or any of theirs. */
 	function indexShapeOf(type: ts.Type, depth: number): Shape | null {
 		// The keys of a value are strings, also where the type says a number, a template literal or a branded string.
+		// `typeof Level` of a numeric enum: that a number gives the name back is no key to write.
+		if (((type.getSymbol()?.flags ?? 0) & ts.SymbolFlags.Enum) !== 0)
+			return null
 		const all = checker.getIndexInfosOfType(type)
 			.filter(info => !(info.keyType.flags & ts.TypeFlags.ESSymbolLike))
 		const covering = all.find(info => info.keyType.flags & ts.TypeFlags.String)
@@ -553,6 +556,15 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 		const widgetRef = widgetRefTypesOf(type)
 		if (widgetRef !== null)
 			return { kind: 'string', widgetRef }
+		// `T` of a generic Method is what it extends, as Core's types infer it.
+		if (type.flags & ts.TypeFlags.InstantiableNonPrimitive) {
+			const constraint = checker.getBaseConstraintOfType(type)
+			return constraint === undefined || constraint === type ? { kind: 'unknown' } : shapeOf(constraint, depth)
+		}
+		// An alias of `Row | undefined` is `Row`: no output shows the `undefined`, and the docs there are those of `Row`.
+		const present = type.isUnion() ? withoutUndefined(type) : []
+		if (present.length === 1 && namedDeclarationOf(present[0]!) !== null)
+			return shapeOf(present[0]!, depth)
 		const named = namedDeclarationOf(type)
 		if (named === null) {
 			// A recursive type without a name of its own (one from a dependency, such as Core's `JsonValue`) cannot be
@@ -725,6 +737,17 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 					}
 				})
 		}
+		/** The members of the type as they are shown side by side in a union. */
+		const memberTextsOf = (element: ts.Type): string[] => {
+			if (element.isUnion()) {
+				const text = textOf(element)
+				const ends = [...text.matchAll(/ \| (?:undefined|null)(?=$| \| (?:undefined|null)(?:$| \|))/g)]
+				return ends.length === 0 ? [text] : [text.slice(0, ends[0]!.index), ...ends.map(([end]) => end.slice(3))]
+			}
+			const text = textOf(element)
+			const isFunction = element.getCallSignatures().length + element.getConstructSignatures().length > 0 && text.includes('=>') && !text.startsWith('{')
+			return [isFunction ? `(${text})` : text]
+		}
 		/** The positions of a payload written as a union of tuples: the first ones together, the second ones, and so on. */
 		const positionsOfAny = (tuples: readonly ts.Type[]): Pick<EventIr, 'payload' | 'shortest'> => {
 			const all = tuples.map(tuple => positionsOf(tuple, undefined))
@@ -735,10 +758,16 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 				const here = all.flatMap(positions => positions.slice(index, index + 1))
 				const labels = unique(here.map(({ label }) => label))
 				const shapes = unique(here.map(({ shape }) => shape))
+				const texts = unique([
+					...tuples.flatMap(tuple => checker.getTypeArguments(tuple as ts.TypeReference)
+						.slice(index, index + 1)
+						.flatMap(memberTextsOf)),
+					...(index < shortest ? [] : ['undefined']),
+				])
+				const isEmpty = (text: string): boolean => text === 'null' || text === 'undefined'
 				return {
 					label: labels.length === 1 ? labels[0]! : null,
-					typeText: unique([...here.map(({ typeText }) => typeText), ...(index < shortest ? [] : ['undefined'])])
-						.join(' | '),
+					typeText: texts.length === 1 ? here[0]!.typeText : [...texts.filter(text => !isEmpty(text)), ...texts.filter(isEmpty)].join(' | '),
 					shape: shapes.length === 1 ? shapes[0]! : { kind: 'union', members: shapes },
 					doc: '',
 				}
