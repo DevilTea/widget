@@ -46,7 +46,7 @@ function createHost(states: readonly string[], properties: Record<string, readon
 	const createWidget = (): any => blueprint.createRuntime()
 		.getWidget('host')
 	const runtime = blueprint.createRuntime()
-	return { createWidget, runtime, widget: runtime.getWidget('host') as any }
+	return { createRuntime: () => blueprint.createRuntime(), createWidget, runtime, widget: runtime.getWidget('host') as any }
 }
 
 function low(read: Read) {
@@ -304,6 +304,129 @@ describe('a write of a signal of the host', () => {
 			stop()
 	})
 
+	it.each<[string, (runtime: any, widget: any) => () => void]>([
+		['a listener of the Runtime that has unsubscribed', runtime => runtime.subscribeDiagnostics(() => {})],
+		['a listener of the Property that has unsubscribed', (_runtime, widget) => widget.properties.checked.subscribeDiagnostics(() => {})],
+		['an effect that has stopped', runtime => effect(() => {
+			runtime.getDiagnostics()
+		})],
+	])('reaches every effect of such a Property after its diagnostics were observed by %s', (_name, observe) => {
+		const host = signal(0)
+		const { runtime, widget } = createHost([], {
+			checked: [[], (_read, addDiagnostic) => {
+				if (host() % 2 === 1)
+					addDiagnostic({ message: 'odd' })
+				return host()
+			}],
+			total: [['checked'], read => `${host()} ${read('checked')}`],
+		})
+		observe(runtime, widget)()
+		const saw: unknown[] = []
+		const dispose = [0, 1, 2].map(index => effect(() => {
+			saw[index] = widget.properties.total.get().ok
+		}))
+		for (const value of [1, 2, 3]) {
+			host(value)
+			expect(saw)
+				.toEqual([value % 2 === 0, value % 2 === 0, value % 2 === 0])
+		}
+		for (const stop of dispose)
+			stop()
+	})
+
+	it('reaches every effect of such a Property while the diagnostics of another member are observed', () => {
+		const host = signal(0)
+		const { widget } = createHost([], {
+			checked: [[], (_read, addDiagnostic) => {
+				if (host() % 2 === 1)
+					addDiagnostic({ message: 'odd' })
+				return host()
+			}],
+			total: [['checked'], read => `${host()} ${read('checked')}`],
+		})
+		const unsubscribe = widget.methods.three.subscribeDiagnostics(() => {})
+		const saw: unknown[] = []
+		const dispose = [0, 1, 2].map(index => effect(() => {
+			saw[index] = widget.properties.total.get().ok
+		}))
+		for (const value of [1, 2, 3]) {
+			host(value)
+			expect(saw)
+				.toEqual([value % 2 === 0, value % 2 === 0, value % 2 === 0])
+		}
+		for (const stop of [...dispose, unsubscribe])
+			stop()
+	})
+
+	it.each<[string, (inner: any, runtime: any) => void]>([
+		['reads', () => {}],
+		['writes a State of', inner => inner.state.input.set(5)],
+		['loads the State of', (_inner, runtime) => runtime.loadState({ host: { input: 5 } })],
+		['resets', (inner, runtime) => {
+			inner.state.input.set(5)
+			runtime.resetState()
+		}],
+		['invokes a Method of', inner => inner.methods.three()],
+	])('reaches every effect when a Property that reads it creates a Runtime and %s it', (_name, use) => {
+		const host = signal(0)
+		const inner = createHost(['input'], { double: [['input'], read => read('input') * 2] })
+		const { widget } = createHost([], {
+			preview: [[], () => {
+				const value = host()
+				const runtime = inner.createRuntime()
+				const innerWidget = runtime.getWidget('host') as any
+				use(innerWidget, runtime)
+				return value + innerWidget.properties.double.get().value
+			}],
+			title: [['preview'], read => read('preview')],
+		})
+		const saw: unknown[] = []
+		const dispose = [0, 1, 2].map(index => effect(() => {
+			saw[index] = widget.properties.title.get().value
+		}))
+		for (const value of [1, 2, 3]) {
+			host(value)
+			const { value: title } = widget.properties.title.get()
+			expect([title % 10, saw, getBatchDepth()])
+				.toEqual([value, [title, title, title], 0])
+		}
+		for (const stop of dispose)
+			stop()
+	})
+
+	it('is an operation that has ended when the next read evaluates an overflow again', () => {
+		const host = signal(0)
+		const { widget } = createHost(['input'], {
+			hosted: [[], () => host()],
+			low: [['input'], (read) => {
+				if (control.deep)
+					throw engineOverflow
+				return read('input')
+			}],
+		})
+		const dispose = effect(() => {
+			widget.properties.hosted.get()
+		})
+		host(1)
+		control.deep = true
+		try {
+			expect(() => widget.properties.low.get())
+				.toThrow(RangeError)
+		}
+		finally {
+			control.deep = false
+		}
+		// Within one operation, so that the end of the next one decides.
+		const heard: unknown[] = []
+		const above = createHost(['input'], { low: [['input'], low] })
+		const unsubscribe = above.widget.properties.low.subscribe((result: any) => heard.push(result.value))
+		above.widget.state.input.set(1)
+		expect([widget.properties.low.get().value, heard])
+			.toEqual([0, [1]])
+		unsubscribe()
+		dispose()
+	})
+
 	it('reaches every effect when a Property that reads it invokes a Method', () => {
 		const [host, saved] = [signal(0), signal(0)]
 		const { widget } = createHost(['last'], {
@@ -417,6 +540,28 @@ describe('the cost for effects and computeds of the host', () => {
 			host(value)
 		expect(widgets.every(widget => widget.state.output.get() === 3))
 			.toBe(true)
+		dispose()
+	})
+
+	it('grows with the number of States that an effect writes, not with that times what is above them', () => {
+		const host = signal(0)
+		const states = Array.from({ length: 10_000 }, (_, index) => `s${index}`)
+		const { widget } = createHost(states, {
+			sum: [states, read => states.reduce((sum, name) => sum + read(name), 0)],
+			...Object.fromEntries(states.map(name => [`above-${name}`, [['sum'], (read: Read) => read('sum')]] as const)),
+		})
+		const dispose = effect(() => {
+			const value = host()
+			for (const name of states)
+				widget.state[name].set(value)
+		})
+		for (let value = 1; value <= 3; value++) {
+			for (const name of states)
+				widget.properties[`above-${name}`].get()
+			host(value)
+		}
+		expect(widget.properties['above-s0'].get().value)
+			.toBe(3 * states.length)
 		dispose()
 	})
 

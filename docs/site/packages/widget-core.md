@@ -3461,18 +3461,25 @@ A `compute` that reads a `signal` of your own, made with that copy, is evaluated
 when the signal changes, and its subscribers are notified. But that write is not a call
 into the Runtime: `alien-signals` starts the evaluation itself, while it notifies, so
 Core cannot postpone what the evaluation causes until everything is settled. Other
-effects and subscribers can then keep an old value until the next write when:
+effects and subscribers can then keep an old value, also after later writes of that
+`signal`, when:
 
-- a listener is subscribed to the diagnostics of the Runtime, or an effect reads them,
-  and the evaluation changes the diagnostics of a Property;
-- an inspection listener of a Property that is evaluated there reads other Properties,
-  or writes a State or a signal;
+- the evaluation changes the diagnostics of a Property, or of a Method that a `compute`
+  calls, while a listener is subscribed to them or an effect reads them, alone or as
+  part of the diagnostics of the widget or the Runtime;
+- an inspection listener of a Property that is evaluated there does more than read
+  States: it reads other Properties, calls a Method or writes;
+- a `compute` that is evaluated there creates a Runtime, subscribes to it and writes it;
 - a Property below overflowed the stack.
+
+A listener that runs there must not end another subscription either, or the write of the
+`signal` can throw an error of `alien-signals`; and the isolated-error handler can run
+between two subscribers.
 
 Put the value in a State instead, and write that: a State has none of these limits.
 
 Whatever is written, an `effect` of your own that both reads a value and writes a State
-or calls a Method can miss a value. The write notifies the others at once, while the
+or calls a Method can miss a value, or even hear of no later one. The write notifies the others at once, while the
 effect still runs, and `alien-signals` does not run an effect again for what one of them
 changes meanwhile. Give the write an effect of its own that reads only what it writes from.
 
@@ -4693,12 +4700,12 @@ runtime.dispose()
   hands it over again.
 - **What the handler can rely on.** It never runs while a Runtime is
   evaluating Properties or notifying its subscribers, so it may read
-  Properties, write State and call Methods on any Runtime. The one exception is a host that holds its
-  own `alien-signals` batch around Runtime calls, which is not supported (see
-  [When Property inspection listeners run](#when-property-inspection-listeners-run)):
-  the notifications then run when the host ends its batch, and the handler can
-  run between two subscribers there. Otherwise it depends on where the pass
-  runs:
+  Properties, write State and call Methods on any Runtime. There are two exceptions
+  (see [When Property inspection listeners run](#when-property-inspection-listeners-run)),
+  where it can run between two subscribers: a host that holds its own `alien-signals`
+  batch around Runtime calls, which is not supported, since the notifications then run
+  when the host ends its batch; and the write of a `signal` of the host that a `compute`
+  reads. Otherwise it depends on where the pass runs:
   - after an outermost Runtime call (most reports): nothing of Core is in
     progress, and the handler can do anything top-level host code can;
   - during the notification of an `applyPatch()`: that document is still

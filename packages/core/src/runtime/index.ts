@@ -21,10 +21,9 @@ import type { AnyWidgetPluginTuple } from '../plugin'
 import type { WidgetId, WidgetMemberKey } from '../types'
 import type { PrimitiveRegistryEntry } from './deps'
 import type { WatcherPrimitive } from './watchers'
-import { startBatch } from 'alien-signals'
 import { readCompiledBlueprint } from '../internal/contract'
 import { readWidgetPluginDefinition } from '../plugin'
-import { endBatchDeferringFlush, runRuntimeWrite } from './adapter'
+import { endInvocationBatch, runRuntimeWrite, startInvocationBatch } from './adapter'
 import { createRuntimeAggregate } from './aggregate'
 import { buildBlueprintView } from './blueprint-view'
 import { callbackScope, createRuntimeContext } from './context'
@@ -302,12 +301,12 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 		})
 		if (context.watchers === null) {
 			runRuntimeWrite(() => {
-				startBatch()
+				const isBatchOpen = startInvocationBatch()
 				try {
 					write()
 				}
 				finally {
-					endBatchDeferringFlush()
+					endInvocationBatch(isBatchOpen)
 				}
 			})
 		}

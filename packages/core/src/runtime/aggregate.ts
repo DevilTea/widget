@@ -152,6 +152,7 @@ export function createRuntimeAggregate(
 
 	let revision = 0
 	const revisionSignal = signal(revision)
+	context.diagnosticsRevision = revisionSignal
 
 	function markDirty(position: number): void {
 		if (isDirty[position] === 1)

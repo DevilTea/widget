@@ -6,8 +6,8 @@
 
 import type { RuntimeContext } from './context'
 import type { StatePrimitive } from './state'
-import { computed, effect, getActiveSub, setActiveSub, signal, startBatch } from 'alien-signals'
-import { endBatchDeferringFlush, hostCall, isEngineStackOverflow, writeDeferringFlush } from './adapter'
+import { computed, effect, getActiveSub, getBatchDepth, setActiveSub, signal, startBatch } from 'alien-signals'
+import { endBatchDeferringFlush, hasSubscriber, hostCall, isEngineStackOverflow, writeDeferringFlush } from './adapter'
 
 export const computeExceptionKey: unique symbol = Symbol('@deviltea/widget-core:compute-exception')
 
@@ -74,6 +74,11 @@ export function writeStateValue(s: StatePrimitive, value: unknown, previous: unk
 	hostCall.idleRounds = 0
 	s.context.writtenIn = hostCall.number
 	s.context.remarks = 0
+	s.context.isMarkedForWatcher = false
+	// In a `compute`, which writes only States of a Runtime that it created: an open level would run the other effects of a
+	// flush in the middle of it (see `writeDiagnostics`), and is needed only to hold back what the write itself notifies.
+	if (hostCall.evaluating !== 0 && getBatchDepth() === 0 && hasSubscriber(s.value))
+		startBatch()
 	// By an effect or a computed of the host, which may have read what depends on it.
 	if (getActiveSub() !== undefined)
 		noteWritten(s)
@@ -277,12 +282,12 @@ export function retryUnheard(marked: Set<ThrownProperty> | null): void {
 export function markUnheardForWatcher(): void {
 	hostCall.hasNewUnheard = false
 	for (let context = hostCall.unheard; context; context = context.nextUnheard!) {
-		++context.remarks
+		context.isMarkedForWatcher = true
 		markOverflowedStale(context)
 	}
 }
 
-/** How often the overflowed Properties of a Runtime are marked or evaluated once more for one write. */
+/** How often the overflowed Properties of a Runtime are evaluated once more at the end of an operation for one write. */
 export const MAX_REMARKS = 16
 
 /** The fields of an alien-signals@3.2.1 node that this module uses (see ALIEN-SIGNALS COUPLING in `./property`). */
@@ -426,13 +431,13 @@ export function createMarked(hasReader: boolean): Set<ThrownProperty> | null {
 	return hasReader || isEffectRunning() ? new Set() : null
 }
 
-/** The node of a State's value. alien-signals does not give it away, but an effect that reads the State has a link to it. */
-function nodeOfState(s: StatePrimitive): AlienNode {
+/** The node of a signal. alien-signals does not give it away, but an effect that reads the signal has a link to it. */
+export function nodeOfSignal(read: () => unknown): AlienNode {
 	let node: AlienNode | undefined
 	const reader = setActiveSub(undefined)
 	try {
 		effect(() => {
-			s.value()
+			read()
 			node = (getActiveSub() as AlienNode).deps!.dep
 		})()
 	}
@@ -442,18 +447,27 @@ function nodeOfState(s: StatePrimitive): AlienNode {
 	return node!
 }
 
+/** The computeds that {@link keepAboveInReach} found stale with no effect above them, each with the version of its last evaluation. */
+const unobserved = new WeakMap<AlienNode, number>()
+
 /**
  * Called when Properties were marked, or the States `written` changed, while an effect or a computed, which can be one of the host, runs and may have read
  * them: alien-signals queues neither for that, and passes no later write through a computed that is stale, unless it is
  * `Recursed`. A write that arrives there by two ways, and a second write, takes that away again. So every stale computed above
  * them is marked here, or the effect would hear of no later write until something else reads them. From below, since the
  * effect may read any number of others.
+ *
+ * Nothing is marked when no effect, and no computed that is evaluated, is above. What is stale stays so until it is evaluated, and nothing can come to depend
+ * on it without that, so the next walk ends there: an effect that only writes, one State after another, would otherwise walk
+ * through all that is above them each time.
  */
 export function keepAboveInReach(marked: Set<ThrownProperty> | null, written: Set<StatePrimitive> | null): void {
+	const stale: AlienNode[] = []
+	let isNeeded = false
 	const seen = new Set<AlienNode>()
 	const waiting: AlienNode[] = []
 	for (const s of written ?? []) {
-		for (let link = nodeOfState(s).subs; link !== undefined; link = link.nextSub)
+		for (let link = nodeOfSignal(s.value).subs; link !== undefined; link = link.nextSub)
 			waiting.push(link.sub)
 	}
 	for (const { currentNode } of marked ?? []) {
@@ -461,12 +475,23 @@ export function keepAboveInReach(marked: Set<ThrownProperty> | null, written: Se
 			waiting.push(currentNode as AlienNode)
 	}
 	for (let node = waiting.pop(); node !== undefined; node = waiting.pop()) {
+		if ((node.flags & ALIEN_MUTABLE) === 0 || (node.flags & ALIEN_RECURSED_CHECK) !== 0)
+			isNeeded = true
 		if ((node.flags & ALIEN_MUTABLE) === 0 || seen.has(node))
 			continue
 		seen.add(node)
-		if ((node.flags & ALIEN_STALE) !== 0)
-			node.flags |= ALIEN_RECURSED
+		if ((node.flags & ALIEN_STALE) !== 0) {
+			if ((node.flags & ALIEN_RECURSED) === 0 && unobserved.get(node) === node.deps?.version)
+				continue
+			stale.push(node)
+		}
 		for (let link = node.subs; link !== undefined; link = link.nextSub)
 			waiting.push(link.sub)
+	}
+	for (const node of stale) {
+		if (isNeeded)
+			node.flags |= ALIEN_RECURSED
+		else
+			unobserved.set(node, node.deps?.version ?? 0)
 	}
 }

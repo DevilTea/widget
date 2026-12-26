@@ -113,12 +113,16 @@ export interface RuntimeContext {
 	 * and nothing threw shares its number with the next one, which may then evaluate an overflow once more for no reason.
 	 */
 	writtenIn: number
-	/** How often the overflowed Properties were evaluated again or marked for a watcher since then. */
+	/** How often the overflowed Properties were evaluated again at the end of an operation since then. */
 	remarks: number
+	/** Whether they were marked for a watcher since then. */
+	isMarkedForWatcher: boolean
 	/** Whether `writeStates` is running, which marks them once for all it writes. */
 	isWritingMany: boolean
-	/** Whether a subscriber, an effect or a computed has read diagnostics of this Runtime (see `writeDiagnostics` in `./adapter`). */
+	/** Whether a subscriber, an effect or a computed has ever read diagnostics of this Runtime (see `writeDiagnostics` in `./adapter`). */
 	areDiagnosticsObserved: boolean
+	/** The signal that every commit of diagnostics changes (see `./aggregate`). */
+	diagnosticsRevision: (() => number) | null
 	/** The next Runtime of `hostCall.unheard` (see `./overflow`); `undefined` while this one is not in that list. */
 	nextUnheard: RuntimeContext | null | undefined
 	/**
@@ -159,8 +163,10 @@ export function createRuntimeContext(): RuntimeContext {
 		thrown: null,
 		writtenIn: 0,
 		remarks: 0,
+		isMarkedForWatcher: false,
 		isWritingMany: false,
 		areDiagnosticsObserved: false,
+		diagnosticsRevision: null,
 		nextUnheard: undefined,
 
 		registerSubscription(rawDispose) {

@@ -129,8 +129,8 @@ export function createExecution<Diagnostic extends RuntimeMethodDiagnostic | Run
 export function commitExecutionDiagnostics<Diagnostic>(e: Execution<Diagnostic, unknown>, next: readonly Diagnostic[]): void {
 	if (next === e.committedDiagnostics)
 		return
-	e.committedDiagnostics = next
-	writeDiagnostics(e.context, () => {
+	writeDiagnostics(e.context, e.diagnostics, () => {
+		e.committedDiagnostics = next
 		e.diagnostics(next)
 		e.onDiagnosticsCommitted()
 	})

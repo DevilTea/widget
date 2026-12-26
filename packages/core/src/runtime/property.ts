@@ -1018,7 +1018,8 @@ function bindPropertyFunctions(p: PropertyCell): void {
 		}
 		++segment.nesting
 		++p.inProgress
-		++hostCall.evaluating
+		const { evaluating } = hostCall
+		hostCall.evaluating = evaluating + 1
 		let abandoned = false
 		let keepsLinks = false
 		let isUnheard = false
@@ -1080,8 +1081,8 @@ function bindPropertyFunctions(p: PropertyCell): void {
 			// alien-signals@3.2.1 mechanism.
 			const snapshot = toDiagnosticSnapshot(diagnostics)
 			if (snapshot !== p.committedDiagnostics) {
-				p.committedDiagnostics = snapshot
-				writeDiagnostics(p.context, () => {
+				writeDiagnostics(p.context, p.diagnostics, () => {
+					p.committedDiagnostics = snapshot
 					p.diagnostics(snapshot)
 					p.onDiagnosticsCommitted()
 				})
@@ -1171,10 +1172,11 @@ function bindPropertyFunctions(p: PropertyCell): void {
 					hostCall.hasLeftover = true
 				}
 				// For the watchers once only until another write, or one that always overflows would let them run for ever.
-				if (!keepsLinks || p.context.remarks === 0)
+				if (!keepsLinks || (p.context.remarks === 0 && !p.context.isMarkedForWatcher))
 					hostCall.hasNewUnheard = true
 			}
-			--hostCall.evaluating
+			// Not one less: a deeper evaluation may have had no stack left to do this.
+			hostCall.evaluating = evaluating
 			if (--segment.nesting === 0 && segment.abandonedAt !== null) {
 				segment.recordedTarget = segment.abandonedAt
 				segment.abandonedAt = null

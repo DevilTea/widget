@@ -202,10 +202,64 @@ describe('an overflow that a deep read left behind', () => {
 		dispose()
 	})
 
-	it('is corrected before `subscribe()` returns without a notification, and later writes arrive', () => {
+	it('is corrected before each of many watchers runs that read deep themselves', () => {
+		const count = 150
+		const indices = Array.from({ length: count }, (_, index) => index)
+		const ran: unknown[][] = []
 		const { widget } = createHost({
 			states: ['input'],
-			properties: { low, caught: property(['low'], read => deeply(() => read('low')) ?? 'caught') },
+			properties: Object.assign({}, ...indices.map(index => ({
+				[`low${index}`]: low,
+				[`caught${index}`]: property([`low${index}`], (read) => {
+					try {
+						return read(`low${index}`)
+					}
+					catch {
+						return 'caught'
+					}
+				}),
+			}))),
+			watchers: Object.fromEntries(indices.map(index => [`watch${index}`, {
+				description: undocumented,
+				registerDeps: ({ dep }: any) => ({ before: dep.self.properties.get(`caught${Math.max(0, index - 1)}`), own: dep.self.properties.get(`caught${index}`) }),
+				on: ({ deps }: any) => [deps.before],
+				execute: ({ deps }: any) => {
+					ran.push([index, deps.before().value])
+					deeply(() => deps.own())
+				},
+			}])),
+		})
+		for (const index of indices)
+			widget.properties[`caught${index}`].subscribe(() => {})
+		for (const value of [1, 2]) {
+			ran.length = 0
+			widget.state.input.set(value)
+			expect(ran)
+				.toEqual(indices.map(index => [index, `low ${value}`]))
+		}
+	})
+
+	it.each(['caught', 'thrown'])('is corrected before `subscribe()` returns without a notification, and later writes arrive (%s)', (how) => {
+		const { widget } = createHost({
+			states: ['input'],
+			properties: {
+				low,
+				caught: property(['low'], (read) => {
+					let result: unknown = null
+					let error: unknown = null
+					deeply(() => {
+						try {
+							result = read('low')
+						}
+						catch (caughtError) {
+							error = caughtError
+						}
+					})
+					if (error !== null && how === 'thrown')
+						throw error
+					return result ?? 'caught'
+				}),
+			},
 		})
 		const heard: unknown[] = []
 		const dispose = widget.properties.caught.subscribe((result: any) => {

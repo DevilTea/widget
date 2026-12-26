@@ -36,7 +36,7 @@ import { effect, endBatch, getActiveSub, getBatchDepth, setActiveSub, startBatch
 import { WidgetSystemRuntimeReentrancyError } from '../diagnostic'
 import { jsonEqual } from '../json'
 import { callbackScope } from './context'
-import { createMarked, keepAboveInReach, retryUnheard, tellOfRecovered } from './overflow'
+import { createMarked, keepAboveInReach, nodeOfSignal, retryUnheard, tellOfRecovered } from './overflow'
 
 /**
  * `queueMicrotask` is a host global (browser + Node), not part of the ECMAScript lib this
@@ -570,6 +570,9 @@ function releaseLeftovers(): void {
 	let marked: Set<ThrownProperty> | null | undefined
 	while (hostCall.hasLeftover) {
 		hostCall.hasLeftover = false
+		// Only States that were written: nothing to evaluate or to tell, and a batch would run the other effects of a flush now.
+		if (hostCall.unheard === null && hostCall.recovered === null && hostCall.reread === null)
+			break
 		startBatch()
 		try {
 			if (marked === undefined) {
@@ -729,7 +732,8 @@ export function runRuntimeOperationWith<Result, Argument, Argument2>(fn: (argume
  * which the outermost frame's release closes: its writes never flush on their own, like a nested Method
  * invocation's (see {@link endBatchDeferringFlush}). Flushing them there would run the effects they queue inside
  * the flush that is running the listener's own effect, and alien-signals does not queue an effect again for a
- * write made while that effect runs, so a subscriber whose value the write changes could miss it.
+ * write made while that effect runs, so a subscriber whose value the write changes could miss it. Not while a
+ * `compute` runs, where `writeStateValue` opens the level only for a State that has subscribers.
  *
  * A separate entry rather than a parameter of {@link runRuntimeOperation}, so that a read, outermost or nested,
  * executes nothing for this; and a copy of its body rather than a call to it, so that an outermost write executes
@@ -742,7 +746,7 @@ export function runRuntimeWrite<Result, Argument = undefined, Argument2 = undefi
 	// The nested case first: then the outermost case executes the same bytecodes as `runRuntimeOperation`'s, with
 	// no jump over the other branch.
 	if (operationDepth !== 0) {
-		if (getBatchDepth() === 0)
+		if (getBatchDepth() === 0 && hostCall.evaluating === 0)
 			startBatch()
 	}
 	else {
@@ -822,6 +826,8 @@ function enqueueGeneration(generation: number, subject: object | null): void {
  * happens even when the drain throws (only an exhausted engine stack can make it throw).
  */
 function finishHostCall(): void {
+	// No evaluation is in progress any more, but one that had no stack left at its end may still be counted.
+	hostCall.evaluating = 0
 	try {
 		if (queuedDeliveries.length > 0) {
 			// What a listener calls is an operation of its own.
@@ -1118,27 +1124,40 @@ export function writeDeferringFlush(write: () => void): void {
 }
 
 /**
- * {@link writeDeferringFlush} for the diagnostics of a Property, a Method or a watcher, without a batch level while nothing in
- * the Runtime observes diagnostics (see {@link noteDiagnosticsRead}): such a write flushes nothing. When a signal of the
- * host has changed, the outermost operation can be the evaluation of one Property in the middle of a flush. Closing a level
- * there runs the other effects of that flush, which take the Property above for unchanged and keep the old value for good.
+ * {@link writeDeferringFlush} for the diagnostics of a Property, a Method or a watcher, without a batch level while nothing
+ * observes what is written, `diagnostics` and the Runtime's `diagnosticsRevision`: such a write flushes nothing. When a signal
+ * of the host has changed, the outermost operation can be the evaluation of one Property in the middle of a flush. Closing a
+ * level there runs the other effects of that flush, which take the Property above for unchanged and keep the old value for good.
  */
-export function writeDiagnostics(context: RuntimeContext, write: () => void): void {
-	if (context.areDiagnosticsObserved)
+export function writeDiagnostics(context: RuntimeContext, diagnostics: () => unknown, write: () => void): void {
+	if (context.areDiagnosticsObserved && (hasSubscriber(diagnostics) || (context.diagnosticsRevision !== null && hasSubscriber(context.diagnosticsRevision))))
 		writeDeferringFlush(write)
 	else
 		write()
 }
 
-/** Called before diagnostics are read: whether something observes them, for {@link writeDiagnostics}. */
+/** The nodes of the signals that {@link hasSubscriber} was asked about. */
+const signalNodes = new WeakMap<() => unknown, AlienNode>()
+
+export function hasSubscriber(signal: () => unknown): boolean {
+	let node = signalNodes.get(signal)
+	if (node === undefined) {
+		node = nodeOfSignal(signal) as AlienNode
+		signalNodes.set(signal, node)
+	}
+	return node.subs !== undefined
+}
+
+/** Called before diagnostics are read, for {@link writeDiagnostics}: until something has observed any, nothing does. */
 export function noteDiagnosticsRead(context: RuntimeContext): void {
 	if (getActiveSub() !== undefined)
 		context.areDiagnosticsObserved = true
 }
 
 /**
- * Opens the batch of a Method invocation, unless a `compute` invokes it: such a Method writes nothing, and a level that it
- * opened would be closed in the wrong place (see {@link writeDiagnostics}). {@link endInvocationBatch} takes the answer.
+ * Opens the batch of a Method invocation, or of a call that writes several States, unless a `compute` makes it: such a call can
+ * write only States of a Runtime that the `compute` created, and a level that it opened would be closed in the wrong place
+ * (see {@link writeDiagnostics}). {@link endInvocationBatch} takes the answer.
  */
 export function startInvocationBatch(): boolean {
 	if (hostCall.evaluating !== 0)
@@ -1339,6 +1358,12 @@ export function createTrackedSubscription<Value>(
 	let seenChanges = 0
 	let seenReevaluations = 0
 
+	const begin = (): void => {
+		countedIn = 0
+		seenChanges = hostCall.changes
+		if (subject === 'Property')
+			opening = getActiveSub()!
+	}
 	const notify = (): void => {
 		let value: Value
 		try {
@@ -1346,7 +1371,7 @@ export function createTrackedSubscription<Value>(
 		}
 		catch (error) {
 			if (countedIn === -1)
-				countedIn = 0
+				begin()
 			reportTrackedReadException(error)
 			beginOverflowRound()
 			return
@@ -1361,9 +1386,7 @@ export function createTrackedSubscription<Value>(
 		seenChanges = changes
 		seenReevaluations = reevaluations
 		if (countedIn === -1) {
-			countedIn = 0
-			if (subject === 'Property')
-				opening = getActiveSub()!
+			begin()
 			return
 		}
 		if (!isNews || (opening !== null && opening === getActiveSub() && isUnwritten)) {

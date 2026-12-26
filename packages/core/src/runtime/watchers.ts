@@ -17,8 +17,8 @@ import type { CompiledDependency, CompiledWatcherMember, InternalNodeId } from '
 import type { RuntimeContext } from './context'
 import type { PrimitiveRegistryEntry } from './deps'
 import type { BuildResultDiagnostic, ExecutionParams } from './execution'
-import { setActiveSub, startBatch } from 'alien-signals'
-import { beginOverflowRound, endBatchDeferringFlush, endInvocationBatch, hostCall, isRuntimeIdle, reportIsolatedException, reportTrackedReadException, runRuntimeOperation, startInvocationBatch } from './adapter'
+import { setActiveSub } from 'alien-signals'
+import { beginOverflowRound, endInvocationBatch, hostCall, isRuntimeIdle, reportIsolatedException, reportTrackedReadException, runRuntimeOperation, startInvocationBatch } from './adapter'
 import { callbackScope } from './context'
 import { buildWatcherResultDiagnostic } from './diagnostics'
 import { createExecution, execute } from './execution'
@@ -151,7 +151,7 @@ export class WatcherScheduler {
 	restore(restore: (writtenOnly: boolean) => void): void {
 		const writtenOnly = isRuntimeIdle()
 		runRuntimeOperation(() => {
-			startBatch()
+			const isBatchOpen = startInvocationBatch()
 			++this.operations
 			try {
 				restore(writtenOnly)
@@ -163,7 +163,7 @@ export class WatcherScheduler {
 			}
 			finally {
 				--this.operations
-				endBatchDeferringFlush()
+				endInvocationBatch(isBatchOpen)
 			}
 		})
 	}
@@ -175,7 +175,7 @@ export class WatcherScheduler {
 	 */
 	initialize(): void {
 		runRuntimeOperation(() => {
-			startBatch()
+			const isBatchOpen = startInvocationBatch()
 			this.settling = true
 			try {
 				this.detached(() => {
@@ -190,7 +190,7 @@ export class WatcherScheduler {
 				this.settling = false
 				this.queuedEvents = []
 				this.unmarkAll()
-				endBatchDeferringFlush()
+				endInvocationBatch(isBatchOpen)
 			}
 		})
 	}

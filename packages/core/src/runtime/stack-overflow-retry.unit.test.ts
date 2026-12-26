@@ -18,7 +18,7 @@ import type { WidgetChild } from '../types'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createWidgetPlugin, createWidgetSystem, setIsolatedErrorHandler, undocumented } from '../index'
 import { inspectRuntime } from '../inspection'
-import { runRuntimeOperation } from './adapter'
+import { hostCall, runRuntimeOperation } from './adapter'
 
 /** A genuine engine stack overflow, captured once at a shallow stack so a compute can rethrow it. */
 function captureEngineStackOverflow(): unknown {
@@ -142,6 +142,21 @@ describe('a stack overflow outcome', () => {
 			.toThrow(engineOverflow as Error)
 		expect(control.computeRuns)
 			.toBe(2)
+	})
+
+	it('leaves no evaluation counted as in progress after the call, also when one had no stack left at its end', () => {
+		const { widget, control } = createHarness()
+		control.throwing = engineOverflow
+
+		runRuntimeOperation(() => {
+			expect(() => widget.properties.flaky.get())
+				.toThrow(engineOverflow as Error)
+			// What such an evaluation leaves behind.
+			hostCall.evaluating = 1
+		})
+
+		expect(hostCall.evaluating)
+			.toBe(0)
 	})
 
 	it('stays the outcome within the call that produced it, and not in the next', () => {

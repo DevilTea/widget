@@ -12,9 +12,9 @@ import type { RuntimeState } from '../internal/contract'
 import type { ErasedWidgetStateMemberDefinition } from '../plugin'
 import type { WidgetId, WidgetMemberKey } from '../types'
 import type { RuntimeContext } from './context'
-import { signal, startBatch } from 'alien-signals'
+import { signal } from 'alien-signals'
 import { EMPTY_DIAGNOSTICS } from '../diagnostic'
-import { createTrackedSubscription, endBatchDeferringFlush, hostCall, invokeListenerIsolated, isRuntimeIdle, MAX_NOTIFICATIONS_PER_CALL, readUntracked, reportListenerLimit, runRuntimeWrite, writeDeferringFlush } from './adapter'
+import { createTrackedSubscription, endInvocationBatch, hostCall, invokeListenerIsolated, isRuntimeIdle, MAX_NOTIFICATIONS_PER_CALL, readUntracked, reportListenerLimit, runRuntimeWrite, startInvocationBatch, writeDiagnostics } from './adapter'
 import { createOperationCollector } from './collector'
 import { callbackScope } from './context'
 import { buildDefaultStateValidationDiagnostic, buildStateValidationDiagnostic, freezeDiagnosticSnapshot } from './diagnostics'
@@ -79,7 +79,7 @@ export function createStateLedger(stateCount: number): StateLedger {
 export function restoreInitialState(context: RuntimeContext, ledger: StateLedger, first: number, end: number, writtenOnly = isRuntimeIdle()): void {
 	context.assertActive()
 	runRuntimeWrite(() => {
-		startBatch()
+		const isBatchOpen = startInvocationBatch()
 		try {
 			const { dirty, states } = ledger
 			let ordinal = first
@@ -104,7 +104,7 @@ export function restoreInitialState(context: RuntimeContext, ledger: StateLedger
 			})
 		}
 		finally {
-			endBatchDeferringFlush()
+			endInvocationBatch(isBatchOpen)
 		}
 	})
 }
@@ -291,8 +291,8 @@ function publishChange(s: StateCell, value: unknown): void {
 function commitDiagnostics(s: StateCell, next: readonly RuntimeStateDiagnostic[]): void {
 	if (next === s.committedDiagnostics)
 		return
-	s.committedDiagnostics = next
-	writeDeferringFlush(() => {
+	writeDiagnostics(s.context, s.diagnostics, () => {
+		s.committedDiagnostics = next
 		s.diagnostics(next)
 		s.onDiagnosticsCommitted()
 	})
