@@ -42,14 +42,16 @@ describe('resetState inside a listener of the write that is still running', () =
 		})
 
 		a.set(2)
-		expect(codes())
-			.toEqual([])
+		expect([a.get(), codes()])
+			.toEqual([null, ['invalid-state-value']])
+
+		a.set(3)
+		expect([a.get(), codes()])
+			.toEqual([3, []])
 
 		runtime.resetState()
-		expect(a.get())
-			.toBeNull()
-		expect(codes())
-			.toEqual(['invalid-state-value'])
+		expect([a.get(), codes()])
+			.toEqual([null, ['invalid-state-value']])
 	})
 
 	interface UnsetInterfaces extends WidgetInterfaces {

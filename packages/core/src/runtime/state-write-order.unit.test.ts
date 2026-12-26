@@ -121,6 +121,33 @@ describe('a `set()` by the host', () => {
 			.toEqual([6, 0, []])
 	})
 
+	it.each(['the Runtime', 'the widget'])('leaves the initial diagnostics when a listener resets %s', (what) => {
+		const invalid = createWidgetPlugin('invalid')
+			.description(undocumented)
+			.interfaces<{ state: { count: number } }>()
+			.state(state => state.count({ description: undocumented, validate: (input): input is number => typeof input === 'number' && input < 100, default: () => 100 }))
+			.done()
+		const blueprint = createWidgetSystem({ plugins: [invalid] })
+			.createBlueprint({ id: 'a', type: 'invalid' })
+		if (blueprint.status !== 'valid')
+			throw new Error('Expected a valid Blueprint.')
+		const runtime = blueprint.createRuntime()
+		const { state: { count }, ...widget } = runtime.getWidget('a')!
+		const initial = count.getDiagnostics()
+		count.subscribe((value) => {
+			if (value === 5)
+				(what === 'the Runtime' ? runtime : widget).resetState()
+		})
+		count.set(5)
+		expect([count.get(), count.getDiagnostics()])
+			.toEqual([null, initial])
+		expect(initial)
+			.toHaveLength(1)
+		count.set(6)
+		expect([count.get(), count.getDiagnostics()])
+			.toEqual([6, []])
+	})
+
 	it('leaves inspection with the value of a listener that writes another State after it', () => {
 		const { widget, inspection } = createCounter()
 		widget.state.count.subscribe((value) => {

@@ -238,6 +238,7 @@ function restoreInitial(s: StateCell, clearMark: boolean): void {
 		markCleanUnlessNaN(s.dirty, s.ordinal, s.initialValue)
 	const previous = s.value()
 	writeStateValue(s, s.initialValue, previous)
+	keepDiagnostics(s)
 	commitDiagnostics(s, s.initialDiagnostics)
 	if (s.initialValue !== previous)
 		publishChange(s, s.initialValue)
@@ -287,8 +288,16 @@ let writesInProgress = 0
 /** The States that were published during the outermost of them; a write that starts takes its own State out. */
 let publishedMeanwhile: Set<StateCell> | null = null
 
-/** The States that rejected a value during the outermost of them, handled alike: they keep the diagnostics of that. */
+/** The States that rejected a value during the outermost of them, or were reset, handled alike: they keep the diagnostics of that. */
 let rejectedMeanwhile: Set<StateCell> | null = null
+
+/** The `set()` that is in progress further out is not to take away the diagnostics that are committed for `s` now. */
+function keepDiagnostics(s: StateCell): void {
+	if (writesInProgress !== 0) {
+		rejectedMeanwhile ??= new Set()
+		rejectedMeanwhile.add(s)
+	}
+}
 
 /** What follows a changed value, once its diagnostic snapshot is committed too. */
 function publishChange(s: StateCell, value: unknown): void {
@@ -376,10 +385,7 @@ function attemptSetUnmarked(s: StateCell, candidate: unknown): ExecutionResult<u
 		// fresh array here and needs the same immutable-snapshot treatment (diagnostic #10 diagnostic-snapshot
 		// contract).
 		const diagnostics = finalized.length > 0 ? finalized : freezeDiagnosticSnapshot([buildDefaultStateValidationDiagnostic(s.widgetId, s.key, candidate)])
-		if (writesInProgress !== 0) {
-			rejectedMeanwhile ??= new Set()
-			rejectedMeanwhile.add(s)
-		}
+		keepDiagnostics(s)
 		commitDiagnostics(s, diagnostics)
 		return { ok: false, failure: { diagnostics: diagnostics as readonly [RuntimeStateDiagnostic, ...RuntimeStateDiagnostic[]] } }
 	}
