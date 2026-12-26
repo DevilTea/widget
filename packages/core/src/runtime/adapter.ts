@@ -32,7 +32,7 @@ import type { ExecutionResult } from '../execution-result'
 import type { RuntimeContext } from './context'
 import type { ThrownProperty } from './overflow'
 import type { StatePrimitive } from './state'
-import { effect, endBatch, getActiveSub, getBatchDepth, setActiveSub, signal, startBatch } from 'alien-signals'
+import { effect, endBatch, getActiveSub, getBatchDepth, setActiveSub, startBatch } from 'alien-signals'
 import { WidgetSystemRuntimeReentrancyError } from '../diagnostic'
 import { jsonEqual } from '../json'
 import { callbackScope } from './context'
@@ -258,17 +258,11 @@ let entryBatchDepth = 0
 let unclosedBatchDepth = -1
 /** Set by {@link closeBatches} when it throws what an effect threw, after it closed every level. */
 let closedBeforeThrow = false
-/** Whether {@link deferRelease} left the batch open: what the call has to deliver waits, too. */
-let isReleaseDeferred = false
 
 /** Closes the levels of {@link unclosedBatchDepth}. */
 function closeForgottenBatches(): void {
-	// Another computed that the same flush evaluates: that is not over yet.
-	if (isReleaseDeferred && isStillEvaluated())
-		return
 	entryBatchDepth = unclosedBatchDepth
 	unclosedBatchDepth = -1
-	isReleaseDeferred = false
 	++operationDepth
 	try {
 		releaseBatches()
@@ -397,6 +391,7 @@ export const hostCall = {
 	reread: null as ThrownProperty[] | null,
 	rereadInEffect: false,
 	written: null as Set<StatePrimitive> | null,
+	isFlushEvaluation: false,
 }
 
 /**
@@ -500,12 +495,6 @@ export function isOutsideOperation(): boolean {
 	return operationDepth === 0
 }
 
-/** alien-signals@3.2.1 `ReactiveFlags.Mutable`: a signal or a computed, not an effect. */
-const ALIEN_MUTABLE = 1
-
-/** alien-signals@3.2.1 `ReactiveFlags.Watching`: an effect that is not queued. */
-const ALIEN_WATCHING = 2
-
 /** alien-signals@3.2.1 `ReactiveFlags.Recursed`: a write is passed on although the node is stale already. */
 const ALIEN_RECURSED = 8
 
@@ -535,91 +524,30 @@ const ALIEN_STALE = 16 | 32
  * Then the same once more for what {@link retryUnheard} and {@link tellOfRecovered} mark, if anything is listed.
  */
 function releaseBatches(): void {
-	const isOpen = getBatchDepth() > entryBatchDepth
-	if ((isOpen || hostCall.hasLeftover) && entryBatchDepth === 0 && isEvaluatedByFlush()) {
-		deferRelease(isOpen)
-		return
-	}
-	if (isOpen)
+	if (getBatchDepth() > entryBatchDepth)
 		closeBatches()
-	if (hostCall.hasLeftover)
+	if (hostCall.hasLeftover && !hostCall.isFlushEvaluation)
 		releaseLeftovers()
+}
+
+/**
+ * Runs the evaluation of a Property that alien-signals starts outside every operation, in the flush for a changed signal
+ * of the host, as an operation. It opens no batch, whose end would run the other effects of that flush now (see
+ * {@link writeDiagnostics}): an overflow from before is evaluated again, and its dependents hear of it, by a later operation.
+ */
+export function runFlushEvaluation<Result>(evaluate: () => Result): Result {
+	hostCall.isFlushEvaluation = true
+	try {
+		return runRuntimeOperation(evaluate)
+	}
+	finally {
+		hostCall.isFlushEvaluation = false
+	}
 }
 
 /** What reads in the outermost operation: also what a Property's boundary read has set aside (`hostCall.reader`). */
 function runningReader(): AlienNode | undefined {
 	return (hostCall.reader ?? getActiveSub()) as AlienNode | undefined
-}
-
-/**
- * Whether alien-signals evaluates a computed in the middle of a flush, and the operation is part of that evaluation: a
- * Property's, when a signal of the host has changed, or one of the host's that reads a Property. Closing the batch would
- * check the other effects of that flush now, those above that computed included. It has no new value yet, so what is between
- * them would be left as unchanged, with the old value, for good. An effect has no `Watching` from when it is queued until it runs.
- */
-function isEvaluatedByFlush(): boolean {
-	const reader = runningReader()
-	if (reader === undefined || (reader.flags & ALIEN_MUTABLE) === 0)
-		return false
-	const seen = new Set<AlienNode>()
-	const waiting = [reader]
-	for (let node = waiting.pop(); node !== undefined; node = waiting.pop()) {
-		if ((node.flags & (ALIEN_MUTABLE | ALIEN_WATCHING)) === 0)
-			return true
-		if ((node.flags & ALIEN_MUTABLE) === 0 || seen.has(node))
-			continue
-		seen.add(node)
-		for (let link = node.subs; link !== undefined; link = link.nextSub)
-			waiting.push(link.sub)
-	}
-	return false
-}
-
-/** What the flush in progress evaluated is settled now: an operation closes the batch, and delivers what waits. */
-function closeDeferredBatch(): void {
-	// Once more when what that checks leaves it open again: the effect that runs this is not queued meanwhile.
-	// eslint-disable-next-line no-unmodified-loop-condition -- the operation changes it
-	for (; isReleaseDeferred; runRuntimeOperation(() => {})) {
-		if (getBatchDepth() === 0)
-			startBatch()
-	}
-}
-
-/** The effect that finishes a flush for {@link deferRelease}, and the signal that queues it. */
-const closer = { signal: null as { (): number, (value: number): void } | null, node: null as AlienNode | null, runs: 0 }
-
-/**
- * Whether the operation is part of a computed as well, in the flush for which the release was deferred, so that it stays
- * deferred. One that ended early has given its queued effects `Watching` back.
- */
-function isStillEvaluated(): boolean {
-	return (closer.node!.flags & ALIEN_WATCHING) === 0 && ((runningReader()?.flags ?? 0) & ALIEN_MUTABLE) !== 0
-}
-
-/**
- * Leaves the batch open until the end of the flush in progress, where an effect of Core's own closes it. If that flush does
- * not get there (an effect threw), the next outermost operation does (see {@link unclosedBatchDepth}).
- */
-function deferRelease(isOpen: boolean): void {
-	if (!isOpen)
-		startBatch()
-	isReleaseDeferred = true
-	unclosedBatchDepth = 0
-	const reader = setActiveSub(undefined)
-	try {
-		if (closer.signal === null) {
-			const queue = closer.signal = signal(0)
-			effect(() => {
-				closer.node = getActiveSub() as AlienNode
-				if (queue() !== 0)
-					readUntracked(closeDeferredBatch)
-			})
-		}
-		closer.signal(++closer.runs)
-	}
-	finally {
-		setActiveSub(reader)
-	}
 }
 
 function closeBatches(): void {
@@ -894,12 +822,12 @@ function enqueueGeneration(generation: number, subject: object | null): void {
  * happens even when the drain throws (only an exhausted engine stack can make it throw).
  */
 function finishHostCall(): void {
-	// The caller advances the number.
-	if (isReleaseDeferred)
-		return
 	try {
-		if (queuedDeliveries.length > 0)
+		if (queuedDeliveries.length > 0) {
+			// What a listener calls is an operation of its own.
+			hostCall.isFlushEvaluation = false
 			deliverQueued()
+		}
 	}
 	finally {
 		hostCall.hasWork = false
@@ -1187,6 +1115,41 @@ export function writeDeferringFlush(write: () => void): void {
 
 	startBatch()
 	write()
+}
+
+/**
+ * {@link writeDeferringFlush} for the diagnostics of a Property, a Method or a watcher, without a batch level while nothing in
+ * the Runtime observes diagnostics (see {@link noteDiagnosticsRead}): such a write flushes nothing. When a signal of the
+ * host has changed, the outermost operation can be the evaluation of one Property in the middle of a flush. Closing a level
+ * there runs the other effects of that flush, which take the Property above for unchanged and keep the old value for good.
+ */
+export function writeDiagnostics(context: RuntimeContext, write: () => void): void {
+	if (context.areDiagnosticsObserved)
+		writeDeferringFlush(write)
+	else
+		write()
+}
+
+/** Called before diagnostics are read: whether something observes them, for {@link writeDiagnostics}. */
+export function noteDiagnosticsRead(context: RuntimeContext): void {
+	if (getActiveSub() !== undefined)
+		context.areDiagnosticsObserved = true
+}
+
+/**
+ * Opens the batch of a Method invocation, unless a `compute` invokes it: such a Method writes nothing, and a level that it
+ * opened would be closed in the wrong place (see {@link writeDiagnostics}). {@link endInvocationBatch} takes the answer.
+ */
+export function startInvocationBatch(): boolean {
+	if (hostCall.evaluating !== 0)
+		return false
+	startBatch()
+	return true
+}
+
+export function endInvocationBatch(isOpen: boolean): void {
+	if (isOpen)
+		endBatchDeferringFlush()
 }
 
 /**

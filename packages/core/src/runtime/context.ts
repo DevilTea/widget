@@ -117,6 +117,8 @@ export interface RuntimeContext {
 	remarks: number
 	/** Whether `writeStates` is running, which marks them once for all it writes. */
 	isWritingMany: boolean
+	/** Whether a subscriber, an effect or a computed has read diagnostics of this Runtime (see `writeDiagnostics` in `./adapter`). */
+	areDiagnosticsObserved: boolean
 	/** The next Runtime of `hostCall.unheard` (see `./overflow`); `undefined` while this one is not in that list. */
 	nextUnheard: RuntimeContext | null | undefined
 	/**
@@ -158,6 +160,7 @@ export function createRuntimeContext(): RuntimeContext {
 		writtenIn: 0,
 		remarks: 0,
 		isWritingMany: false,
+		areDiagnosticsObserved: false,
 		nextUnheard: undefined,
 
 		registerSubscription(rawDispose) {

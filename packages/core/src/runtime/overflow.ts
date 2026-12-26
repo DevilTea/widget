@@ -75,26 +75,35 @@ export function writeStateValue(s: StatePrimitive, value: unknown, previous: unk
 	s.context.writtenIn = hostCall.number
 	s.context.remarks = 0
 	// By an effect or a computed of the host, which may have read what depends on it.
-	if (getActiveSub() !== undefined) {
-		hostCall.written ??= new Set()
-		hostCall.written.add(s)
-		hostCall.hasLeftover = true
-	}
+	if (getActiveSub() !== undefined)
+		noteWritten(s)
 	// The listener may read, and write on.
 	if (s.inspectionListeners !== null)
 		s.context.isWritingMany = false
-	if (s.context.thrown === null || s.context.isWritingMany) {
+	if (s.context.thrown === null) {
 		s.value(value)
 		return
 	}
 	startBatch()
 	try {
+		// Also by one that writes with no active subscriber: marking what overflowed is a second write to what is above it.
+		if (hostCall.written !== null || isEffectRunning())
+			noteWritten(s)
 		s.value(value)
+		if (s.context.isWritingMany)
+			return
 		markOverflowedStale(s.context)
 	}
 	finally {
 		endBatchDeferringFlush()
 	}
+}
+
+/** Lists `s` for {@link keepAboveInReach} at the end of the operation. */
+function noteWritten(s: StatePrimitive): void {
+	hostCall.written ??= new Set()
+	hostCall.written.add(s)
+	hostCall.hasLeftover = true
 }
 
 /**
@@ -156,19 +165,40 @@ function countProgress(): number {
 	return hostCall.changes + hostCall.recoveries
 }
 
-/** Whether an effect depends on `node`; `observed` and `unobserved` hold what is known already. */
-function isObserved(node: AlienNode, observed: Set<AlienNode>, unobserved: Set<AlienNode>): boolean {
-	const waiting = [node]
-	for (let next = waiting.pop(); next !== undefined; next = waiting.pop()) {
-		if (observed.has(next) || (next.flags & ALIEN_MUTABLE) === 0)
-			return true
-		if (unobserved.has(next))
-			continue
-		unobserved.add(next)
-		for (let link = next.subs; link !== undefined; link = link.nextSub)
-			waiting.push(link.sub)
+/** Those of `nodes` that an effect depends on, with what is between them: one walk up to the effects, and one back down. */
+function findObserved(nodes: readonly AlienNode[]): Set<AlienNode> {
+	const below = new Map<AlienNode, AlienNode[]>()
+	const waiting: AlienNode[] = []
+	const effects: AlienNode[] = []
+	for (const node of nodes) {
+		if (!below.has(node)) {
+			below.set(node, [])
+			waiting.push(node)
+		}
 	}
-	return false
+	for (let node = waiting.pop(); node !== undefined; node = waiting.pop()) {
+		if ((node.flags & ALIEN_MUTABLE) === 0) {
+			effects.push(node)
+			continue
+		}
+		for (let link = node.subs; link !== undefined; link = link.nextSub) {
+			const known = below.get(link.sub)
+			if (known !== undefined) {
+				known.push(node)
+				continue
+			}
+			below.set(link.sub, [node])
+			waiting.push(link.sub)
+		}
+	}
+	const observed = new Set<AlienNode>()
+	for (let node = effects.pop(); node !== undefined; node = effects.pop()) {
+		if (observed.has(node))
+			continue
+		observed.add(node)
+		effects.push(...below.get(node)!)
+	}
+	return observed
 }
 
 /**
@@ -195,8 +225,9 @@ function markForRetry(properties: readonly ThrownProperty[]): void {
  * alien-signals checks then can be one that reads them deep in a recursion again, each time.
  *
  * The one that overflowed first goes first: it can be what made the next one overflow. The effects that hear of it can
- * overflow others, which come here again. That comes to an end: one that overflows here, too, is not evaluated here again
- * before a State has changed or another one no longer overflows ({@link MAX_REMARKS} guards what alien-signals makes of it).
+ * overflow others, which come here again. One that overflows here, too, is not evaluated here again
+ * before a State has changed or another one no longer overflows. Two that read deep in their own `compute` can make each other
+ * overflow in turn, without end: {@link MAX_REMARKS} stops them, with the outcome of the deeper read.
  *
  * Only for an effect: what nothing observes is marked stale instead, for whoever reads it. And only in a call that wrote: what a call that only reads evaluated must stay cached,
  * or a long chain that is read in parts, the first ones first, would be evaluated from its end again for as long as
@@ -215,17 +246,8 @@ export function retryUnheard(marked: Set<ThrownProperty> | null): void {
 			if (thrown !== null && thrown.order !== 0 && thrown.retriedAt !== countProgress() && thrown.call === hostCall.number && (p.currentNode as AlienNode | null)?.subs !== undefined)
 				candidates.push(p)
 		}
-		// From the last one on: it can be what depends on the others.
 		candidates.sort((p, other) => p.thrown!.order - other.thrown!.order)
-		const observed = new Set<AlienNode>()
-		const unobserved = new Set<AlienNode>()
-		for (let index = candidates.length - 1; index >= 0; index--) {
-			const node = candidates[index]!.currentNode as AlienNode
-			if (isObserved(node, observed, unobserved)) {
-				observed.add(node)
-				unobserved.clear()
-			}
-		}
+		const observed = findObserved(candidates.map(p => p.currentNode as AlienNode))
 		const others: ThrownProperty[] = []
 		for (const p of candidates) {
 			// One before it may have evaluated it.
@@ -260,8 +282,8 @@ export function markUnheardForWatcher(): void {
 	}
 }
 
-/** How often the overflowed Properties of a Runtime are marked once more for one write. Not expected to be reached. */
-export const MAX_REMARKS = 100
+/** How often the overflowed Properties of a Runtime are marked or evaluated once more for one write. */
+export const MAX_REMARKS = 16
 
 /** The fields of an alien-signals@3.2.1 node that this module uses (see ALIEN-SIGNALS COUPLING in `./property`). */
 interface AlienNode {

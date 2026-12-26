@@ -18,7 +18,7 @@ import type { RuntimeContext } from './context'
 import type { PrimitiveRegistryEntry } from './deps'
 import type { BuildResultDiagnostic, ExecutionParams } from './execution'
 import { setActiveSub, startBatch } from 'alien-signals'
-import { beginOverflowRound, endBatchDeferringFlush, hostCall, isRuntimeIdle, reportIsolatedException, reportTrackedReadException, runRuntimeOperation } from './adapter'
+import { beginOverflowRound, endBatchDeferringFlush, endInvocationBatch, hostCall, isRuntimeIdle, reportIsolatedException, reportTrackedReadException, runRuntimeOperation, startInvocationBatch } from './adapter'
 import { callbackScope } from './context'
 import { buildWatcherResultDiagnostic } from './diagnostics'
 import { createExecution, execute } from './execution'
@@ -120,7 +120,7 @@ export class WatcherScheduler {
 	 */
 	run<Result, Argument, Argument2 = undefined>(fn: (argument: Argument, argument2: Argument2) => Result, argument: Argument, argument2?: Argument2): Result {
 		return runRuntimeOperation(() => {
-			startBatch()
+			const isBatchOpen = startInvocationBatch()
 			if (this.operations === 0)
 				this.markedNow = false
 			++this.operations
@@ -138,7 +138,7 @@ export class WatcherScheduler {
 						this.settleAfter(completed)
 				}
 				finally {
-					endBatchDeferringFlush()
+					endInvocationBatch(isBatchOpen)
 				}
 			}
 		})

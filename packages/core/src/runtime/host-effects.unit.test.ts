@@ -8,6 +8,7 @@
 import { computed, effect, getBatchDepth, setActiveSub, signal } from 'alien-signals'
 import { describe, expect, it } from 'vitest'
 import { createWidgetPlugin, createWidgetSystem, setIsolatedErrorHandler, undocumented } from '../index'
+import { inspectRuntime } from '../inspection'
 
 const engineOverflow = (() => {
 	const recurse = (): number => 1 + recurse()
@@ -30,10 +31,11 @@ function createHost(states: readonly string[], properties: Record<string, readon
 		.description(undocumented)
 		.interfaces<any>() as any)
 		.state((builder: any) => states.reduce((chain, name) => chain[name](anything), builder))
+		.methods((methods: any) => methods.three({ description: undocumented, returns: undocumented, validateArgs: () => true, registerDeps: () => ({}), execute: () => 3 }))
 		.properties((builder: any) => Object.entries(properties)
 			.reduce((chain, [name, [reads, compute]]) => chain[name]({
 				description: undocumented,
-				registerDeps: ({ dep }: any) => Object.fromEntries(reads.map(read => [read, states.includes(read) ? dep.self.state.get(read) : dep.self.properties.get(read)])),
+				registerDeps: ({ dep }: any) => Object.fromEntries(reads.map(read => [read, read === 'three' ? dep.self.methods.invoke(read) : states.includes(read) ? dep.self.state.get(read) : dep.self.properties.get(read)])),
 				compute: ({ deps, addDiagnostic }: any) => compute(read => deps[read]().value, addDiagnostic),
 			}), builder))
 		.done()
@@ -43,7 +45,8 @@ function createHost(states: readonly string[], properties: Record<string, readon
 		throw new Error('Expected a valid Blueprint.')
 	const createWidget = (): any => blueprint.createRuntime()
 		.getWidget('host')
-	return { createWidget, widget: createWidget() }
+	const runtime = blueprint.createRuntime()
+	return { createWidget, runtime, widget: runtime.getWidget('host') as any }
 }
 
 function low(read: Read) {
@@ -144,6 +147,54 @@ describe('an effect of the host', () => {
 		dispose()
 	})
 
+	it.each(['set', 'loadState'])('hears of later writes after it wrote, untracked, below an overflow that it read (%s)', (how) => {
+		const { runtime, widget } = createHost(['input', 'other'], {
+			low: [['input', 'other'], (read) => {
+				read('other')
+				if (read('input') === 0)
+					throw engineOverflow
+				return read('input')
+			}],
+			top: [['low'], read => read('low')],
+		})
+		const saw: unknown[] = []
+		const dispose = effect(() => {
+			saw.push(readOr('overflow', () => widget.properties.top.get()))
+			if (saw.length > 1)
+				return
+			const reader = setActiveSub(undefined)
+			if (how === 'set')
+				widget.state.input.set(1)
+			else
+				runtime.loadState({ host: { other: 1, input: 1 } })
+			setActiveSub(reader)
+		})
+		for (const input of [5, 6, 7])
+			widget.state.input.set(input)
+		expect(saw)
+			.toEqual(['overflow', 5, 6, 7])
+		dispose()
+	})
+
+	it('can bound what it reads, also when that reaches the State by two ways', () => {
+		const { widget } = createHost(['input'], {
+			left: [['input'], read => read('input')],
+			right: [['input'], read => read('input')],
+			sum: [['left', 'right'], read => read('left') + read('right')],
+		})
+		const dispose = effect(() => {
+			if (widget.properties.sum.get().value > 10)
+				widget.state.input.set(1)
+		})
+		const kept = [20, 2, 20, 30, 3].map((input) => {
+			widget.state.input.set(input)
+			return widget.state.input.get()
+		})
+		expect(kept)
+			.toEqual([1, 2, 1, 1, 3])
+		dispose()
+	})
+
 	it('hears of later writes after it wrote twice what it reads', () => {
 		const { widget } = createHost(['input'], {
 			low: [['input'], low],
@@ -229,6 +280,96 @@ describe('a write of a signal of the host', () => {
 		dispose()
 	})
 
+	it('reaches every effect of a Property when one below it gets a diagnostic', () => {
+		const host = signal(0)
+		const { widget } = createHost([], {
+			checked: [[], (_read, addDiagnostic) => {
+				if (host() % 2 === 1)
+					addDiagnostic({ message: 'odd' })
+				return host()
+			}],
+			total: [['checked'], read => `${host()} ${read('checked')}`],
+		})
+		const saw: unknown[] = []
+		const dispose = [0, 1, 2].map(index => effect(() => {
+			saw[index] = widget.properties.total.get().value
+		}))
+		for (const value of [1, 2, 3]) {
+			host(value)
+			expect(saw)
+				.toEqual(Array.from({ length: 3 })
+					.fill(value % 2 === 1 ? undefined : `${value} ${value}`))
+		}
+		for (const stop of dispose)
+			stop()
+	})
+
+	it('reaches every effect when a Property that reads it invokes a Method', () => {
+		const [host, saved] = [signal(0), signal(0)]
+		const { widget } = createHost(['last'], {
+			page: [['three'], read => host() + read('three')],
+			title: [['last'], read => read('last')],
+		})
+		const page = computed(() => widget.properties.page.get().value)
+		const saw: unknown[] = []
+		const dispose = [
+			effect(() => {
+				page()
+			}),
+			effect(() => {
+				saw.push([page(), widget.properties.title.get().value, saved()])
+			}),
+			effect(() => {
+				const value = host()
+				widget.state.last.set(value)
+				saved(value)
+			}),
+		]
+		for (const value of [1, 2, 3]) {
+			host(value)
+			expect([saw.at(-1), getBatchDepth()])
+				.toEqual([[value + 3, value, value], 0])
+		}
+		for (const stop of dispose)
+			stop()
+	})
+
+	it('returns when an inspection listener writes another one', () => {
+		const [host, panel] = [signal(0), signal<unknown>(null)]
+		const { runtime, widget } = createHost(['input'], {
+			price: [['input'], read => read('input') + host()],
+			checked: [['input'], (read, addDiagnostic) => {
+				if (read('input') + host() > 5)
+					addDiagnostic({ message: 'too high' })
+			}],
+		})
+		const inspection = inspectRuntime(runtime)
+		inspection.getWidget(inspection.blueprint.nodes[0]!.nodeId)!
+			.getProperty('price')!
+			.subscribe(snapshot => panel(snapshot))
+		const [price, isValid] = [computed(() => widget.properties.price.get().value), computed(() => widget.properties.checked.get().ok)]
+		const saw: Record<string, unknown> = {}
+		let shown = 0
+		const dispose = [
+			effect(() => {
+				panel()
+				if (++shown > 100)
+					throw new Error('Notified for ever.')
+			}),
+			effect(() => {
+				saw.price = price()
+			}),
+			effect(() => {
+				saw.isValid = isValid()
+			}),
+		]
+		host(9)
+		expect([saw, getBatchDepth()])
+			.toEqual([{ price: 9, isValid: false }, 0])
+		for (const stop of dispose)
+			stop()
+	})
+
 	it('leaves nothing suspended when another effect of the flush throws', () => {
 		const { host, widget } = createChain()
 		const heard: unknown[] = []
@@ -246,10 +387,6 @@ describe('a write of a signal of the host', () => {
 		widget.properties.top.subscribe((result: any) => heard.push(result.value))
 		expect(() => host(9))
 			.toThrow('An effect of the host.')
-		// The next operation closes what the flush did not get to.
-		expect(getBatchDepth())
-			.toBe(1)
-		readOr('overflow', () => widget.properties.top.get())
 		expect(getBatchDepth())
 			.toBe(0)
 		host(1)
@@ -281,6 +418,28 @@ describe('the cost for effects and computeds of the host', () => {
 		expect(widgets.every(widget => widget.state.output.get() === 3))
 			.toBe(true)
 		dispose()
+	})
+
+	it('grows with the number of Properties that overflow, not with that times what is above them', () => {
+		const count = 10_000
+		const names = Array.from({ length: count }, (_, index) => `p${index}`)
+		const { widget } = createHost(['input'], {
+			...Object.fromEntries(names.map(name => [name, [['input'], (read: Read) => {
+				read('input')
+				throw engineOverflow
+			}]] as const)),
+			hub: [names, read => names.filter(name => readOr(null, () => ({ value: read(name) })) === null).length],
+			...Object.fromEntries(names.map(name => [`above-${name}`, [['hub'], (read: Read) => read('hub')]] as const)),
+		})
+		for (const name of names)
+			widget.properties[name].subscribe(() => {})
+		for (let input = 1; input <= 6; input++) {
+			for (const name of names)
+				widget.properties[`above-${name}`].get()
+			widget.state.input.set(input)
+		}
+		expect(widget.properties.hub.get().value)
+			.toBe(count)
 	})
 
 	it('grows with the number of computeds in a chain that each read a Property whose diagnostics change', () => {

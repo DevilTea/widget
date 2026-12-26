@@ -34,7 +34,6 @@ function createWidget() {
 			registerDeps: ({ dep }) => ({ count: dep.self.state.set('count') }),
 			execute: ({ deps, args, addDiagnostic }) => {
 				deps.count(args[0])
-				// The new snapshot opens a level that only the end of the call closes.
 				addDiagnostic({ reason: 'written', message: 'Written.' })
 			},
 		}))
@@ -56,6 +55,8 @@ describe('a batch that a call could not close', () => {
 			const heard: unknown[] = []
 			second.state.count.subscribe(value => heard.push(value))
 			first.state.count.subscribe(() => {})
+			// With a subscriber, new diagnostics open a level that only the end of the call closes.
+			first.methods.write.subscribeDiagnostics(() => {})
 			control.overflowIn = calls
 			try {
 				first.methods.write(1)

@@ -2617,7 +2617,10 @@ a State, Core therefore makes the overflowed Properties of that Runtime stale on
 more before a watcher's triggers are read, and before the call returns it evaluates
 those again that a subscriber waits for, itself or through other Properties. The call
 has no more stack than there, so watchers and subscribers get what a shallower read
-gives, however deep a listener or the `compute` of another Property read it. When no
+gives, also when a listener or a watcher had read it deep in a recursion. That can fail
+for a `compute` that itself reads another Property deep in a recursion: each time
+that one is evaluated again there, it can overflow once more, and after a few rounds
+Core keeps what the `compute` made of the overflow. When no
 State changed since a subscriber was last notified, evaluating again, in whichever
 Runtime, notifies it only of another value: if a signal of the host that a `compute`
 reads has changed meanwhile, but the result is the same, that is not notified then.
@@ -3454,6 +3457,25 @@ inspection listeners can again run while Core is notifying, and a listener that
 writes can make another subscriber miss its last value.
 
 #### Event inspection: `getEvent(name)`
+A `compute` that reads a `signal` of your own, made with that copy, is evaluated again
+when the signal changes, and its subscribers are notified. But that write is not a call
+into the Runtime: `alien-signals` starts the evaluation itself, while it notifies, so
+Core cannot postpone what the evaluation causes until everything is settled. Other
+effects and subscribers can then keep an old value until the next write when:
+
+- a listener is subscribed to the diagnostics of the Runtime, or an effect reads them,
+  and the evaluation changes the diagnostics of a Property;
+- an inspection listener of a Property that is evaluated there reads other Properties,
+  or writes a State or a signal;
+- a Property below overflowed the stack.
+
+Put the value in a State instead, and write that: a State has none of these limits.
+
+Whatever is written, an `effect` of your own that both reads a value and writes a State
+or calls a Method can miss a value. The write notifies the others at once, while the
+effect still runs, and `alien-signals` does not run an effect again for what one of them
+changes meanwhile. Give the write an effect of its own that reads only what it writes from.
+
 
 `RuntimeWidgetInspection.getEvent(name)` is a passive occurrence channel for
 Events (see [Events](#events)). Unlike State and Property inspection it has no

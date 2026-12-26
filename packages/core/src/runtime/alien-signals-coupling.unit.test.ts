@@ -5,7 +5,7 @@
  * Core bounds and completes deep Property evaluations.
  */
 
-import { computed, effect, endBatch, getActiveSub, getBatchDepth, setActiveSub, signal, startBatch } from 'alien-signals'
+import { computed, effect, getActiveSub, setActiveSub, signal } from 'alien-signals'
 import { describe, expect, it } from 'vitest'
 
 interface Link { readonly dep: object, readonly nextDep: Link | undefined, readonly sub: object, readonly nextSub: Link | undefined, readonly version: number }
@@ -22,9 +22,6 @@ const RECURSED = 8
 
 /** alien-signals@3.2.1 `ReactiveFlags.RecursedCheck`. */
 const RECURSED_CHECK = 4
-
-/** alien-signals@3.2.1 `ReactiveFlags.Watching`. */
-const WATCHING = 2
 
 function lastLink(node: ComputedNode): Link | undefined {
 	let link = node.depsTail ?? node.deps
@@ -395,40 +392,5 @@ describe('alien-signals internals Core relies on (ALIEN-SIGNALS COUPLING in prop
 		dispose()
 		expect(node.deps)
 			.toBeUndefined()
-	})
-
-	it('10: takes `Watching` from an effect while it is queued, and runs what is queued meanwhile in the same flush, with a batch open, too', () => {
-		const source = signal(0)
-		const last = signal(0)
-		const flags: number[] = []
-		const order: string[] = []
-		const holder: { node: ComputedNode | null } = { node: null }
-		const observed = computed(() => {
-			const value = source()
-			if (holder.node !== null)
-				flags.push(holder.node.flags & WATCHING)
-			if (value > 0) {
-				startBatch()
-				last(value)
-			}
-			return value
-		})
-		effect(() => {
-			last()
-			order.push('last')
-			while (getBatchDepth() > 0)
-				endBatch()
-		})
-		effect(() => {
-			holder.node = getActiveSub() as unknown as ComputedNode
-			observed()
-			order.push('observer')
-		})
-		const watching = holder.node!.flags & WATCHING
-		order.length = 0
-		flags.length = 0
-		source(1)
-		expect({ watching, flags, order })
-			.toEqual({ watching: WATCHING, flags: [0], order: ['observer', 'last'] })
 	})
 })

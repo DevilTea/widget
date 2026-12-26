@@ -48,7 +48,7 @@ import type { PrimitiveRegistryEntry } from './deps'
 import type { ComputeException, ThrownProperty } from './overflow'
 import { computed, getActiveSub, setActiveSub, signal } from 'alien-signals'
 import { EMPTY_DIAGNOSTICS } from '../diagnostic'
-import { beginOverflowRound, createTrackedSubscription, deliverWhenIdle, hostCall, invokeListenerIsolated, isEngineStackOverflow, isOutsideOperation, isReadWithinOperation, openSubscription, runRuntimeOperation, runRuntimeOperationWith, writeDeferringFlush } from './adapter'
+import { beginOverflowRound, createTrackedSubscription, deliverWhenIdle, hostCall, invokeListenerIsolated, isEngineStackOverflow, isOutsideOperation, isReadWithinOperation, noteDiagnosticsRead, openSubscription, runFlushEvaluation, runRuntimeOperation, runRuntimeOperationWith, writeDeferringFlush, writeDiagnostics } from './adapter'
 import { createOperationCollector } from './collector'
 import { callbackScope } from './context'
 import { materializeDependencyTree } from './deps'
@@ -108,9 +108,6 @@ type ActiveSubscriber = ReturnType<typeof getActiveSub>
  * 9. The links of a computed also are in the list of each dependency (`subs`, `subsTail`, `prevSub`, `nextSub`), and a
  *    dependency read at another place than the last time gets a new link; the old one stays behind `depsTail`. A link that
  *    is taken out of both lists is gone, while the dependency has another one (`dropRepeatedLinks`).
- * 10. `flags`, with `Watching` = 2: an effect has it, except from when a write queues it until it runs. So a computed below
- *    an effect without it is evaluated in the middle of a flush, unless a batch is open (`isEvaluatedByFlush` in `./adapter`).
- *    What is queued during a flush runs at the end of that same flush, also with a batch open (`deferRelease`).
  *
  * Observed hazard, not relied on: an engine stack overflow thrown inside alien-signals' own bookkeeping (when
  * it calls the getter, or between a computed's update and the marking of its readers) can leave a computed
@@ -309,7 +306,7 @@ const MAX_DRIVE_STALLS = 256
  * dependents that caught it, also those a Property still evaluating has read already (see {@link needsAnotherRead}).
  */
 function isStaleOverflow(outcome: ComputeException): boolean {
-	return (outcome.call !== hostCall.number || outcome.round !== hostCall.round) && isEngineStackOverflow(outcome[computeExceptionKey])
+	return !hostCall.isFlushEvaluation && (outcome.call !== hostCall.number || outcome.round !== hostCall.round) && isEngineStackOverflow(outcome[computeExceptionKey])
 }
 
 /**
@@ -999,7 +996,7 @@ function bindPropertyFunctions(p: PropertyCell): void {
 		// One that alien-signals evaluates for a write of a host's signal is a host call of its own: if each of its reads were
 		// one, an overflow below it would be of an earlier call each time, and evaluated again for ever.
 		if (isOutsideOperation())
-			return runRuntimeOperation(() => evaluate.call(this))
+			return runFlushEvaluation(() => evaluate.call(this))
 		if (p.currentNode !== this && !claimCurrentNode(p, this))
 			return ABANDONED_OUTCOME
 		++p.evaluations
@@ -1084,7 +1081,7 @@ function bindPropertyFunctions(p: PropertyCell): void {
 			const snapshot = toDiagnosticSnapshot(diagnostics)
 			if (snapshot !== p.committedDiagnostics) {
 				p.committedDiagnostics = snapshot
-				writeDeferringFlush(() => {
+				writeDiagnostics(p.context, () => {
 					p.diagnostics(snapshot)
 					p.onDiagnosticsCommitted()
 				})
@@ -1324,10 +1321,12 @@ function bindPropertyFunctions(p: PropertyCell): void {
 		},
 		getDiagnostics() {
 			p.context.assertActive()
+			noteDiagnosticsRead(p.context)
 			return p.diagnostics()
 		},
 		subscribeDiagnostics(listener) {
 			p.context.assertActive()
+			p.context.areDiagnosticsObserved = true
 			return createTrackedSubscription(p.context, p.diagnostics, listener, 'the diagnostics of Property', p)
 		},
 	}
