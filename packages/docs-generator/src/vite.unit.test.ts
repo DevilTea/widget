@@ -5,11 +5,13 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 import { inspectPlugin } from '@deviltea/widget-core/inspection'
 import ts from 'typescript'
 import docsFromVitest from 'virtual:widget-docs/survey'
 import { build, createServer } from 'vite'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { surveySystem } from '../fixtures/survey-system'
 import { generatorHashOf, getGeneratorHash } from './docs-cache'
 import { collectRuntimeFacts, createDocsCache, emitDocs, extractIr, slimDocs } from './index'
@@ -327,6 +329,14 @@ describe('createDocsCache', () => {
 			expect((await load()).hit)
 				.toBe(true)
 		}
+		// Without types of its own the package is not in the program any more, and its `package.json` is no input either.
+		const manifest = join(directory, 'types/first/package.json')
+		writeFileSync(manifest, '{ "typings": null }')
+		expect((await load()).files.includes(join(directory, 'types/first/index.d.ts')))
+			.toBe(false)
+		rmSync(manifest)
+		expect((await load()).files.includes(join(directory, 'types/first/index.d.ts')))
+			.toBe(true)
 	}, 120_000)
 
 	it('takes the start of a computed `import()` for no import', async () => {
@@ -1361,6 +1371,94 @@ describe('the watchers of widgetDocs in a dev server', () => {
 		}
 	}, 120_000)
 
+	// All watchers of a process share what they opened for a path, and one that has the file that was there before reports nothing.
+	it.each<[string, (file: string) => void]>([
+		['an editor saved a new file over it', (file) => {
+			writeFileSync(`${file}.tmp`, 'export interface Size {\n\treplaced?: string\n}\n')
+			renameSync(`${file}.tmp`, file)
+		}],
+		['it was deleted and written again', (file) => {
+			rmSync(file)
+			writeFileSync(file, 'export interface Size {\n\treplaced?: string\n}\n')
+		}],
+	])('let every server see the edits after %s', async (_how, replace) => {
+		const { directory, server, fields, createSecondServer } = await serveOutside(undefined, undefined, '**/unrelated/**')
+		const second = await createSecondServer(false)
+		const file = join(directory, 'size/index.ts')
+		const expectBoth = async (field: string): Promise<void> => {
+			await vi.waitFor(async () => {
+				const { default: docs } = await second.ssrLoadModule('virtual:widget-docs/badge') as { default: WidgetDocs }
+				expect([await fields(), Object.keys(docs.types.Size!.fields!)])
+					.toEqual([[field], [field]])
+			}, { timeout: 20_000, interval: 100 })
+		}
+		try {
+			await expectBoth('first')
+			await settle()
+			replace(file)
+			await expectBoth('replaced')
+			for (const field of ['edited', 'again']) {
+				await settle()
+				writeFileSync(file, `export interface Size {\n\t${field}?: string\n}\n`)
+				await expectBoth(field)
+			}
+		}
+		finally {
+			await server.close()
+			await second.close()
+		}
+	}, 120_000)
+
+	it('see an edit after a directory was replaced that another server watches, without the plugin', async () => {
+		const { directory, server, fields } = await serveOutside(undefined, undefined, '**/unrelated/**')
+		const other = await createServer({ configFile: false, root: directory, logLevel: 'silent', appType: 'custom', server: { middlewareMode: true, hmr: false, ws: false } })
+		const changes: string[] = []
+		server.watcher.on('change', file => changes.push(relative(directory, file)))
+		try {
+			await fields()
+			await settle()
+			mkdirSync(join(directory, 'new'))
+			writeFileSync(join(directory, 'new/index.ts'), 'export interface Size {\n\tmoved?: string\n}\n')
+			renameSync(join(directory, 'size'), join(directory, 'old'))
+			renameSync(join(directory, 'new'), join(directory, 'size'))
+			await vi.waitFor(async () => expect(await fields())
+				.toEqual(['moved']), { timeout: 20_000, interval: 100 })
+			for (const field of ['edited', 'again']) {
+				await settle()
+				changes.length = 0
+				writeFileSync(join(directory, 'size/index.ts'), `export interface Size {\n\t${field}?: string\n}\n`)
+				await vi.waitFor(async () => expect(await fields())
+					.toEqual([field]), { timeout: 20_000, interval: 100 })
+				// Not only served by the next load: Vite updates the page.
+				expect(changes)
+					.toEqual(['size/index.ts'])
+			}
+		}
+		finally {
+			await server.close()
+			await other.close()
+		}
+	}, 120_000)
+
+	it('serve two roots of one plugin object, each with its own cache', async () => {
+		const plugin = widgetDocs({ systems: { badge: { module: 'system.ts', export: 'system', tsconfig: 'tsconfig.json' } }, runtime: false })
+		const served: string[] = []
+		for (const name of ['Alpha', 'Beta']) {
+			const { directory, system } = writableSystem()
+			writeFileSync(system.module, readFileSync(system.module, 'utf8')
+				.replace('interface BadgeInterfaces {', `interface ${name} { a: 1 }\ninterface BadgeInterfaces {\n\tstate: { value: ${name} }`))
+			const server = await createServer({ configFile: false, root: directory, logLevel: 'silent', appType: 'custom', server: { middlewareMode: true, hmr: false, ws: false }, plugins: [plugin] })
+			onTestFinished(async () => server.close())
+			const { default: docs } = await server.ssrLoadModule('virtual:widget-docs/badge') as { default: WidgetDocs }
+			served.push(...Object.keys(docs.types)
+				.filter(type => type !== 'Label'))
+			expect(existsSync(join(directory, 'node_modules/.cache/widget-docs/badge.manifest.json')))
+				.toBe(true)
+		}
+		expect(served)
+			.toEqual(['Alpha', 'Beta'])
+	}, 120_000)
+
 	// With options for Vite's watcher the plugin does not look for early changes itself, which would hide one that the watcher misses.
 	it.each([undefined, '**/unrelated/**'])('see another directory moved to the place of one that holds an input (ignored: %s)', async (ignored) => {
 		const { directory, server, fields } = await serveOutside(undefined, undefined, ignored)
@@ -1524,6 +1622,36 @@ describe('the watchers of widgetDocs in a dev server', () => {
 		expect(invalidated)
 			.not
 			.toHaveBeenCalled()
+	}, 120_000)
+})
+
+describe('a closed dev server', () => {
+	// Node.js keeps every config module that a restart loaded, and a plugin object made there with it.
+	it.each<[string, null | undefined]>([['watched', undefined], ['watched nothing', null]])('leaves nothing with a plugin object that is kept, when it %s', async (_how, watch) => {
+		const { directory } = writableSystem()
+		const programs: WeakRef<object>[] = []
+		const plugin = widgetDocs({ systems: { badge: { module: 'system.ts', export: 'system', tsconfig: 'tsconfig.json' } }, cacheDir: false, runtime: false, createProgram: (options) => {
+			const program = ts.createProgram(options)
+			programs.push(new WeakRef(program.getSourceFiles()[0]!))
+			return program
+		} })
+		const serve = async (): Promise<WeakRef<object>> => {
+			const server = await createServer({ configFile: false, root: directory, logLevel: 'silent', appType: 'custom', server: { middlewareMode: true, hmr: false, ws: false, watch }, plugins: [plugin] })
+			await server.environments.ssr.transformRequest('virtual:widget-docs/badge')
+			await server.close()
+			return new WeakRef(server.environments)
+		}
+		const environments = await serve()
+		setFlagsFromString('--expose-gc')
+		const collect = runInNewContext('gc') as () => void
+		await vi.waitFor(() => {
+			collect()
+			// Not the objects themselves: the error of a failed attempt would keep them.
+			expect([environments, programs[0]!].map(reference => reference.deref() === undefined))
+				.toEqual([true, true])
+		}, { timeout: 20_000, interval: 200 })
+		expect(plugin.name)
+			.toBe('widget-docs')
 	}, 120_000)
 })
 

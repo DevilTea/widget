@@ -24,7 +24,7 @@
  * locations (`absent`), and a file at one of them is a miss.
  *
  * Layout under `cacheDir` (by default `node_modules/.cache/widget-docs`):
- * - `<name>.manifest.json`: `{ key, fixed, files, absent }`, the input file list of the last generation of System `<name>`.
+ * - `<name>.manifest.json`: `{ key, fixed, files, absent, typeRoots }`, the inputs of the last generation of System `<name>`.
  *   A hit is "no file at an `absent` location; hash the listed files, compare with `key`": no program is built to find the inputs.
  * - `<key>.json`: `{ key, docs, check }`: the docs and the `--check` result, so a hit reports the same problems.
  * Both are written atomically (temporary file and rename). An unreadable, corrupt or mismatching entry or manifest
@@ -539,15 +539,25 @@ function searchedTypeRoots(compilerOptions: ts.CompilerOptions): string[] {
 		.filter(directory => !isNodeModules(directory))
 }
 
-/** The names in `directory`; none when it does not exist. */
+/** The names in `directory`, each with its `package.json`, which can keep it out of the program; none when it does not exist. */
 function listingOf(directory: string): string {
 	try {
 		return readdirSync(directory)
 			.sort()
+			.flatMap(name => [name, sha256(readOr(join(directory, name, 'package.json'), ''))])
 			.join('\0')
 	}
 	catch {
 		return ''
+	}
+}
+
+function readOr(file: string, fallback: string): string {
+	try {
+		return readFileSync(file, 'utf8')
+	}
+	catch {
+		return fallback
 	}
 }
 

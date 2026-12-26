@@ -95,37 +95,9 @@ function isClosed(watcher: Watcher): boolean {
 	return (watcher as { closed?: boolean }).closed === true
 }
 
-/** The input files outside its root that each dev server's watcher was given, and what to do once it was given them anew. */
-const given = new Map<Watcher, { files: Set<string>, checkAgain: () => void }>()
-
-/**
- * Takes `files` from the watcher of every dev server that has them and gives them to it again, all at once. Vite's watcher
- * keeps the files of a directory that was moved, where they are now, until they are taken from it, and all watchers of a
- * process share what they opened for a path. Not before they are given to it again: the application may import them too.
- */
-function giveAgain(files: readonly string[]): void {
-	if (files.length === 0)
-		return
-	const servers = [...given]
-		.map(([watcher, { files: has, checkAgain }]) => ({ watcher, own: files.filter(file => has.has(file)), checkAgain }))
-		.filter(({ own }) => own.length > 0)
-	for (const { watcher, own } of servers)
-		watcher.unwatch(own)
-	for (const { watcher, own, checkAgain } of servers) {
-		watcher.add(own)
-		checkAgain()
-	}
-}
-
-function forgetClosedServers(): void {
-	for (const watcher of given.keys()) {
-		if (isClosed(watcher))
-			given.delete(watcher)
-	}
-}
-
 /** What one dev server serves: the inputs of the docs it loaded, and the watchers for them. */
 interface Session {
+	root: string
 	environments: ViteDevServer['environments']
 	/** Whether the server reports changes. */
 	watches: boolean
@@ -142,15 +114,27 @@ function createSession(devServer: ViteDevServer, generate: (name: string) => Pro
 	const watches = !isProduction && watchOptions !== null
 	/** Whether Vite's watcher reports every change at once: no options of the user's leave files out or report later. */
 	const reportsEarly = !watchOptions?.ignored && !watchOptions?.usePolling && !watchOptions?.awaitWriteFinish
+	const { stabilityThreshold, pollInterval } = typeof watchOptions?.awaitWriteFinish === 'object'
+		? watchOptions.awaitWriteFinish
+		: watchOptions?.awaitWriteFinish ? {} : { stabilityThreshold: 0, pollInterval: 0 }
+	/** After this time Vite's watcher has reported a change; it takes about 100 ms itself for a file that was deleted or replaced. */
+	const reportsWithin = 300
+		+ (watchOptions?.usePolling ? watchOptions.interval ?? 100 : 0)
+		+ (stabilityThreshold ?? 2000) + (pollInterval ?? 100)
 	const pending = new Map<string, Promise<DocsResult>>()
 	/** System name to the input files, and the locations where a new file would change them, of its last generation (absolute, as TypeScript and Vite spell them). */
 	const inputs = new Map<string, ReadonlySet<string>>()
-	/** Per System, the watchers of the directories outside Vite's root in which something new would change it. */
+	/** Per System, the watchers of the directories outside Vite's root in which a change would change it. */
 	const directories = new Map<string, FSWatcher[]>()
-	/** Per System, the directories that such a watcher has reported since the System was loaded. */
-	const reported = new Map<string, Set<string>>()
-	/** Per System, the files it depends on of which Vite has reported no change yet, each with its state when the docs were loaded. */
+	/** The input files outside Vite's root, each with its state when it was first loaded or its last change was reported. */
+	const known = new Map<string, string>()
+	/** The ones that may have changed since, each with the timer that looks whether Vite reported it. */
+	const suspected = new Map<string, NodeJS.Timeout>()
+	/** Per System, the files in Vite's root that it depends on of which Vite has reported no change yet, each with its state when the docs were loaded. */
 	const unreported = new Map<string, Map<string, string>>()
+
+	const namesOf = (file: string): string[] => [...inputs].filter(([, files]) => files.has(file))
+		.map(([name]) => name)
 
 	/** Invalidates the virtual modules of the System `name`. */
 	function invalidate(name: string): void {
@@ -162,8 +146,8 @@ function createSession(devServer: ViteDevServer, generate: (name: string) => Pro
 	}
 
 	/**
-	 * Vite's watcher opens a file some time after it was given it, and those of its root some time after the server
-	 * started. It never reports a change before that, so look for one for a while, less and less often, and report it instead.
+	 * Vite's watcher opens the files of its root some time after the server started. It never reports a change before that,
+	 * so look for one for a while, less and less often, and report it instead.
 	 */
 	function reportEarlyChanges(name: string, stamps: Map<string, string>): void {
 		const later = (delay: number, run: () => void): void => {
@@ -177,8 +161,7 @@ function createSession(devServer: ViteDevServer, generate: (name: string) => Pro
 			for (const [file, stamp] of stamps) {
 				if (stampOf(file) === stamp)
 					continue
-				// The watcher itself takes about 100 ms for a file that was deleted or replaced.
-				later(300, () => {
+				later(reportsWithin, () => {
 					if (stamps.delete(file))
 						watcher.emit(stamp === '' ? 'add' : existsSync(file) ? 'change' : 'unlink', file)
 				})
@@ -189,26 +172,48 @@ function createSession(devServer: ViteDevServer, generate: (name: string) => Pro
 		check(50)
 	}
 
-	/** Another server took files from this one's watcher for a moment. */
-	function checkAgain(): void {
-		for (const [name, stamps] of unreported)
-			reportEarlyChanges(name, stamps)
+	/**
+	 * The directory of `file`, an input outside Vite's root, reported it. Vite's watcher reports a change of it as well, unless it
+	 * has not opened the file yet, or shares what it opened for the path with the watcher of another server and that has the file or
+	 * the directory that was there before (an editor saved it by renaming a new file over it). Report it instead then.
+	 */
+	function suspect(file: string): void {
+		clearTimeout(suspected.get(file))
+		suspected.set(file, setTimeout(() => {
+			suspected.delete(file)
+			const [before, now] = [known.get(file), stampOf(file)]
+			if (isClosed(watcher) || now === before)
+				return
+			known.set(file, now)
+			// Not one that the user's options leave out.
+			if (!watchOptions?.ignored || watcher.getWatched()[dirname(file)]?.includes(basename(file)) === true) {
+				watcher.emit(before === '' ? 'add' : now === '' ? 'unlink' : 'change', file)
+			}
+			else if (now === '') {
+				namesOf(file)
+					.forEach(invalidate)
+			}
+		}, reportsWithin)
+			.unref())
 	}
 
 	/**
-	 * Watches, outside Vite's root, for `files`, which do not exist, and for the directories of `present`, which do: Vite's
-	 * watcher does not report that the directory of a file was moved. Opened anew for every load: the watcher of a directory that was
-	 * deleted and made again reports nothing.
+	 * Watches, outside Vite's root, for `files`, which do not exist, and for `present`, which do, and their directories: Vite's
+	 * watcher does not report that the directory of a file was moved, nor every change of the file (see `suspect`). Opened anew for
+	 * every load: the watcher of a directory that was deleted and made again reports nothing.
 	 */
 	function watchDirectories(name: string, files: readonly string[], present: readonly string[]): void {
 		/** Per directory that exists, the names in it that would be one of the files, or a directory above it. */
 		const names = new Map<string, Set<string>>()
-		const watchFor = (entry: string): void => {
-			const directory = dirname(entry)
+		const namesIn = (directory: string): Set<string> => {
 			// A directory that is deleted reports its own name, and nothing more once it is made again.
 			if (!names.has(directory))
 				names.set(directory, new Set([basename(directory)]))
-			names.get(directory)!.add(basename(entry))
+			return names.get(directory)!
+		}
+		const watchFor = (entry: string): void => {
+			namesIn(dirname(entry))
+				.add(basename(entry))
 		}
 		for (const file of files) {
 			if (isWithin(root, file))
@@ -219,20 +224,22 @@ function createSession(devServer: ViteDevServer, generate: (name: string) => Pro
 			watchFor(entry)
 		}
 		for (const file of present) {
+			namesIn(dirname(file))
 			// One that holds Vite's root does not move while it is served.
 			for (let directory = dirname(file); !isWithin(directory, root) && dirname(directory) !== directory; directory = dirname(directory))
 				watchFor(directory)
 		}
 		const watchers: FSWatcher[] = []
-		const moved = new Set<string>()
-		reported.set(name, moved)
 		for (const [directory, awaited] of names) {
 			try {
 				const watcher = watch(directory, { persistent: false }, (_event, entry) => {
-					if (entry !== null && !awaited.has(entry))
-						return
-					moved.add(entry === null ? directory : join(directory, entry))
-					invalidate(name)
+					if (entry === null || awaited.has(entry)) {
+						invalidate(name)
+					}
+					else if (inputs.get(name)
+						?.has(join(directory, entry)) === true) {
+						suspect(join(directory, entry))
+					}
 				})
 				watcher.on('error', () => {})
 				watchers.push(watcher)
@@ -256,29 +263,24 @@ function createSession(devServer: ViteDevServer, generate: (name: string) => Pro
 		// directory, and no later change of any other file in it is noticed, whoever added that file.
 		const outside = result.files.filter(file => !isWithin(root, file))
 		const present = outside.filter(file => existsSync(file))
-		const moved = [...reported.get(name) ?? []]
-		forgetClosedServers()
-		giveAgain(present.filter(file => moved.some(directory => isWithin(directory, file))))
 		watcher.add(present)
-		if (!given.has(watcher))
-			given.set(watcher, { files: new Set(), checkAgain })
-		for (const file of present)
-			given.get(watcher)!.files.add(file)
 		if (!watches)
 			return
+		for (const file of present) {
+			if (!known.has(file))
+				known.set(file, stampOf(file))
+		}
 		watchDirectories(name, [...outside.filter(file => !existsSync(file)), ...result.missing, ...result.absent], present)
 		if (reportsEarly) {
-			const files = [...result.files, ...[...result.missing, ...result.absent].filter(file => isWithin(root, file))]
+			const files = watched.filter(file => isWithin(root, file))
 			const stamps = new Map(files.map(file => [file, stampOf(file)]))
 			unreported.set(name, stamps)
 			reportEarlyChanges(name, stamps)
 		}
 	}
 
-	const namesOf = (file: string): string[] => [...inputs].filter(([, files]) => files.has(file))
-		.map(([name]) => name)
-
 	return {
+		root,
 		environments,
 		watches,
 		load(name) {
@@ -295,6 +297,8 @@ function createSession(devServer: ViteDevServer, generate: (name: string) => Pro
 			return promise
 		},
 		onChange(file) {
+			if (known.has(file))
+				known.set(file, stampOf(file))
 			for (const stamps of unreported.values())
 				stamps.delete(file)
 			for (const name of namesOf(file))
@@ -306,7 +310,6 @@ function createSession(devServer: ViteDevServer, generate: (name: string) => Pro
 			for (const watchers of directories.values())
 				closeAll(watchers)
 			directories.clear()
-			forgetClosedServers()
 		},
 	}
 }
@@ -329,12 +332,16 @@ export function widgetDocs(options: WidgetDocsOptions): Plugin {
 			.includes(environment as DevEnvironment))
 	}
 
-	function closeSessions(): void {
+	/** Lets go of the dev servers that were closed. */
+	function closeSessions(closed?: Session): void {
 		for (const [watcher, session] of sessions) {
-			if (isClosed(watcher)) {
-				session.close()
-				sessions.delete(watcher)
-			}
+			if (session !== closed && !isClosed(watcher))
+				continue
+			session.close()
+			sessions.delete(watcher)
+			// What it parsed: Node.js keeps every config module that a restart loaded, and this plugin object with it.
+			if (![...sessions.values()].some(({ root: other }) => other === session.root))
+				caches.delete(session.root)
 		}
 	}
 
@@ -412,7 +419,9 @@ export function widgetDocs(options: WidgetDocsOptions): Plugin {
 				?.onChange(resolve(id))
 		},
 		closeBundle() {
-			closeSessions()
+			// The watcher of a server that watches nothing does not say that it was closed.
+			const session = sessionOf(this.environment)
+			closeSessions(session?.watches === false ? session : undefined)
 		},
 		handleHotUpdate(context: HmrContext) {
 			const affected: ModuleNode[] = []
