@@ -1190,7 +1190,117 @@ describe('types from elsewhere', () => {
 			const shelf = (items: object) => ({ ...text('It.'), fields: { tags: { ...text('The tags.'), ...items } } })
 			const said = (property: object, event: object) => document(ir, {}, { opened: [shelf(event)] }, {}, { shelf: shelf(property) }).problems
 			expect([said({}, { items: text('One tag.') }), said({ items: text('One tag.') }, {}), said({ items: text('A tag.') }, { items: text('One tag.') })])
-				.toEqual([['docs-conflict events.opened.payload.0'], [], ['docs-conflict events.opened.payload.0']])
+				.toEqual([[], [], ['docs-conflict events.opened.payload.0']])
+		}, 120_000)
+
+		it('that lack fields hide neither what another one says nor a conflict of others', () => {
+			const ir = extractInterfaces('{ config: { raw: { first: Shelf, second: Shelf }, resolved: {} }, properties: { a: Shelf, b: Shelf }, events: { c: [] | [shelf: Shelf], d: [] | [shelf: Shelf] } }', ['interface Shelf { tags: string[], names: string[], notes: string[] }'])
+			const said = (tags: string | null, names: string | null, notes: string | null, id = '') => ({ ...text('It.'), fields: Object.fromEntries(Object.entries({ tags, names, notes })
+				.map(([key, items]) => [key, { ...text(`The ${key}${id}.`), ...(items === null ? {} : { items: text(items) }) }])) })
+			const run = (properties: Record<string, object> | null, events: Record<string, object[]>, raw: object | null = null) => {
+				const { copy, problems } = document(ir, {}, events, {}, properties, raw && { description: 'A config.', raw: { fields: raw }, resolved: { description: null } })
+				return [problems.filter(problem => problem.startsWith('docs-conflict')), ['One tag.', 'One name.', 'One note.'].filter(one => JSON.stringify(copy.types)
+					.includes(one))]
+			}
+			const [tags, names, both] = [said('One tag.', null, null), said(null, 'One name.', null), said('One tag.', null, 'One note.')]
+			expect([run({ a: tags, b: names }, { c: [both] })[0], run({ a: names, b: tags }, { c: [both] })[0]])
+				.toEqual([['docs-conflict properties.b'], ['docs-conflict properties.b']])
+			expect([run({ a: tags, b: tags }, { c: [both] }), run({ a: said(null, null, null), b: tags }, { c: [both], d: [names] })])
+				.toEqual([[[], ['One tag.', 'One note.']], [[], ['One tag.', 'One name.', 'One note.']]])
+			// Also beside configs that differ, which keep their own words.
+			const raw = { first: said(null, null, null, ' of the first'), second: said(null, null, null, ' of the second') }
+			for (const events of [{ c: [tags], d: [names] }, { c: [names], d: [tags] }]) {
+				expect(run(null, events, raw))
+					.toEqual([[], ['One tag.', 'One name.']])
+			}
+		}, 120_000)
+
+		it('count the type docs that they refer to where another place says the same without them', () => {
+			const ir = extractInterfaces('{ properties: { a: Line, b: Line } }', ['interface Cell { id: string }', 'interface Line { cell: Cell }'])
+			const cell = { description: 'A cell of the table.', fields: { id: text('The id.') } }
+			const [inline, ref] = [{ fields: cell.fields }, { ref: 'Cell' }].map(rest => ({ ...text('It.'), fields: { cell: { ...text('The cell.'), ...rest } } }))
+			for (const [a, b] of [[inline!, ref!], [ref!, inline!]]) {
+				const { copy, problems } = document(ir, {}, {}, { Cell: cell }, { a: a!, b: b! })
+				expect([problems, copy.types.Cell!.doc.summary])
+					.toEqual([[], 'A cell of the table.'])
+			}
+		}, 120_000)
+
+		it('count the type docs that they refer to where a copy joins them with those of the entry', () => {
+			const ir = extractInterfaces('{ config: { raw: { whole: Outer, held: { outer: Outer } | { outer: unknown, id: string } }, resolved: {} } }', ['interface Inner { tags: string[] }', 'interface Outer { name: string, inner: Inner }'])
+			const inner = (items: object) => ({ fields: { tags: { ...text('The tags.'), ...items } } })
+			const typeDocs = { Inner: { description: 'What is inside.', ...inner({}) }, Outer: { description: 'What is outside.', fields: { name: text('The name.'), inner: { ...text('The inner one.'), ...inner({ items: text('One tag.') }) } } } }
+			const held = { ...text('It.'), fields: { id: text('The id.'), outer: { ...text('The outer one.'), fields: { name: text('Its name here.'), inner: { ...text('The inner one.'), ref: 'Inner' } } } } }
+			const { copy, problems } = document(ir, {}, {}, typeDocs, null, { description: 'A config.', raw: { fields: { whole: { ...text('It.'), ref: 'Outer' }, held } }, resolved: { description: null } })
+			expect([problems.filter(problem => !problem.startsWith('undocumented')), copy.types.Inner!.doc.summary, JSON.stringify(copy.plugins)
+				.includes('Its name here.')])
+				.toEqual([[], 'What is inside.', true])
+		}, 120_000)
+
+		it('of a recursive type say as much in whatever order the types are reached', () => {
+			const types = ['interface Leaf { tags: string[], next: Both | null }', 'interface Cell { id: string }', 'type Both = Leaf | Cell']
+			const next = { ...text('The next.'), ref: 'Both' }
+			const typeDocs = { Both: { description: 'A both.', fields: { id: text('The id.'), tags: { ...text('The tags.'), items: text('One tag.') }, next } } }
+			const leaf = { ...text('It.'), fields: { tags: text('The tags.'), next } }
+			const both = { ...text('It.'), ref: 'Both' }
+			const shownIn = ({ copy, problems }: ReturnType<typeof document>) => [problems, JSON.stringify(copy.types.Leaf)
+				.includes('One tag.')]
+			for (const [members, docs] of [['leaf: Leaf, both: Both', { leaf, both }], ['both: Both, leaf: Leaf', { both, leaf }]] as const) {
+				expect(shownIn(document(extractInterfaces(`{ properties: { ${members} } }`, types), {}, {}, typeDocs, docs)))
+					.toEqual([[], true])
+			}
+			const [part, full] = [[{ ...text('It.'), fields: { id: text('The id.') } }], [both]]
+			for (const [members, events] of [['part: [x: Cell] | [x: Leaf, at: number], full: [x: Both]', { part, full }], ['full: [x: Both], part: [x: Cell] | [x: Leaf, at: number]', { full, part }]] as const) {
+				expect(shownIn(document(extractInterfaces(`{ events: { ${members} } }`, types), {}, events as never, typeDocs)))
+					.toEqual([[], true])
+			}
+			// Other words are a conflict in both orders.
+			const other = { ...leaf, fields: { ...leaf.fields, tags: text('Its tags.') } }
+			for (const [members, docs] of [['leaf: Leaf, both: Both', { leaf: other, both }], ['both: Both, leaf: Leaf', { both, leaf: other }]] as const) {
+				expect(document(extractInterfaces(`{ properties: { ${members} } }`, types), {}, {}, typeDocs, docs).problems.map(problem => problem.split(' ')[0]))
+					.toEqual(['docs-conflict'])
+			}
+		}, 120_000)
+
+		it('refer to the type docs of a union below a type that another place documents in its own words', () => {
+			const ir = extractInterfaces('{ config: { raw: { card: Card, section: Section }, resolved: {} } }', ['interface Text { text: string }', 'interface Picture { url: string }', 'type Media = Text | Picture', 'interface Card { media: Media }', 'interface Panel { title: Text }', 'type Item = Card | Panel', 'interface Part { item: Item }', 'interface Section { part: Part }'])
+			const fields = { text: text('The text.'), url: text('The url.') }
+			const typeDocs = { Text: { description: 'A text.', fields: { text: fields.text } }, Media: { description: 'A medium.', fields } }
+			const { problems } = document(ir, {}, {}, typeDocs, null, { description: 'A config.', resolved: { description: null }, raw: { fields: {
+				card: { ...text('The card.'), fields: { media: { ...text('What it shows.'), fields: { ...fields, url: text('Where the picture is.') } } } },
+				section: { ...text('A section.'), fields: { part: { ...text('A part.'), fields: { item: { ...text('The item.'), fields: { media: { ...text('What it shows.'), ref: 'Media' }, title: { ...text('The title.'), ref: 'Text' } } } } } } },
+			} } })
+			expect(problems.filter(problem => !problem.startsWith('undocumented')))
+				.toEqual([])
+		}, 120_000)
+
+		it('of a union show what they say about a member that has type docs of its own', () => {
+			const ir = extractInterfaces('{ properties: { line: Line, item: Item } }', ['interface Text { text: string }', 'interface Picture { url: string }', 'type Block = Text | Picture', 'interface Line { cell: Text }', 'interface Panel { cell: Picture }', 'type Item = Line | Panel'])
+			const said = (words: string) => {
+				const typeDocs = { Text: { description: 'A text.', fields: { text: text('What the text says.') } }, Block: { description: 'A block.', fields: { text: text(words), url: text('The url.') } } }
+				const [line, item] = ['Text', 'Block'].map(ref => ({ ...text('It.'), fields: { cell: { ...text('The cell.'), ref } } }))
+				const { copy, problems } = document(ir, {}, {}, typeDocs, { line: line!, item: item! })
+				return [problems, ['What the text says.', words].every(one => JSON.stringify(copy.types)
+					.includes(one))]
+			}
+			expect([said('What the text says.'), said('The words.')])
+				.toEqual([[[], true], [[], true]])
+		}, 120_000)
+
+		it('of a union can document the items of a member under the name of a field of another one', () => {
+			const next = 'next: First | Second | null'
+			const ir = extractInterfaces('{ properties: { a: First, b: Block } }', [`interface First { id: string, body: { text: string }, ${next} }`, `interface Second { width: number, ${next} }`, 'interface Group { title: string, body: string[], next: Block | null }', 'type Cell = First | Second', 'type Block = First | Second | Group'])
+			const follows = (ref: string) => ({ next: { ...text('What follows.'), ref } })
+			const first = { id: text('The id.'), body: { ...text('The body.'), fields: { text: text('The text.') } } }
+			const typeDocs = {
+				First: { description: 'A first.', fields: { ...first, ...follows('Cell') } },
+				Cell: { description: 'A cell.', fields: { ...first, width: text('The width.'), ...follows('Cell') } },
+				Block: { description: 'A block.', fields: { ...first, body: { ...first.body, items: text('A line.') }, width: text('The width.'), title: text('The title.'), ...follows('Block') } },
+			}
+			const { copy, problems } = document(ir, {}, {}, typeDocs, { a: { ...text('It.'), ref: 'First' }, b: { ...text('It.'), ref: 'Block' } })
+			expect([problems, JSON.stringify(copy.types)
+				.includes('A line.')])
+				.toEqual([[], true])
 		}, 120_000)
 
 		it('of a union do not hide what another place says about a member that only they document', () => {
