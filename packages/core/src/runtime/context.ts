@@ -113,7 +113,7 @@ export interface RuntimeContext {
 	 * and nothing threw shares its number with the next one, which may then evaluate an overflow once more for no reason.
 	 */
 	writtenIn: number
-	/** How often `markUnheardStale` has marked the overflowed Properties since then. */
+	/** How often the overflowed Properties were evaluated again or marked for a watcher since then. */
 	remarks: number
 	/** Whether `writeStates` is running, which marks them once for all it writes. */
 	isWritingMany: boolean

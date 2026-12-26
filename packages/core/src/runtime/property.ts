@@ -48,7 +48,7 @@ import type { PrimitiveRegistryEntry } from './deps'
 import type { ComputeException, ThrownProperty } from './overflow'
 import { computed, getActiveSub, setActiveSub, signal } from 'alien-signals'
 import { EMPTY_DIAGNOSTICS } from '../diagnostic'
-import { beginOverflowRound, createTrackedSubscription, deliverWhenIdle, hostCall, invokeListenerIsolated, isEngineStackOverflow, isReadWithinOperation, runRuntimeOperation, runRuntimeOperationWith, writeDeferringFlush } from './adapter'
+import { beginOverflowRound, createTrackedSubscription, deliverWhenIdle, hostCall, invokeListenerIsolated, isEngineStackOverflow, isOutsideOperation, isReadWithinOperation, runRuntimeOperation, runRuntimeOperationWith, writeDeferringFlush } from './adapter'
 import { createOperationCollector } from './collector'
 import { callbackScope } from './context'
 import { materializeDependencyTree } from './deps'
@@ -95,7 +95,10 @@ type ActiveSubscriber = ReturnType<typeof getActiveSub>
  *    next read checks its dependencies again (`needsAnotherRead`).
  * 7. `flags`, with `Recursed` = 8, and the `dep` of each link: a write made while an effect runs marks what the effect
  *    reads `Pending` without queueing the effect, and a later write passes through such a computed only when it is
- *    `Recursed` (`keepInReach` in `./adapter`).
+ *    `Recursed` (`keepInReach` in `./adapter`, `keepAboveInReach` in `./overflow`). Whatever effect is running, such a write
+ *    marks a computed that was up to date `Recursed`, and a write outside one does not (`isEffectRunning`, `reevaluate`). A
+ *    running effect that is marked `Dirty` hears of later writes only when it is `Recursed`, too; `RecursedCheck` = 4 is
+ *    set while an effect runs or a computed is evaluated (`tellOfRecovered`).
  * 8. The `subs` of a node (`sub` and `nextSub` of each link), its `value`, and the `version` of each link: a count that
  *    grows with every evaluation and effect run, as it was when the `sub` last read the `dep`. A computed that has read
  *    the present value of another has no lower version on that link than the other has on its first one
@@ -105,6 +108,9 @@ type ActiveSubscriber = ReturnType<typeof getActiveSub>
  * 9. The links of a computed also are in the list of each dependency (`subs`, `subsTail`, `prevSub`, `nextSub`), and a
  *    dependency read at another place than the last time gets a new link; the old one stays behind `depsTail`. A link that
  *    is taken out of both lists is gone, while the dependency has another one (`dropRepeatedLinks`).
+ * 10. `flags`, with `Watching` = 2: an effect has it, except from when a write queues it until it runs. So a computed below
+ *    an effect without it is evaluated in the middle of a flush, unless a batch is open (`isEvaluatedByFlush` in `./adapter`).
+ *    What is queued during a flush runs at the end of that same flush, also with a batch open (`deferRelease`).
  *
  * Observed hazard, not relied on: an engine stack overflow thrown inside alien-signals' own bookkeeping (when
  * it calls the getter, or between a computed's update and the marking of its readers) can leave a computed
@@ -135,6 +141,9 @@ const ALIEN_DIRTY = 16
 
 /** alien-signals@3.2.1 `ReactiveFlags.Pending`: a dependency may have changed. */
 const ALIEN_PENDING = 32
+
+/** alien-signals@3.2.1 `ReactiveFlags.Recursed`: marked by an effect that was running. */
+const ALIEN_RECURSED = 8
 
 /**
  * Makes the evaluation running for `node`, which is abandoned, leave the computed dirty, so that its next read
@@ -238,7 +247,7 @@ const ABANDONMENT: Error = Object.freeze(new Error('widget-core: internal — th
  * One shared object, recognized by identity: an ABANDONMENT that plugin code keeps and throws later is cached
  * as an ordinary compute exception.
  */
-const ABANDONED_OUTCOME: ComputeException = Object.freeze({ [computeExceptionKey]: ABANDONMENT, call: 0, round: 0, keptLinks: 0, version: 0 })
+const ABANDONED_OUTCOME: ComputeException = Object.freeze({ [computeExceptionKey]: ABANDONMENT, call: 0, round: 0, order: 0, retriedAt: 0, keptLinks: 0, version: 0 })
 
 /**
  * Evaluation-nesting bookkeeping of the current stack segment. A segment is the stretch of the stack between
@@ -320,6 +329,7 @@ function needsAnotherRead(p: PropertyCell, seen: number): boolean {
  * whom alien-signals does not tell are told when the operation ends (see {@link tellOfRecovered}).
  */
 function leaveOverflow(p: PropertyCell): void {
+	++hostCall.recoveries
 	hostCall.recovered ??= []
 	hostCall.recovered.push(p)
 	hostCall.hasLeftover = true
@@ -685,12 +695,18 @@ function reevaluate(p: PropertyCell, overflow: ComputeException): PropertyOutcom
 	++segment.reevaluations
 	hostCall.reevaluated = true
 	++hostCall.reevaluations
+	hostCall.reread ??= []
+	hostCall.reread.push(p)
+	hostCall.hasLeftover = true
 	if (isUnreachable(p)) {
 		replaceComputed(p)
 	}
 	else {
 		const signal = p.retrySignal!
 		writeDeferringFlush(() => signal(++p.retries))
+		// alien-signals says so of what an effect marks.
+		if (((p.currentNode as AlienComputedNode).flags & ALIEN_RECURSED) !== 0)
+			hostCall.rereadInEffect = true
 	}
 	return readRetried(p, overflow)
 }
@@ -856,6 +872,37 @@ function linkSubscriber(p: PropertyCell, subscriber: NonNullable<ActiveSubscribe
 	}
 }
 
+/**
+ * Evaluates `p`, whose outcome is an engine stack overflow, once more, as a read of a later host call would (see
+ * `retryUnheard` in `./overflow`).
+ */
+function evaluateOverflowAgain(p: PropertyCell): void {
+	const overflow = p.thrown!
+	const reader = setActiveSub(undefined)
+	const { nesting, abandonedAt, recordedTarget } = segment
+	segment.nesting = 0
+	segment.abandonedAt = null
+	segment.recordedTarget = null
+	try {
+		const { evaluations } = p
+		let outcome = runRuntimeOperation(attempt, p)
+		if (outcome === overflow && p.evaluations === evaluations)
+			outcome = runRuntimeOperationWith(reevaluate, p, overflow)
+		if (outcome === ABANDONED_OUTCOME)
+			outcome = runRuntimeOperation(driveAbandonedRead, p)
+		if (outcome !== p.lastPublishedResult && !(computeExceptionKey in outcome)) {
+			p.lastPublishedResult = outcome
+			publishInspectionCompletion(p)
+		}
+	}
+	finally {
+		segment.nesting = nesting
+		segment.abandonedAt = abandonedAt
+		segment.recordedTarget = recordedTarget
+		setActiveSub(reader)
+	}
+}
+
 /** Throws an abandonment or a compute exception, or publishes a completed result unless already published. */
 function finishReadFromProperty(p: PropertyCell, result: PropertyOutcome): ExecutionResult<unknown, RuntimePropertyDiagnostic> {
 	if (result === ABANDONED_OUTCOME) {
@@ -949,6 +996,10 @@ function bindPropertyFunctions(p: PropertyCell): void {
 	 * A plain function rather than a closure per computed: no extra call frame per nesting level.
 	 */
 	function evaluate(this: object): PropertyOutcome {
+		// One that alien-signals evaluates for a write of a host's signal is a host call of its own: if each of its reads were
+		// one, an overflow below it would be of an earlier call each time, and evaluated again for ever.
+		if (isOutsideOperation())
+			return runRuntimeOperation(() => evaluate.call(this))
 		if (p.currentNode !== this && !claimCurrentNode(p, this))
 			return ABANDONED_OUTCOME
 		++p.evaluations
@@ -1077,8 +1128,8 @@ function bindPropertyFunctions(p: PropertyCell): void {
 						retried.round = hostCall.round
 						// No change, so those that the write made wait for it hear nothing. When it was a read, that may have been
 						// deeper than theirs; otherwise alien-signals evaluates it for one of them.
-						// Once only until another write, or one that always overflows would let the watchers run for ever.
-						isUnheard = p.context.remarks === 0 && isReadWithinOperation()
+						isUnheard = isReadWithinOperation()
+						retried.order = isUnheard ? ++hostCall.overflows : 0
 						keepsLinks = true
 						return retried
 					}
@@ -1108,20 +1159,23 @@ function bindPropertyFunctions(p: PropertyCell): void {
 					// No stack left: the next evaluation tells them.
 				}
 			}
-			return p.thrown = { [computeExceptionKey]: error, call: hostCall.number, round: hostCall.round, keptLinks, version: (this as AlienComputedNode).deps?.version ?? 0 }
+			return p.thrown = { [computeExceptionKey]: error, call: hostCall.number, round: hostCall.round, order: ++hostCall.overflows, retriedAt: -1, keptLinks, version: (this as AlienComputedNode).deps?.version ?? 0 }
 		}
 		finally {
 			// The outermost evaluation of the segment ends the unwinding, so evaluations that start later on this
 			// segment (the next effect of a flush, say) are not abandoned, and hands the target to the segment's
 			// driver. Plain expressions, so they still run when the stack is exhausted.
 			if (isUnheard && p.context.writtenIn === hostCall.number && p.context.remarks < MAX_REMARKS) {
-				// Those who caught the overflow, or wait for what the call wrote, get another chance (see `markUnheardStale`).
+				// Those who caught the overflow, or wait for what the call wrote, get another chance (see `retryUnheard`).
 				if (p.context.nextUnheard === undefined) {
 					p.context.nextUnheard = hostCall.unheard
 					hostCall.unheard = p.context
+					hostCall.evaluateAgain = evaluateOverflowAgain as (p: ThrownProperty) => void
 					hostCall.hasLeftover = true
 				}
-				hostCall.hasNewUnheard = true
+				// For the watchers once only until another write, or one that always overflows would let them run for ever.
+				if (!keepsLinks || p.context.remarks === 0)
+					hostCall.hasNewUnheard = true
 			}
 			--hostCall.evaluating
 			if (--segment.nesting === 0 && segment.abandonedAt !== null) {
@@ -1215,8 +1269,12 @@ function bindPropertyFunctions(p: PropertyCell): void {
 	 */
 	function getResultWithInspectionPublish(): ExecutionResult<unknown, RuntimePropertyDiagnostic> {
 		const subscriber = getActiveSub()
-		if (subscriber !== undefined)
+		let reader: object | undefined
+		if (subscriber !== undefined) {
 			setActiveSub(undefined)
+			reader = hostCall.reader
+			hostCall.reader = subscriber
+		}
 		const savedNesting = segment.nesting
 		const savedAbandonedAt = segment.abandonedAt
 		// With no evaluation in progress outside this read, nothing outside can still use a recorded target.
@@ -1239,8 +1297,10 @@ function bindPropertyFunctions(p: PropertyCell): void {
 			segment.nesting = savedNesting
 			segment.abandonedAt = savedAbandonedAt
 			segment.recordedTarget = outerTarget
-			if (subscriber !== undefined)
+			if (subscriber !== undefined) {
 				setActiveSub(subscriber)
+				hostCall.reader = reader
+			}
 		}
 		if (computeExceptionKey in result)
 			throw result[computeExceptionKey]

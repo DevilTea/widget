@@ -28,12 +28,14 @@
  * queue and every notification decision; Core touches its flags only as ALIEN-SIGNALS COUPLING in `./property` lists.
  */
 
+import type { ExecutionResult } from '../execution-result'
 import type { RuntimeContext } from './context'
 import type { ThrownProperty } from './overflow'
-import { effect, endBatch, getActiveSub, getBatchDepth, setActiveSub, startBatch } from 'alien-signals'
+import { effect, endBatch, getActiveSub, getBatchDepth, setActiveSub, signal, startBatch } from 'alien-signals'
 import { WidgetSystemRuntimeReentrancyError } from '../diagnostic'
+import { jsonEqual } from '../json'
 import { callbackScope } from './context'
-import { markUnheardStale, tellOfRecovered } from './overflow'
+import { createMarked, keepAboveInReach, retryUnheard, tellOfRecovered } from './overflow'
 
 /**
  * `queueMicrotask` is a host global (browser + Node), not part of the ECMAScript lib this
@@ -248,6 +250,36 @@ export function isRuntimeIdle(): boolean {
 let entryBatchDepth = 0
 
 /**
+ * The batch depth that an outermost operation should have gone back to and did not: the host called with so little stack
+ * left that nothing could be called to close the levels. Nothing in the realm would be notified again, so the next
+ * outermost operation closes them, when it finds a batch open. `-1`: none.
+ */
+let unclosedBatchDepth = -1
+/** Set by {@link closeBatches} when it throws what an effect threw, after it closed every level. */
+let closedBeforeThrow = false
+/** Whether {@link deferRelease} left the batch open: what the call has to deliver waits, too. */
+let isReleaseDeferred = false
+
+/** Closes the levels of {@link unclosedBatchDepth}. */
+function closeForgottenBatches(): void {
+	entryBatchDepth = unclosedBatchDepth
+	unclosedBatchDepth = -1
+	isReleaseDeferred = false
+	++operationDepth
+	try {
+		releaseBatches()
+	}
+	catch (error) {
+		// Of an effect that does not belong to a Runtime, about an earlier call: this one goes on.
+		reportIsolatedException(error)
+	}
+	finally {
+		--operationDepth
+	}
+	closedBeforeThrow = false
+}
+
+/**
  * Listener deliveries requested while a Runtime operation was in progress (Property inspection completions,
  * and the isolated exceptions queued for the handler, see {@link handOverIsolatedException}), in request
  * order, each with its generation (see {@link MAX_DELIVERY_GENERATIONS}).
@@ -334,7 +366,9 @@ export const MAX_WAITING_DELIVERIES = 300_000
  * the start (see {@link createTrackedSubscription}).
  *
  * `unheard` lists the Runtimes that the call wrote and in which an evaluation overflowed since (a list through
- * `nextUnheard`, see {@link markUnheardStale}), `hasNewUnheard` says whether that happened since the last marking, and `recovered` the Properties of {@link tellOfRecovered}. `hasLeftover`
+ * `nextUnheard`, see {@link retryUnheard}), `hasNewUnheard` says whether that happened since the last marking, `evaluateAgain` is the function of `./property`
+ * that {@link retryUnheard} uses, set with `unheard` (importing it there would be circular), `recovered` the Properties of {@link tellOfRecovered}, and `reread` those whose
+ * overflow a read evaluated again, which marks what depends on them (see {@link keepAboveInReach}; `rereadInEffect`: while an effect ran). `hasLeftover`
  * says whether one of them has something for {@link releaseLeftovers}: one flag for both, since every outermost operation
  * tests it.
  */
@@ -346,12 +380,18 @@ export const hostCall = {
 	reevaluated: false,
 	idleRounds: 0,
 	evaluating: 0,
+	reader: undefined as object | undefined,
 	changes: 0,
+	overflows: 0,
+	recoveries: 0,
 	reevaluations: 0,
 	hasLeftover: false,
 	unheard: null as RuntimeContext | null,
 	hasNewUnheard: false,
+	evaluateAgain: null as ((p: ThrownProperty) => void) | null,
 	recovered: null as ThrownProperty[] | null,
+	reread: null as ThrownProperty[] | null,
+	rereadInEffect: false,
 }
 
 /**
@@ -450,6 +490,23 @@ export function isReadWithinOperation(): boolean {
 	return operationDepth > 1
 }
 
+/** Whether no Runtime operation is in progress, as when alien-signals flushes what a write of a host's signal reaches. */
+export function isOutsideOperation(): boolean {
+	return operationDepth === 0
+}
+
+/** alien-signals@3.2.1 `ReactiveFlags.Mutable`: a signal or a computed, not an effect. */
+const ALIEN_MUTABLE = 1
+
+/** alien-signals@3.2.1 `ReactiveFlags.Watching`: an effect that is not queued. */
+const ALIEN_WATCHING = 2
+
+/** alien-signals@3.2.1 `ReactiveFlags.Recursed`: a write is passed on although the node is stale already. */
+const ALIEN_RECURSED = 8
+
+/** alien-signals@3.2.1 `ReactiveFlags.Dirty | ReactiveFlags.Pending`. */
+const ALIEN_STALE = 16 | 32
+
 /**
  * Closes every batch level opened inside the outermost Runtime operation, letting alien-signals flush the
  * notifications it already queued.
@@ -470,13 +527,85 @@ export function isReadWithinOperation(): boolean {
  * batched (every later flush in the realm would be silently suspended), so the remaining levels are
  * closed before the throw is rethrown.
  *
- * Then the same once more for what {@link markUnheardStale} and {@link tellOfRecovered} mark, if anything is listed.
+ * Then the same once more for what {@link retryUnheard} and {@link tellOfRecovered} mark, if anything is listed.
  */
 function releaseBatches(): void {
-	if (getBatchDepth() > entryBatchDepth)
+	const isOpen = getBatchDepth() > entryBatchDepth
+	if ((isOpen || hostCall.hasLeftover) && entryBatchDepth === 0 && isEvaluatedByFlush()) {
+		deferRelease(isOpen)
+		return
+	}
+	if (isOpen)
 		closeBatches()
 	if (hostCall.hasLeftover)
 		releaseLeftovers()
+}
+
+/** What reads in the outermost operation: also what a Property's boundary read has set aside (`hostCall.reader`). */
+function runningReader(): AlienNode | undefined {
+	return (hostCall.reader ?? getActiveSub()) as AlienNode | undefined
+}
+
+/**
+ * Whether alien-signals evaluates a computed in the middle of a flush, and the operation is part of that evaluation: a
+ * Property's, when a signal of the host has changed, or one of the host's that reads a Property. Closing the batch would
+ * check the other effects of that flush now, those above that computed included. It has no new value yet, so what is between
+ * them would be left as unchanged, with the old value, for good. An effect has no `Watching` from when it is queued until it runs.
+ */
+function isEvaluatedByFlush(): boolean {
+	const reader = runningReader()
+	if (reader === undefined || (reader.flags & ALIEN_MUTABLE) === 0)
+		return false
+	const seen = new Set<AlienNode>()
+	const waiting = [reader]
+	for (let node = waiting.pop(); node !== undefined; node = waiting.pop()) {
+		if ((node.flags & (ALIEN_MUTABLE | ALIEN_WATCHING)) === 0)
+			return true
+		if ((node.flags & ALIEN_MUTABLE) === 0 || seen.has(node))
+			continue
+		seen.add(node)
+		for (let link = node.subs; link !== undefined; link = link.nextSub)
+			waiting.push(link.sub)
+	}
+	return false
+}
+
+/** What the flush in progress evaluated is settled now: an operation closes the batch, and delivers what waits. */
+function closeDeferredBatch(): void {
+	// Once more when what that checks leaves it open again: the effect that runs this is not queued meanwhile.
+	// eslint-disable-next-line no-unmodified-loop-condition -- the operation changes it
+	for (; isReleaseDeferred; runRuntimeOperation(() => {})) {
+		if (getBatchDepth() === 0)
+			startBatch()
+	}
+}
+
+/** The effect that finishes a flush for {@link deferRelease}, and the signal that queues it. */
+const closer = { signal: null as { (): number, (value: number): void } | null, runs: 0 }
+
+/**
+ * Leaves the batch open until the end of the flush in progress, where an effect of Core's own closes it. If that flush does
+ * not get there (an effect threw), the next outermost operation does (see {@link unclosedBatchDepth}).
+ */
+function deferRelease(isOpen: boolean): void {
+	if (!isOpen)
+		startBatch()
+	isReleaseDeferred = true
+	unclosedBatchDepth = 0
+	const reader = setActiveSub(undefined)
+	try {
+		if (closer.signal === null) {
+			const queue = closer.signal = signal(0)
+			effect(() => {
+				if (queue() !== 0)
+					readUntracked(closeDeferredBatch)
+			})
+		}
+		closer.signal(++closer.runs)
+	}
+	finally {
+		setActiveSub(reader)
+	}
 }
 
 function closeBatches(): void {
@@ -487,6 +616,7 @@ function closeBatches(): void {
 		}
 		catch (error) {
 			releaseBatches()
+			closedBeforeThrow = true
 			throw error
 		}
 	}
@@ -494,18 +624,43 @@ function closeBatches(): void {
 
 /** Apart from {@link releaseBatches}, which every read runs and which stays small enough for the engine to inline. */
 function releaseLeftovers(): void {
+	const reader = runningReader()
+	let marked: Set<ThrownProperty> | null | undefined
 	while (hostCall.hasLeftover) {
 		hostCall.hasLeftover = false
 		startBatch()
 		try {
-			markUnheardStale()
-			tellOfRecovered()
+			if (marked === undefined) {
+				// Set already when there is no stack left to find out: what goes on must come to an end.
+				marked = new Set()
+				marked = createMarked(reader !== undefined)
+			}
+			retryUnheard(marked)
+			tellOfRecovered(marked)
+			if (hostCall.rereadInEffect)
+				marked ??= new Set()
+			for (const p of hostCall.reread ?? [])
+				marked?.add(p)
+			hostCall.reread = null
+			hostCall.rereadInEffect = false
 		}
 		catch {
 			// The host left no stack for it: they stay unheard. The level just opened must be closed all the same.
 			hostCall.hasLeftover = hostCall.unheard !== null
+			hostCall.reread = null
+			hostCall.rereadInEffect = false
 		}
 		closeBatches()
+	}
+	if (marked) {
+		try {
+			keepAboveInReach(marked)
+			if (reader !== undefined)
+				keepInReach(reader)
+		}
+		catch {
+			// No stack left for that either.
+		}
 	}
 }
 
@@ -526,18 +681,29 @@ function releaseLeftovers(): void {
  * differs only on a nested entry, so that this one executes nothing for a feature only writes need.
  */
 export function runRuntimeOperation<Result, Argument = undefined>(fn: (argument: Argument) => Result, argument?: Argument): Result {
-	if (operationDepth === 0)
+	if (operationDepth === 0) {
 		entryBatchDepth = getBatchDepth()
+		if (entryBatchDepth !== 0 && unclosedBatchDepth !== -1)
+			closeForgottenBatches()
+	}
 	++operationDepth
 	try {
 		return fn(argument as Argument)
 	}
 	finally {
 		if (operationDepth === 1) {
+			let isReleased = false
 			try {
 				releaseBatches()
+				isReleased = true
 			}
 			finally {
+				// Plain statements: there may be no stack left for a call.
+				if (!isReleased) {
+					if (!closedBeforeThrow)
+						unclosedBatchDepth = entryBatchDepth
+					closedBeforeThrow = false
+				}
 				--operationDepth
 				// Only the outermost frame looks at what the host call has to finish, through a flag that is false
 				// while there is nothing (always, when no inspection listener is registered and nobody was notified).
@@ -571,18 +737,29 @@ export function runRuntimeOperation<Result, Argument = undefined>(fn: (argument:
  * identical apart from the second argument.
  */
 export function runRuntimeOperationWith<Result, Argument, Argument2>(fn: (argument: Argument, argument2: Argument2) => Result, argument: Argument, argument2: Argument2): Result {
-	if (operationDepth === 0)
+	if (operationDepth === 0) {
 		entryBatchDepth = getBatchDepth()
+		if (entryBatchDepth !== 0 && unclosedBatchDepth !== -1)
+			closeForgottenBatches()
+	}
 	++operationDepth
 	try {
 		return fn(argument, argument2)
 	}
 	finally {
 		if (operationDepth === 1) {
+			let isReleased = false
 			try {
 				releaseBatches()
+				isReleased = true
 			}
 			finally {
+				// Plain statements: there may be no stack left for a call.
+				if (!isReleased) {
+					if (!closedBeforeThrow)
+						unclosedBatchDepth = entryBatchDepth
+					closedBeforeThrow = false
+				}
 				--operationDepth
 				if (hostCall.hasWork && !delivering) {
 					try {
@@ -628,6 +805,8 @@ export function runRuntimeWrite<Result, Argument = undefined, Argument2 = undefi
 	}
 	else {
 		entryBatchDepth = getBatchDepth()
+		if (entryBatchDepth !== 0 && unclosedBatchDepth !== -1)
+			closeForgottenBatches()
 		if (hostCall.threw)
 			beginOverflowRound()
 	}
@@ -637,10 +816,18 @@ export function runRuntimeWrite<Result, Argument = undefined, Argument2 = undefi
 	}
 	finally {
 		if (operationDepth === 1) {
+			let isReleased = false
 			try {
 				releaseBatches()
+				isReleased = true
 			}
 			finally {
+				// Plain statements: there may be no stack left for a call.
+				if (!isReleased) {
+					if (!closedBeforeThrow)
+						unclosedBatchDepth = entryBatchDepth
+					closedBeforeThrow = false
+				}
 				--operationDepth
 				if (hostCall.hasWork && !delivering) {
 					try {
@@ -693,6 +880,9 @@ function enqueueGeneration(generation: number, subject: object | null): void {
  * happens even when the drain throws (only an exhausted engine stack can make it throw).
  */
 function finishHostCall(): void {
+	// The caller advances the number.
+	if (isReleaseDeferred)
+		return
 	try {
 		if (queuedDeliveries.length > 0)
 			deliverQueued()
@@ -1012,22 +1202,20 @@ export function endBatchDeferringFlush(): void {
 /** The fields of an alien-signals@3.2.1 node that {@link keepInReach} uses (see ALIEN-SIGNALS COUPLING in `./property`). */
 interface AlienNode {
 	readonly deps?: AlienLink | undefined
+	readonly subs?: AlienLink | undefined
 	flags: number
 }
 
 interface AlienLink {
 	readonly dep: AlienNode
+	readonly sub: AlienNode
 	readonly nextDep: AlienLink | undefined
+	readonly nextSub: AlienLink | undefined
 }
 
-/** alien-signals@3.2.1 `ReactiveFlags.Recursed`: a write is passed on although the node is stale already. */
-const ALIEN_RECURSED = 8
-
-/** alien-signals@3.2.1 `ReactiveFlags.Dirty | ReactiveFlags.Pending`. */
-const ALIEN_STALE = 16 | 32
-
 /**
- * Called when the run of the effect `node` ends and a write made during it has made what the effect reads stale.
+ * Called when the run of the effect `node` ends and a write made during it has made what the effect reads stale; for an
+ * effect of the host, whose end Core does not see, when an operation in which it wrote ends.
  * alien-signals does not queue the effect for that write, and passes a later one through a stale computed only when that
  * is marked `Recursed`. It is after a write that arrived there once, but not after two arrived: two writes, or one
  * through two dependencies. Then no later write would reach the effect until something else reads the computed. So every
@@ -1048,13 +1236,32 @@ function keepInReach(node: AlienNode): void {
 	}
 }
 
-/** Whether two results of a Property are the same one, or both completed with the same value and no diagnostics. */
+/** What a diagnostic holds of the plugin's own values, which are compared by identity, like the value of a result. */
+const PLUGIN_VALUES = new Set(['result', 'received', 'candidate', 'args'])
+
+function isSameDiagnostic(diagnostic: object, last: object): boolean {
+	const entries = Object.entries(diagnostic)
+	return entries.length === Object.keys(last).length && entries.every(([key, value]) => {
+		const other = (last as Record<string, unknown>)[key]
+		if (key === 'cause')
+			return other !== undefined && isSameDiagnostic(value, other as object)
+		return Object.is(value, other) || (!PLUGIN_VALUES.has(key) && jsonEqual(value, other))
+	})
+}
+
+/** Whether two results of a Property are the same one, or both completed with the same value or with equal diagnostics. */
 function isSameResult(value: unknown, seen: unknown): boolean {
 	if (value === seen)
 		return true
-	const result = value as { ok?: unknown, value?: unknown } | null | undefined
+	const result = value as ExecutionResult<unknown, object> | null | undefined
 	const last = seen as typeof result
-	return result?.ok === true && last?.ok === true && Object.is(result.value, last.value)
+	if (result?.ok === true)
+		return last?.ok === true && Object.is(result.value, last.value)
+	if (result?.ok !== false || last?.ok !== false)
+		return false
+	const { diagnostics } = result.failure
+	const lastDiagnostics = last.failure.diagnostics
+	return diagnostics.length === lastDiagnostics.length && diagnostics.every((diagnostic, index) => isSameDiagnostic(diagnostic, lastDiagnostics[index]!))
 }
 
 /**

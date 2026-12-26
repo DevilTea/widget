@@ -307,6 +307,183 @@ describe('an overflow that a deep read left behind', () => {
 		}
 	})
 
+	it.each(['subscriber', 'effect'])('reaches the subscriber of a Property that an earlier one always reads too deep (%s)', (first) => {
+		const { widget } = createHost({
+			states: ['input'],
+			properties: {
+				low,
+				heavy: property(['state.input', 'low'], (read) => {
+					read('state.input')
+					const wasDeep = control.deep
+					control.deep = true
+					try {
+						return read('low')
+					}
+					finally {
+						control.deep = wasDeep
+					}
+				}),
+			},
+		})
+		const heavy: unknown[] = []
+		const read = (): void => {
+			try {
+				heavy.push(widget.properties.heavy.get().value)
+			}
+			catch {
+				heavy.push('overflow')
+			}
+		}
+		const stop = first === 'effect' ? effect(read) : widget.properties.heavy.subscribe(read)
+		const heard: unknown[] = []
+		deeply(() => widget.properties.low.subscribe((result: any) => heard.push(result.value)))
+		for (const input of [1, 2, 3])
+			widget.state.input.set(input)
+		expect([heard, heavy.at(-1)])
+			.toEqual([['low 1', 'low 2', 'low 3'], 'low 3'])
+		stop()
+	})
+
+	it('is no news to an inspection listener that writes another State each time', () => {
+		const { runtime, widget } = createHost({
+			states: ['input', 'log'],
+			properties: {
+				low: property(['state.input'], () => {
+					throw engineOverflow
+				}),
+				middle: property(['low'], read => read('low')),
+				caught: property(['middle'], (read) => {
+					try {
+						return read('middle')
+					}
+					catch {
+						return 'caught'
+					}
+				}),
+			},
+		})
+		const inspection = inspectRuntime(runtime)
+		const { nodeId } = inspection.blueprint.nodes.find(node => node.resolved)!
+		let heard = 0
+		inspection.getWidget(nodeId)!
+			.getProperty('caught')!
+			.subscribe(() => {
+				widget.state.log.set(++heard)
+				widget.properties.caught.get()
+			})
+		widget.properties.caught.get()
+		expect(heard)
+			.toBe(1)
+	})
+
+	it('evaluates only what is observed once more', () => {
+		let runs = 0
+		const { widget } = createHost({
+			states: ['input', 'other'],
+			properties: {
+				always: property(['state.input'], () => {
+					runs++
+					throw engineOverflow
+				}),
+				reader: property(['always'], read => read('always')),
+			},
+		})
+		widget.state.other.set(1)
+		expect(() => widget.properties.reader.get())
+			.toThrow(RangeError)
+		expect(runs)
+			.toBe(1)
+	})
+
+	it('reaches the subscriber when the `validate` of a later State loads nothing meanwhile', () => {
+		const inner: { load: (() => void) | null } = { load: null }
+		const plugin = (createWidgetPlugin('host')
+			.description(undocumented)
+			.interfaces<any>() as any)
+			.state((state: any) => state.input(anything)
+				.other({
+					...anything,
+					validate: () => {
+						inner.load?.()
+						return true
+					},
+				}))
+			.properties((properties: any) => properties.low(low)
+				.caught(caught))
+			.done()
+		const blueprint = createWidgetSystem({ plugins: [plugin] })
+			.createBlueprint({ id: 'host', type: 'host' })
+		if (blueprint.status !== 'valid')
+			throw new Error('Expected a valid Blueprint.')
+		const runtime = blueprint.createRuntime()
+		const heard: unknown[] = []
+		const widget = runtime.getWidget('host') as any
+		// `low` overflows before it reads its State.
+		deeply(() => widget.properties.caught.subscribe((result: any) => heard.push(result.value)))
+		inner.load = () => {
+			inner.load = null
+			runtime.loadState({})
+		}
+		runtime.loadState({ host: { input: 7, other: 0 } })
+		expect(heard)
+			.toEqual(['low 7'])
+	})
+
+	it.each(['a value', 'a diagnostic', 'a dependency that failed'])('is no news to a subscriber when the result is the one it has (%s)', (kind) => {
+		let isFirst = true
+		const plugin = (createWidgetPlugin('host')
+			.description(undocumented)
+			.interfaces<any>() as any)
+			.state((state: any) => state.input(anything))
+			.properties((properties: any) => properties.low({
+				...low,
+				compute: ({ deps }: any) => {
+					if (deps['state.input']().value > 5)
+						throw engineOverflow
+					return 0
+				},
+			})
+				.caught({
+					description: undocumented,
+					registerDeps: ({ dep }: any) => ({ low: dep.self.properties.get('low'), input: dep.self.state.get('input') }),
+					compute: ({ deps, addDiagnostic }: any) => {
+						if (isFirst)
+							throw engineOverflow
+						try {
+							return deps.low().value
+						}
+						catch {
+							if (kind !== 'a value')
+								addDiagnostic({ reason: 'too-deep', message: 'Too deep.', details: { above: [5] } })
+							return -1
+						}
+					},
+				})
+				.top({
+					description: undocumented,
+					registerDeps: ({ dep }: any) => ({ caught: dep.self.properties.get('caught') }),
+					compute: ({ deps, addDiagnostic }: any) => {
+						if (isFirst)
+							throw engineOverflow
+						const result = deps.caught()
+						return result.ok ? result.value : addDiagnostic({ reason: 'below', message: 'Below.' })
+					},
+				}))
+			.done()
+		const blueprint = createWidgetSystem({ plugins: [plugin] })
+			.createBlueprint({ id: 'host', type: 'host' })
+		if (blueprint.status !== 'valid')
+			throw new Error('Expected a valid Blueprint.')
+		const widget = blueprint.createRuntime()
+			.getWidget('host') as any
+		let heard = 0
+		widget.properties[kind === 'a dependency that failed' ? 'top' : 'caught'].subscribe(() => heard++)
+		isFirst = false
+		widget.state.input.set(9)
+		expect(heard)
+			.toBe(1)
+	})
+
 	it('keeps no more dependency links than there are dependencies, in whatever order they are read', () => {
 		let links = 0
 		let flips = 0

@@ -1,0 +1,264 @@
+/**
+ * Effects, computeds and signals that the host makes with the copy of alien-signals that Core uses. Core sees neither when
+ * such an effect ends nor when a write of such a signal begins a flush, so it must leave the nodes in a state in which
+ * every later write still arrives, also where an engine stack overflow is evaluated again. `low` overflows for an input
+ * above 5, and while `control.deep` is set.
+ */
+
+import { computed, effect, getBatchDepth, setActiveSub, signal } from 'alien-signals'
+import { describe, expect, it } from 'vitest'
+import { createWidgetPlugin, createWidgetSystem, setIsolatedErrorHandler, undocumented } from '../index'
+
+const engineOverflow = (() => {
+	const recurse = (): number => 1 + recurse()
+	try {
+		recurse()
+	}
+	catch (error) {
+		return error
+	}
+	throw new Error('Expected a stack overflow.')
+})()
+
+const control = { deep: false }
+const anything = { description: undocumented, validate: (_input: unknown): _input is number => true, default: () => 0 }
+
+type Read = (name: string) => any
+
+function createHost(states: readonly string[], properties: Record<string, readonly [reads: readonly string[], compute: (read: Read) => unknown]>) {
+	const plugin = (createWidgetPlugin('host')
+		.description(undocumented)
+		.interfaces<any>() as any)
+		.state((builder: any) => states.reduce((chain, name) => chain[name](anything), builder))
+		.properties((builder: any) => Object.entries(properties)
+			.reduce((chain, [name, [reads, compute]]) => chain[name]({
+				description: undocumented,
+				registerDeps: ({ dep }: any) => Object.fromEntries(reads.map(read => [read, states.includes(read) ? dep.self.state.get(read) : dep.self.properties.get(read)])),
+				compute: ({ deps }: any) => compute(read => deps[read]().value),
+			}), builder))
+		.done()
+	const blueprint = createWidgetSystem({ plugins: [plugin] })
+		.createBlueprint({ id: 'host', type: 'host' })
+	if (blueprint.status !== 'valid')
+		throw new Error('Expected a valid Blueprint.')
+	const createWidget = (): any => blueprint.createRuntime()
+		.getWidget('host')
+	return { createWidget, widget: createWidget() }
+}
+
+function low(read: Read) {
+	const input = read('input')
+	if (control.deep || input > 5)
+		throw engineOverflow
+	return input
+}
+
+function readOr(fallback: unknown, read: () => { value: unknown }) {
+	try {
+		return read().value
+	}
+	catch {
+		return fallback
+	}
+}
+
+describe('an effect of the host', () => {
+	it.each(['effect', 'computed'])('hears of every write after a deep read left an overflow below what it reads (%s)', (how) => {
+		const { widget } = createHost(['input'], {
+			low: [['input'], low],
+			left: [['low'], read => read('low')],
+			right: [['low'], read => read('low')],
+			sum: [['left', 'right'], read => read('left') + read('right')],
+			top: [['sum'], read => read('sum')],
+		})
+		control.deep = true
+		expect(() => widget.properties.top.get())
+			.toThrow(RangeError)
+		control.deep = false
+		const saw: unknown[] = []
+		const read = () => widget.properties.sum.get().value
+		const observed = how === 'computed' ? computed(read) : read
+		const dispose = effect(() => {
+			saw.push(observed())
+		})
+		for (const input of [1, 2, 3])
+			widget.state.input.set(input)
+		expect(saw)
+			.toEqual([0, 2, 4, 6])
+		dispose()
+	})
+
+	it('hears of every write when its first read, right after the creation, overflows', () => {
+		const { widget } = createHost(['input'], {
+			low: [['input'], () => {
+				throw engineOverflow
+			}],
+			label: [['input', 'low'], (read) => {
+				read('input')
+				return read('low')
+			}],
+			view: [['input', 'label'], (read) => {
+				try {
+					return read('label')
+				}
+				catch {
+					return `caught ${read('input')}`
+				}
+			}],
+		})
+		const saw: unknown[] = []
+		const dispose = effect(() => {
+			saw.push(widget.properties.view.get().value)
+		})
+		for (const input of [1, 2, 3])
+			widget.state.input.set(input)
+		expect(saw)
+			.toEqual(['caught 0', 'caught 1', 'caught 2', 'caught 3'])
+		dispose()
+	})
+
+	it.each([false, true])('hears of every write after it read an overflow a second time, untracked (another Runtime notified before: %s)', (isNotifiedBefore) => {
+		const { createWidget, widget } = createHost(['input'], {
+			low: [['input'], low],
+			middle: [['low'], read => read('low')],
+		})
+		widget.state.input.set(9)
+		if (isNotifiedBefore) {
+			const other = createWidget()
+			other.state.input.subscribe(() => {})
+			other.state.input.set(1)
+		}
+		const saw: unknown[] = []
+		const read = () => readOr('overflow', () => widget.properties.middle.get())
+		const observed = computed(read)
+		const dispose = effect(() => {
+			saw.push(observed())
+			const reader = setActiveSub(undefined)
+			read()
+			setActiveSub(reader)
+		})
+		for (const input of [1, 2, 8, 3])
+			widget.state.input.set(input)
+		expect(saw)
+			.toEqual(['overflow', 1, 2, 'overflow', 3])
+		dispose()
+	})
+
+	it('hears of later writes after it wrote twice what it reads', () => {
+		const { widget } = createHost(['input'], {
+			low: [['input'], low],
+			middle: [['low'], read => read('low')],
+		})
+		const saw: unknown[] = []
+		const dispose = effect(() => {
+			saw.push(widget.properties.middle.get().value)
+			if (saw.length === 1) {
+				widget.state.input.set(1)
+				widget.state.input.set(2)
+			}
+		})
+		widget.state.input.set(3)
+		widget.state.input.set(4)
+		expect(saw)
+			.toEqual([0, 3, 4])
+		dispose()
+	})
+})
+
+describe('a write of a signal of the host', () => {
+	it.each([true, false])('comes to an end when a Property below the subscribed one overflows (that one reads the signal: %s)', (isReadBelow) => {
+		const host = signal(0)
+		let runs = 0
+		const { widget } = createHost(['input'], {
+			low: [['input'], (read) => {
+				if (++runs > 1000)
+					throw new Error('Evaluated for ever.')
+				const input = read('input')
+				if (isReadBelow ? host() > 5 : input > 5)
+					throw engineOverflow
+				return input
+			}],
+			middle: [['low'], read => read('low')],
+			top: [['middle'], (read) => {
+				const unit = isReadBelow ? '' : host()
+				return `${unit} ${read('middle')}`
+			}],
+		})
+		const heard: unknown[] = []
+		widget.properties.top.subscribe((result: any) => heard.push(result.value))
+		if (!isReadBelow)
+			widget.state.input.set(9)
+		host(9)
+		expect(runs)
+			.toBeLessThan(10)
+		host(1)
+		widget.state.input.set(3)
+		expect(heard.at(-1))
+			.toBe(isReadBelow ? ' 3' : '1 3')
+	})
+
+	function createChain() {
+		const host = signal(0)
+		const { widget } = createHost([], {
+			low: [[], () => {
+				if (host() > 5)
+					throw engineOverflow
+				return host()
+			}],
+			middle: [['low'], read => read('low')],
+			top: [['middle'], read => read('middle')],
+		})
+		return { host, widget }
+	}
+
+	it('leaves no Property with the value from before when effects at two levels observe an overflow', () => {
+		const { host, widget } = createChain()
+		const saw: unknown[] = []
+		const heard: unknown[] = []
+		const dispose = effect(() => {
+			saw.push(readOr('overflow', () => widget.properties.middle.get()))
+		})
+		widget.properties.top.subscribe((result: any) => heard.push(result.value))
+		host(9)
+		expect(() => widget.properties.top.get())
+			.toThrow(RangeError)
+		host(1)
+		host(2)
+		expect({ saw, heard, top: widget.properties.top.get().value, batches: getBatchDepth() })
+			.toEqual({ saw: [0, 'overflow', 1, 2], heard: [1, 2], top: 2, batches: 0 })
+		dispose()
+	})
+
+	it('leaves nothing suspended when another effect of the flush throws', () => {
+		const { host, widget } = createChain()
+		const heard: unknown[] = []
+		const observed = computed(() => readOr('overflow', () => widget.properties.middle.get()))
+		host(8)
+		const dispose = [
+			effect(() => {
+				observed()
+			}),
+			effect(() => {
+				if (host() === 9)
+					throw new Error('An effect of the host.')
+			}),
+		]
+		widget.properties.top.subscribe((result: any) => heard.push(result.value))
+		expect(() => host(9))
+			.toThrow('An effect of the host.')
+		// The next operation closes what the flush did not get to.
+		expect(getBatchDepth())
+			.toBe(1)
+		readOr('overflow', () => widget.properties.top.get())
+		expect(getBatchDepth())
+			.toBe(0)
+		host(1)
+		host(2)
+		expect(heard.at(-1))
+			.toBe(2)
+		for (const stop of dispose)
+			stop()
+	})
+})
+
+setIsolatedErrorHandler(() => {})

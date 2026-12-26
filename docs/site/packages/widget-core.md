@@ -2613,12 +2613,11 @@ Otherwise the overflow is the outcome within the call, as any other exception is
 Method that catches it and reads the Property once more gets it again. A Property
 whose `compute` caught the overflow keeps the value it made of it until the
 overflowed Property was evaluated again and did not overflow. In a call that changed
-a State, Core therefore makes every overflowed Property of that Runtime stale once
-more before a watcher's triggers are read and before the call returns, so that
-watchers and subscribers get what a shallower read gives. It does so again only for
-a Property that overflows for the first time since: when a listener's own deep read
-overflows one again that Core has just made stale, a subscriber can keep the earlier
-value until the next change of a State. When no
+a State, Core therefore makes the overflowed Properties of that Runtime stale once
+more before a watcher's triggers are read, and before the call returns it evaluates
+those again that a subscriber waits for, itself or through other Properties. The call
+has no more stack than there, so watchers and subscribers get what a shallower read
+gives, however deep a listener or the `compute` of another Property read it. When no
 State changed since a subscriber was last notified, evaluating again, in whichever
 Runtime, notifies it only of another value: if a signal of the host that a `compute`
 reads has changed meanwhile, but the result is the same, that is not notified then.
@@ -2931,7 +2930,9 @@ the callback whether its current operation has already recorded a diagnostic.
 
 `RuntimeWidget.getDiagnostics()` / `subscribeDiagnostics()` and
 `WidgetSystemRuntime.getDiagnostics()` / `subscribeDiagnostics()`
-read diagnostic signals only and never activate property evaluation. The aggregate may legitimately list both a failing
+read diagnostic signals only and never activate property evaluation. When a listener
+reads a Property whose evaluation then records other diagnostics, it is not guaranteed to be
+called again for those, as for [its own write](#writing-from-a-listener). The aggregate may legitimately list both a failing
 primitive's own diagnostic and a consumer's wrapped dependency diagnostic that points back at it — that is causal context,
 not duplication.
 

@@ -5,7 +5,7 @@
  * Core bounds and completes deep Property evaluations.
  */
 
-import { computed, effect, getActiveSub, setActiveSub, signal } from 'alien-signals'
+import { computed, effect, endBatch, getActiveSub, getBatchDepth, setActiveSub, signal, startBatch } from 'alien-signals'
 import { describe, expect, it } from 'vitest'
 
 interface Link { readonly dep: object, readonly nextDep: Link | undefined, readonly sub: object, readonly nextSub: Link | undefined, readonly version: number }
@@ -19,6 +19,12 @@ const PENDING = 32
 
 /** alien-signals@3.2.1 `ReactiveFlags.Recursed`. */
 const RECURSED = 8
+
+/** alien-signals@3.2.1 `ReactiveFlags.RecursedCheck`. */
+const RECURSED_CHECK = 4
+
+/** alien-signals@3.2.1 `ReactiveFlags.Watching`. */
+const WATCHING = 2
 
 function lastLink(node: ComputedNode): Link | undefined {
 	let link = node.depsTail ?? node.deps
@@ -229,6 +235,43 @@ describe('alien-signals internals Core relies on (ALIEN-SIGNALS COUPLING in prop
 			.toEqual([1, 2])
 	})
 
+	it('7: marks a computed `Recursed` for a write made while any effect runs, and for no other', () => {
+		const source = signal(0)
+		const holder: { node: ComputedNode | null } = { node: null }
+		const unobserved = computed(function (this: ComputedNode) {
+			holder.node = this
+			return source()
+		})
+		const flagsAfter = (write: () => void): number => {
+			unobserved()
+			write()
+			return holder.node!.flags & (PENDING | RECURSED)
+		}
+		expect(flagsAfter(() => source(1)))
+			.toBe(PENDING)
+		expect(flagsAfter(() => effect(() => source(2))))
+			.toBe(PENDING | RECURSED)
+	})
+
+	it('7: passes a write to an effect that was marked `Dirty` while it ran only when that is `Recursed`', () => {
+		const runsAfter = (mark: number): number => {
+			const source = signal(0)
+			let runs = 0
+			effect(() => {
+				source()
+				const node = getActiveSub() as unknown as ComputedNode
+				expect(node.flags & RECURSED_CHECK)
+					.toBe(RECURSED_CHECK)
+				if (++runs === 1)
+					node.flags |= mark
+			})
+			source(1)
+			return runs
+		}
+		expect([runsAfter(DIRTY), runsAfter(DIRTY | RECURSED)])
+			.toEqual([1, 2])
+	})
+
 	it('8: gives the link of a reader no lower version than the evaluation it read has, and a lower one than the next evaluation', () => {
 		const source = signal(0)
 		const unrelated = signal(0)
@@ -352,5 +395,40 @@ describe('alien-signals internals Core relies on (ALIEN-SIGNALS COUPLING in prop
 		dispose()
 		expect(node.deps)
 			.toBeUndefined()
+	})
+
+	it('10: takes `Watching` from an effect while it is queued, and runs what is queued meanwhile in the same flush, with a batch open, too', () => {
+		const source = signal(0)
+		const last = signal(0)
+		const flags: number[] = []
+		const order: string[] = []
+		const holder: { node: ComputedNode | null } = { node: null }
+		const observed = computed(() => {
+			const value = source()
+			if (holder.node !== null)
+				flags.push(holder.node.flags & WATCHING)
+			if (value > 0) {
+				startBatch()
+				last(value)
+			}
+			return value
+		})
+		effect(() => {
+			last()
+			order.push('last')
+			while (getBatchDepth() > 0)
+				endBatch()
+		})
+		effect(() => {
+			holder.node = getActiveSub() as unknown as ComputedNode
+			observed()
+			order.push('observer')
+		})
+		const watching = holder.node!.flags & WATCHING
+		order.length = 0
+		flags.length = 0
+		source(1)
+		expect({ watching, flags, order })
+			.toEqual({ watching: WATCHING, flags: [0], order: ['observer', 'last'] })
 	})
 })

@@ -6,7 +6,7 @@
 
 import type { RuntimeContext } from './context'
 import type { StatePrimitive } from './state'
-import { getActiveSub, setActiveSub, startBatch } from 'alien-signals'
+import { computed, getActiveSub, setActiveSub, signal, startBatch } from 'alien-signals'
 import { endBatchDeferringFlush, hostCall, isEngineStackOverflow, writeDeferringFlush } from './adapter'
 
 export const computeExceptionKey: unique symbol = Symbol('@deviltea/widget-core:compute-exception')
@@ -25,6 +25,13 @@ export interface ComputeException {
 	round: number
 	/** How many dependency links that the last evaluation did not read may be kept before the repeated ones are looked for. */
 	keptLinks: number
+	/**
+	 * Counts the evaluations that ended with an engine stack overflow; `0` once {@link retryUnheard} has evaluated it again,
+	 * or when alien-signals did for a dependent it checks: a call has no more stack than that.
+	 */
+	order: number
+	/** {@link countProgress} when {@link retryUnheard} last evaluated it again. */
+	retriedAt: number
 	/** The version that alien-signals gave the evaluation that ended with it first (see {@link tellOfRecovered}). */
 	readonly version: number
 }
@@ -48,6 +55,9 @@ const ALIEN_MUTABLE = 1
 /** alien-signals@3.2.1 `ReactiveFlags.Dirty | ReactiveFlags.Pending` (see ALIEN-SIGNALS COUPLING in `./property`). */
 const ALIEN_STALE = 16 | 32
 
+/** alien-signals@3.2.1 `ReactiveFlags.RecursedCheck`: a computed that is evaluated, or an effect that runs. */
+const ALIEN_RECURSED_CHECK = 4
+
 /** alien-signals@3.2.1 `ReactiveFlags.Recursed`: the next write that arrives there takes it away. */
 const ALIEN_RECURSED = 8
 
@@ -64,6 +74,9 @@ export function writeStateValue(s: StatePrimitive, value: unknown, previous: unk
 	hostCall.idleRounds = 0
 	s.context.writtenIn = hostCall.number
 	s.context.remarks = 0
+	// By an effect of the host, which may observe it: see `keepInReach` in `./adapter`.
+	if (getActiveSub() !== undefined)
+		hostCall.hasLeftover = true
 	// The listener may read, and write on.
 	if (s.inspectionListeners !== null)
 		s.context.isWritingMany = false
@@ -85,9 +98,12 @@ export function writeStateValue(s: StatePrimitive, value: unknown, previous: unk
  * Runs `write`, which writes any number of States of the Runtime and evaluates nothing in between, inside a batch. The
  * overflowed Properties are marked once, after it: marking them for each write would take the product of both numbers.
  * From the first State that has an inspection listener on, they are marked at each write all the same.
+ *
+ * A `validate` may do the same meanwhile: that marks for what it changed itself, and this one still does.
  */
 export function writeStates(context: RuntimeContext, write: () => void): void {
 	const { changes } = hostCall
+	const { isWritingMany } = context
 	context.isWritingMany = true
 	try {
 		write()
@@ -95,7 +111,7 @@ export function writeStates(context: RuntimeContext, write: () => void): void {
 	finally {
 		if (context.isWritingMany && context.thrown !== null && hostCall.changes !== changes)
 			markOverflowedStale(context)
-		context.isWritingMany = false
+		context.isWritingMany = isWritingMany
 	}
 }
 
@@ -132,35 +148,107 @@ function markOverflowedStale(context: RuntimeContext): void {
 	}
 }
 
+/** Grows whenever a State changes or a Property no longer overflows: only then can one that overflows have another outcome. */
+function countProgress(): number {
+	return hostCall.changes + hostCall.recoveries
+}
+
+/** Whether an effect depends on `node`; `observed` and `unobserved` hold what is known already. */
+function isObserved(node: AlienNode, observed: Set<AlienNode>, unobserved: Set<AlienNode>): boolean {
+	const waiting = [node]
+	for (let next = waiting.pop(); next !== undefined; next = waiting.pop()) {
+		if (observed.has(next) || (next.flags & ALIEN_MUTABLE) === 0)
+			return true
+		if (unobserved.has(next))
+			continue
+		unobserved.add(next)
+		for (let link = next.subs; link !== undefined; link = link.nextSub)
+			waiting.push(link.sub)
+	}
+	return false
+}
+
 /**
- * The first to read a Property after a write can be deep in a recursion (of a Method, a listener, a watcher) and overflow
- * where the next reader would not. A Property that caught that keeps what it made of it, and an evaluation that overflows
- * again is no change, so alien-signals tells nobody: neither those who caught it nor those who wait for the write would be
- * corrected. So the overflowed Properties of the Runtimes in which that happened (`hostCall.unheard`) are marked stale
- * once more. All of them, as by a write: one that is evaluated again by the read of another's `compute`, while
- * alien-signals checks what depends on both, would not be noticed.
- *
- * Before a watcher's triggers are read ({@link markUnheardForWatcher}), and when the operation ends and no effect runs any
- * more: alien-signals does not queue an effect for what is marked while it runs, as the one whose listener made the
- * watchers run may, so the marking for a watcher does not replace the one at the end. That comes to an end: until another
- * write, an evaluation that overflows again lists the Runtime only before the first marking, and one that overflows anew
- * has completed since, or evaluates for the first time ({@link MAX_REMARKS} guards what alien-signals makes of it).
- * And only a call that wrote does so. The write made the same Properties stale, so nothing is lost by it; what a
- * call that only reads evaluated must stay cached, or a long chain that is read in parts, the first ones first, would
- * be evaluated from its end again for as long as something below it overflows.
+ * Marks these Properties, whose outcome is an engine stack overflow, stale. One that overflows again is no change, also
+ * when it depends on another one here (passes of their own, as in {@link markOverflowedStale}).
  */
-export function markUnheardStale(): void {
+function markForRetry(properties: readonly ThrownProperty[]): void {
+	const upToDate = properties.filter(p => ((p.currentNode as AlienNode).flags & ALIEN_STALE) === 0)
+	for (const p of upToDate)
+		p.unfinishedRetry = p.thrown
+	for (const p of properties)
+		p.retrySignal!(++p.retries)
+	for (const p of upToDate)
+		(p.currentNode as AlienNode).flags |= ALIEN_RECURSED
+}
+
+/**
+ * The first to read a Property after a write can be deep in a recursion (of a Method, a listener, a watcher, or the
+ * `compute` of another Property) and overflow where the next reader would not. A Property that caught that keeps what it
+ * made of it, and an evaluation that overflows again is no change, so alien-signals tells nobody: neither those who caught
+ * it nor those who wait for the write would be corrected. So when the operation ends, where the call has the most stack,
+ * the Properties that overflowed in it are evaluated here once more, in the Runtimes that it wrote (`hostCall.unheard`).
+ * One that has another outcome now tells its dependents. Marking them stale would not do: the first dependent that
+ * alien-signals checks then can be one that reads them deep in a recursion again, each time.
+ *
+ * The one that overflowed first goes first: it can be what made the next one overflow. The effects that hear of it can
+ * overflow others, which come here again. That comes to an end: one that overflows here, too, is not evaluated here again
+ * before a State has changed or another one no longer overflows ({@link MAX_REMARKS} guards what alien-signals makes of it).
+ *
+ * Only for an effect: what nothing observes is marked stale instead, for whoever reads it. And only in a call that wrote: what a call that only reads evaluated must stay cached,
+ * or a long chain that is read in parts, the first ones first, would be evaluated from its end again for as long as
+ * something below it overflows.
+ */
+export function retryUnheard(marked: Set<ThrownProperty> | null): void {
 	hostCall.hasNewUnheard = false
 	while (hostCall.unheard !== null) {
 		const context: RuntimeContext = hostCall.unheard
 		hostCall.unheard = context.nextUnheard!
 		context.nextUnheard = undefined
 		++context.remarks
-		markOverflowedStale(context)
+		const candidates: ThrownProperty[] = []
+		for (let p = context.thrown as ThrownProperty | null | undefined; p; p = p.nextThrown) {
+			const { thrown } = p
+			if (thrown !== null && thrown.order !== 0 && thrown.retriedAt !== countProgress() && thrown.call === hostCall.number && (p.currentNode as AlienNode | null)?.subs !== undefined)
+				candidates.push(p)
+		}
+		// From the last one on: it can be what depends on the others.
+		candidates.sort((p, other) => p.thrown!.order - other.thrown!.order)
+		const observed = new Set<AlienNode>()
+		const unobserved = new Set<AlienNode>()
+		for (let index = candidates.length - 1; index >= 0; index--) {
+			const node = candidates[index]!.currentNode as AlienNode
+			if (isObserved(node, observed, unobserved)) {
+				observed.add(node)
+				unobserved.clear()
+			}
+		}
+		const others: ThrownProperty[] = []
+		for (const p of candidates) {
+			// One before it may have evaluated it.
+			if (p.thrown === null || p.thrown.order === 0 || !isEngineStackOverflow(p.thrown[computeExceptionKey]))
+				continue
+			marked?.add(p)
+			if (observed.has(p.currentNode as AlienNode))
+				hostCall.evaluateAgain!(p)
+			else
+				others.push(p)
+			const thrown = p.thrown as ComputeException | null
+			if (thrown !== null) {
+				thrown.order = 0
+				thrown.retriedAt = countProgress()
+			}
+		}
+		markForRetry(others)
 	}
 }
 
-/** {@link markUnheardStale} before the triggers of a watcher are read, if anything overflowed since the last time. */
+/**
+ * Called before the triggers of a watcher are read, if anything overflowed since the last time: all overflowed Properties
+ * of the Runtimes in `hostCall.unheard` are marked stale once more, as by a write, so that the read of a trigger evaluates
+ * them. That does not replace {@link retryUnheard}: alien-signals does not queue an effect for what is marked while it runs,
+ * as the one whose listener made the watchers run may.
+ */
 export function markUnheardForWatcher(): void {
 	hostCall.hasNewUnheard = false
 	for (let context = hostCall.unheard; context; context = context.nextUnheard!) {
@@ -239,7 +327,7 @@ function tellDependents(p: ThrownProperty): void {
  * what is above that is stale, too. Reading many Properties, each in a call of its own, would otherwise walk through all
  * that is above them every time.
  */
-export function tellOfRecovered(): void {
+export function tellOfRecovered(marked: Set<ThrownProperty> | null): void {
 	const { recovered } = hostCall
 	if (recovered === null)
 		return
@@ -272,6 +360,66 @@ export function tellOfRecovered(): void {
 		if (!above.has(p.currentNode as AlienNode))
 			tellDependents(p)
 	}
+	// One that is running is not queued for this, and hears of a later write only when it is `Recursed`, too.
 	for (const node of missed)
-		node.flags |= ALIEN_DIRTY
+		node.flags |= (node.flags & ALIEN_RECURSED_CHECK) === 0 ? ALIEN_DIRTY : ALIEN_DIRTY | ALIEN_RECURSED
+	for (const p of told)
+		marked?.add(p)
+}
+
+/** A computed that depends on a signal, for {@link isEffectRunning} alone. */
+const probe = { signal: signal(0), node: null as AlienNode | null, writes: 0, read: null as (() => unknown) | null }
+
+/**
+ * Whether alien-signals is running an effect, whoever created it: it marks what an effect writes meanwhile `Recursed`, and
+ * does not say so otherwise. Called inside a batch.
+ */
+function isEffectRunning(): boolean {
+	probe.read ??= computed(function (this: AlienNode) {
+		probe.node = this
+		return probe.signal()
+	} as () => number)
+	const reader = setActiveSub(undefined)
+	try {
+		probe.read()
+		probe.signal(++probe.writes)
+		const isRunning = (probe.node!.flags & ALIEN_RECURSED) !== 0
+		probe.read()
+		return isRunning
+	}
+	finally {
+		setActiveSub(reader)
+	}
+}
+
+/**
+ * The set in which {@link retryUnheard} and {@link tellOfRecovered} list what they mark, for {@link keepAboveInReach};
+ * `null` when nothing reads. `hasReader` says whether a computed does: also one that alien-signals evaluates for an effect.
+ */
+export function createMarked(hasReader: boolean): Set<ThrownProperty> | null {
+	return hasReader || isEffectRunning() ? new Set() : null
+}
+
+/**
+ * Called when Properties were marked while an effect or a computed, which can be one of the host, runs and may have read
+ * them: alien-signals queues neither for that, and passes no later write through a computed that is stale, unless it is
+ * `Recursed`. A write that arrives there by two ways takes that away again. So every stale computed above them is
+ * marked here, or the effect would hear of no later write until something else reads them.
+ */
+export function keepAboveInReach(marked: Set<ThrownProperty>): void {
+	const seen = new Set<AlienNode>()
+	const waiting: AlienNode[] = []
+	for (const { currentNode } of marked) {
+		if (currentNode !== null)
+			waiting.push(currentNode as AlienNode)
+	}
+	for (let node = waiting.pop(); node !== undefined; node = waiting.pop()) {
+		if ((node.flags & ALIEN_MUTABLE) === 0 || seen.has(node))
+			continue
+		seen.add(node)
+		if ((node.flags & ALIEN_STALE) !== 0)
+			node.flags |= ALIEN_RECURSED
+		for (let link = node.subs; link !== undefined; link = link.nextSub)
+			waiting.push(link.sub)
+	}
 }
