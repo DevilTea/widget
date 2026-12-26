@@ -275,6 +275,16 @@ describe('sourcePatch', () => {
 		const sealedResult = applySourcePatch(sealed, [{ op: 'replace', path: '/value', value: 2 }])
 		const nonWritableResult = applySourcePatch(nonWritable, [{ op: 'replace', path: '/value', value: 2 }])
 
+		// Onto a member that is there, which keeps its place.
+		const members = Object.freeze({ first: 1, value: 1, last: 1 })
+		for (const operation of [{ op: 'add', path: '/value', value: 2 }, { op: 'copy', from: '/other', path: '/value' }, { op: 'move', from: '/other', path: '/value' }] as const) {
+			for (const source of [members, Object.seal({ ...members })]) {
+				const result = applySourcePatch({ other: 2, held: source }, [{ ...operation, path: `/held${operation.path}` }])
+				expect(result.ok && JSON.stringify((result.value.source as { held: object }).held))
+					.toBe('{"first":1,"value":2,"last":1}')
+			}
+		}
+
 		expect(frozenResult)
 			.toMatchObject({ ok: true, value: { source: { arr: [1, 2, 3] } } })
 		expect(sealedResult)

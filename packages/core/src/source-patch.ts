@@ -319,6 +319,9 @@ function rebuildObject(
 	if (action !== 'add' && !exists)
 		return failure('path-not-found')
 
+	// Adding a member that is there replaces it (RFC 6902). Its old descriptor must not be copied first: that of a frozen
+	// object cannot be redefined.
+	const isReplacement = action === 'replace' || (action === 'add' && exists && arrayIndex === null)
 	const target = createContainer(container, isArray && arrayIndex !== null ? action === 'add' ? 1 : -1 : 0)
 	if (!target.ok)
 		return target
@@ -334,7 +337,7 @@ function rebuildObject(
 			continue
 		if (action === 'remove' && entryKey === effectiveKey)
 			continue
-		if (action === 'replace' && entryKey === effectiveKey) {
+		if (isReplacement && entryKey === effectiveKey) {
 			// Keep the member where it is: a replaced member, and every ancestor
 			// that `modifyAt` rebuilds with a replace, stays in its position.
 			const result = define(target.value, entryKey, replacement)
@@ -359,7 +362,7 @@ function rebuildObject(
 			return result
 	}
 
-	if (action === 'add') {
+	if (action === 'add' && !isReplacement) {
 		const result = define(target.value, isArray && arrayIndex !== null ? String(arrayIndex) : effectiveKey, replacement)
 		if (!result.ok)
 			return result
