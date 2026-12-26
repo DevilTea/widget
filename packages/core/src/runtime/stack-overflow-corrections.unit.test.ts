@@ -239,6 +239,68 @@ describe('an overflow that a deep read left behind', () => {
 		}
 	})
 
+	it('is corrected before a watcher runs when the `compute` that an earlier trigger evaluated read deep', () => {
+		const ran: unknown[] = []
+		const watch = (name: string) => ({
+			description: undocumented,
+			registerDeps: ({ dep }: any) => ({ own: dep.self.properties.get(name) }),
+			on: ({ deps }: any) => [deps.own],
+			execute: ({ deps }: any) => {
+				ran.push([name, deps.own().value])
+			},
+		})
+		const { widget } = createHost({
+			states: ['input'],
+			properties: {
+				low,
+				caught: property(['low'], (read) => {
+					try {
+						return read('low')
+					}
+					catch {
+						return 'caught'
+					}
+				}),
+				diving: property(['state.input', 'caught'], read => `${read('state.input')} ${deeply(() => read('caught'))}`),
+			},
+			watchers: { first: watch('diving'), second: watch('caught') },
+		})
+		for (const input of [1, 2, 3]) {
+			ran.length = 0
+			widget.state.input.set(input)
+			expect(ran)
+				.toEqual([['diving', `${input} caught`], ['caught', `low ${input}`]])
+		}
+	})
+
+	it('costs a watcher no more when many others read a Property that overflows', () => {
+		const names = Array.from({ length: 12_000 }, (_, index) => `p${index}`)
+		let runs = 0
+		const { widget } = createHost({
+			states: ['input'],
+			properties: Object.fromEntries(names.map(name => [name, property(['state.input'], (read) => {
+				read('state.input')
+				throw engineOverflow
+			})])),
+			watchers: Object.fromEntries(names.map(name => [`watch-${name}`, {
+				description: undocumented,
+				registerDeps: ({ dep }: any) => ({ input: dep.self.state.get('input'), own: dep.self.properties.get(name) }),
+				on: ({ deps }: any) => [deps.input],
+				execute: ({ deps }: any) => {
+					runs++
+					try {
+						deps.own()
+					}
+					catch {}
+				},
+			}])),
+		})
+		for (const input of [1, 2, 3])
+			widget.state.input.set(input)
+		expect(runs)
+			.toBe(names.length * 3)
+	})
+
 	it.each(['caught', 'thrown'])('is corrected before `subscribe()` returns without a notification, and later writes arrive (%s)', (how) => {
 		const { widget } = createHost({
 			states: ['input'],

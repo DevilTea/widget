@@ -109,6 +109,10 @@ export interface RuntimeContext {
 	 */
 	thrown: ThrownProperty | null
 	/**
+	 * Those of them whose evaluation threw since the overflowed ones were marked stale last (a list through `nextUpToDate`).
+	 */
+	upToDate: ThrownProperty | null
+	/**
 	 * `hostCall.number` when a State of this Runtime changed last (see `./overflow`). A call in which nothing was notified
 	 * and nothing threw shares its number with the next one, which may then evaluate an overflow once more for no reason.
 	 */
@@ -119,8 +123,8 @@ export interface RuntimeContext {
 	isWritingMany: boolean
 	/** Whether a subscriber, an effect or a computed has ever read diagnostics of this Runtime (see `writeDiagnostics` in `./adapter`). */
 	areDiagnosticsObserved: boolean
-	/** The stale computeds that had no effect above them (see `keepAboveInReach` in `./overflow`). */
-	unobserved: WeakMap<object, StaleRecord> | null
+	/** The computeds that `keepAboveInReach` in `./overflow` found stale. */
+	stale: WeakMap<object, StaleRecord> | null
 	/** The signal that every commit of diagnostics changes (see `./aggregate`). */
 	diagnosticsRevision: (() => number) | null
 	/** The next Runtime of `hostCall.unheard` (see `./overflow`); `undefined` while this one is not in that list. */
@@ -161,11 +165,12 @@ export function createRuntimeContext(): RuntimeContext {
 		emitNesting: { depth: 0, unwinding: null },
 		watchers: null,
 		thrown: null,
+		upToDate: null,
 		writtenIn: 0,
 		remarks: 0,
 		isWritingMany: false,
 		areDiagnosticsObserved: false,
-		unobserved: null,
+		stale: null,
 		diagnosticsRevision: null,
 		nextUnheard: undefined,
 

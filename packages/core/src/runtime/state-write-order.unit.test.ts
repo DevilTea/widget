@@ -71,6 +71,69 @@ describe('a `set()` by the host', () => {
 		dispose()
 	})
 
+	it('leaves inspection with the last value when two listeners write', () => {
+		const { widget, inspection } = createCounter()
+		const heard: unknown[] = []
+		inspection.subscribe(() => heard.push(inspection.getSnapshot().value))
+		widget.state.count.subscribe((value) => {
+			if (value === 5)
+				widget.state.count.set(6)
+		})
+		widget.state.count.subscribe((value) => {
+			if (value === 6)
+				widget.state.count.set(7)
+		})
+		widget.state.count.set(5)
+		expect([widget.state.count.get(), inspection.getSnapshot().value, heard.at(-1)])
+			.toEqual([7, 7, 7])
+	})
+
+	it('leaves the diagnostics of the value that a listener tried last', () => {
+		const { widget } = createCounter()
+		const answers = new Map([[5, 100], [6, 7]])
+		const heard: number[] = []
+		widget.state.count.subscribeDiagnostics(() => heard.push(widget.state.count.getDiagnostics().length))
+		widget.state.count.subscribe((value) => {
+			const answer = answers.get(value ?? 0)
+			if (answer !== undefined)
+				widget.state.count.set(answer)
+		})
+		widget.state.count.set(5)
+		expect([widget.state.count.get(), widget.state.count.getDiagnostics().length, heard])
+			.toEqual([5, 1, [1]])
+		widget.state.count.set(6)
+		expect([widget.state.count.get(), widget.state.count.getDiagnostics().length, heard])
+			.toEqual([7, 0, [1, 0]])
+	})
+
+	it('takes the diagnostics away when a listener tries a rejected value first and then a valid one', () => {
+		const { widget } = createCounter()
+		const heard: number[] = []
+		widget.state.count.subscribeDiagnostics(() => heard.push(widget.state.count.getDiagnostics().length))
+		widget.state.count.subscribe((value) => {
+			if (value === 5) {
+				for (const answer of [100, 6])
+					widget.state.count.set(answer)
+			}
+		})
+		widget.state.count.set(5)
+		expect([widget.state.count.get(), widget.state.count.getDiagnostics().length, heard])
+			.toEqual([6, 0, []])
+	})
+
+	it('leaves inspection with the value of a listener that writes another State after it', () => {
+		const { widget, inspection } = createCounter()
+		widget.state.count.subscribe((value) => {
+			if (value === 5) {
+				widget.state.count.set(6)
+				widget.state.other.set(1)
+			}
+		})
+		widget.state.count.set(5)
+		expect([widget.state.count.get(), inspection.getSnapshot().value])
+			.toEqual([6, 6])
+	})
+
 	it('publishes its value when the write of a listener is rejected or changes nothing', () => {
 		for (const written of [100, 5]) {
 			const { widget, inspection } = createCounter()

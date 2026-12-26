@@ -54,7 +54,7 @@ import { callbackScope } from './context'
 import { materializeDependencyTree } from './deps'
 import { buildPropertyResultDiagnostic, toDiagnosticSnapshot } from './diagnostics'
 import { readPropertyInspection } from './member-inspection'
-import { computeExceptionKey, markInFlush, markLinkRead, MAX_REMARKS } from './overflow'
+import { computeExceptionKey, isBelowEvaluating, markInFlush, markLinkRead, MAX_REMARKS, staleRecordOf } from './overflow'
 import { assertSyncValue } from './sync'
 
 /**
@@ -141,6 +141,9 @@ const ALIEN_PENDING = 32
 
 /** alien-signals@3.2.1 `ReactiveFlags.Recursed`: marked by an effect that was running. */
 const ALIEN_RECURSED = 8
+
+/** alien-signals@3.2.1 `ReactiveFlags.Mutable | ReactiveFlags.RecursedCheck`: a computed in the middle of its evaluation. */
+const ALIEN_EVALUATING = 1 | 4
 
 /**
  * Makes the evaluation running for `node`, which is abandoned, leave the computed dirty, so that its next read
@@ -493,6 +496,7 @@ export interface PropertyPrimitive extends CallbackOwner {
 	/** See {@link ThrownProperty}. */
 	thrown: ComputeException | null
 	nextThrown: ThrownProperty | null | undefined
+	nextUpToDate: ThrownProperty | null | undefined
 
 	/**
 	 * The current result computed is replaced (see {@link replaceComputed}) when it has no outcome, or when its cached
@@ -699,7 +703,7 @@ function reevaluate(p: PropertyCell, overflow: ComputeException): PropertyOutcom
 	if (isUnreachable(p)) {
 		replaceComputed(p)
 	}
-	else if (hostCall.isFlushEvaluation) {
+	else if (hostCall.isFlushEvaluation || (hostCall.isInHostComputed && isBelowEvaluating([p]))) {
 		markInFlush(p)
 	}
 	else {
@@ -961,6 +965,7 @@ export function createPropertyPrimitive(context: RuntimeContext, params: CreateP
 		unfinishedRetry: null,
 		thrown: null,
 		nextThrown: undefined,
+		nextUpToDate: undefined,
 		currentNode: null,
 		cachedAbandoned: false,
 		inProgress: 0,
@@ -1006,6 +1011,7 @@ function bindPropertyFunctions(p: PropertyCell): void {
 		++p.evaluations
 		if (p.unfinishedRetry !== null)
 			++hostCall.reevaluations
+		const staleRecord = p.context.stale === null ? null : staleRecordOf(p.context, this)
 		// Decided before anything is read: only the links of the previous evaluation count.
 		if (!hasCompletedLinks(p, this))
 			p.linksCompleted = false
@@ -1105,6 +1111,8 @@ function bindPropertyFunctions(p: PropertyCell): void {
 					leaveOverflow(p)
 				p.thrown = null
 			}
+			if (staleRecord !== null)
+				staleRecord.hasChanged = true
 			return Object.freeze(result)
 		}
 		catch (error) {
@@ -1121,11 +1129,16 @@ function bindPropertyFunctions(p: PropertyCell): void {
 				p.nextThrown = p.context.thrown
 				p.context.thrown = p
 			}
-			// Or one that alien-signals evaluates for a dependent, after a read whose evaluation was abandoned.
-			const retried = p.retried ?? p.unfinishedRetry
+			if (p.nextUpToDate === undefined) {
+				p.nextUpToDate = p.context.upToDate
+				p.context.upToDate = p
+			}
+			// One that overflows again is no change, also after a write that reached it: whoever caught it would do so again, and
+			// one that writes a State then would never come to an end.
+			const retried = p.retried ?? p.unfinishedRetry ?? p.thrown
 			if (retried !== null) {
 				try {
-					if (isEngineStackOverflow(error)) {
+					if (isEngineStackOverflow(error) && isEngineStackOverflow(retried[computeExceptionKey])) {
 						retried.call = hostCall.number
 						retried.round = hostCall.round
 						// No change, so those that the write made wait for it hear nothing. When it was a read, that may have been
@@ -1161,6 +1174,8 @@ function bindPropertyFunctions(p: PropertyCell): void {
 					// No stack left: the next evaluation tells them.
 				}
 			}
+			if (staleRecord !== null)
+				staleRecord.hasChanged = true
 			return p.thrown = { [computeExceptionKey]: error, call: hostCall.number, round: hostCall.round, order: ++hostCall.overflows, retriedAt: -1, keptLinks, version: (this as AlienComputedNode).deps?.version ?? 0 }
 		}
 		finally {
@@ -1175,9 +1190,7 @@ function bindPropertyFunctions(p: PropertyCell): void {
 					hostCall.evaluateAgain = evaluateOverflowAgain as (p: ThrownProperty) => void
 					hostCall.hasLeftover = true
 				}
-				// Not where a trigger is read: nothing is evaluated with more stack than there.
-				if (!hostCall.isReadingTrigger)
-					hostCall.hasNewUnheard = true
+				hostCall.hasNewUnheard = true
 			}
 			// Not one less: a deeper evaluation may have had no stack left to do this.
 			hostCall.evaluating = evaluating
@@ -1273,8 +1286,13 @@ function bindPropertyFunctions(p: PropertyCell): void {
 	function getResultWithInspectionPublish(): ExecutionResult<unknown, RuntimePropertyDiagnostic> {
 		const subscriber = getActiveSub()
 		let reader: object | undefined
+		// See `isBelowEvaluating`.
+		const { isInHostComputed } = hostCall
+		const isReadByHostComputed = subscriber !== undefined && isOutsideOperation() && ((subscriber as AlienComputedNode).flags & ALIEN_EVALUATING) === ALIEN_EVALUATING
 		if (subscriber !== undefined) {
 			setActiveSub(undefined)
+			if (isReadByHostComputed)
+				hostCall.isInHostComputed = true
 			reader = hostCall.reader
 			hostCall.reader = subscriber
 		}
@@ -1301,6 +1319,7 @@ function bindPropertyFunctions(p: PropertyCell): void {
 			segment.abandonedAt = savedAbandonedAt
 			segment.recordedTarget = outerTarget
 			if (subscriber !== undefined) {
+				hostCall.isInHostComputed = isInHostComputed
 				setActiveSub(subscriber)
 				hostCall.reader = reader
 			}

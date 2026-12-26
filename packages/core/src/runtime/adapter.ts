@@ -36,7 +36,7 @@ import { effect, endBatch, getActiveSub, getBatchDepth, setActiveSub, startBatch
 import { WidgetSystemRuntimeReentrancyError } from '../diagnostic'
 import { jsonEqual } from '../json'
 import { callbackScope } from './context'
-import { createMarked, keepAboveInReach, nodeOfSignal, retryUnheard, tellOfRecovered } from './overflow'
+import { createMarked, isBelowEvaluating, keepAboveInReach, nodeOfSignal, retryUnheard, tellOfRecovered } from './overflow'
 
 /**
  * `queueMicrotask` is a host global (browser + Node), not part of the ECMAScript lib this
@@ -334,6 +334,14 @@ export const MAX_CAUSED_DELIVERIES = 100_000
 export const MAX_WAITING_DELIVERIES = 300_000
 
 /**
+ * How many nodes {@link keepAboveInReach} may go through for an effect that is still running: an effect that depends on
+ * much above the States that it writes would otherwise go through all of that for each of them. Then it waits until the
+ * effect has ended. Only a write of a signal of the host can come before that, with no operation in between, and be missed.
+ */
+const MAX_WALK_CREDIT = 10_000
+const WALK_CREDIT_PER_WRITE = 100
+
+/**
  * `number` numbers the host's calls into the Runtime in which a subscription was notified. A subscription compares it with
  * the number it last counted in to restart its count of notifications (see {@link MAX_NOTIFICATIONS_PER_CALL}).
  * Realm-wide, like {@link operationDepth}.
@@ -366,9 +374,10 @@ export const MAX_WAITING_DELIVERIES = 300_000
  * `unheard` lists the Runtimes that the call wrote and in which an evaluation overflowed since (a list through
  * `nextUnheard`, see {@link retryUnheard}), `hasNewUnheard` says whether that happened since the last marking, `evaluateAgain` is the function of `./property`
  * that {@link retryUnheard} uses, set with `unheard` (importing it there would be circular), `recovered` the Properties of {@link tellOfRecovered}, and `reread` those whose
- * overflow a read evaluated again, which marks what depends on them (see {@link keepAboveInReach}; `rereadInEffect`: while an effect ran), as do the States `written` by an effect or a computed of the host. `hasLeftover`
+ * overflow a read evaluated again, which marks what depends on them (see {@link keepAboveInReach}; `rereadInEffect`: while an effect ran), as do the States `written` by an effect or a computed of the host, `writer` last (when that is not known, `writerVersion` stands for it). `hasLeftover`
  * says whether one of them has something for {@link releaseLeftovers}: one flag for all, since every outermost operation
- * tests it.
+ * tests it. `isFlushEvaluation` and `isInHostComputed` say that a flush now could do harm (see {@link runFlushEvaluation} and
+ * `isBelowEvaluating` in `./overflow`).
  */
 export const hostCall = {
 	hasWork: false,
@@ -391,8 +400,11 @@ export const hostCall = {
 	reread: null as ThrownProperty[] | null,
 	rereadInEffect: false,
 	written: null as Set<StatePrimitive> | null,
+	writer: undefined as object | undefined,
+	writerVersion: 0,
+	walkCredit: MAX_WALK_CREDIT,
 	isFlushEvaluation: false,
-	isReadingTrigger: false,
+	isInHostComputed: false,
 }
 
 /**
@@ -567,6 +579,9 @@ function closeBatches(): void {
 
 /** Apart from {@link releaseBatches}, which every read runs and which stays small enough for the engine to inline. */
 function releaseLeftovers(): void {
+	// A later operation does it then.
+	if (hostCall.isInHostComputed && isBelowEvaluating([...hostCall.recovered ?? [], ...hostCall.reread ?? []]))
+		return
 	const reader = runningReader()
 	let marked: Set<ThrownProperty> | null | undefined
 	while (hostCall.hasLeftover) {
@@ -599,10 +614,19 @@ function releaseLeftovers(): void {
 		closeBatches()
 	}
 	const { written } = hostCall
+	if (written !== null && !marked && reader !== undefined && reader === hostCall.writer) {
+		hostCall.walkCredit = Math.min(hostCall.walkCredit + WALK_CREDIT_PER_WRITE, MAX_WALK_CREDIT)
+		if (hostCall.walkCredit <= 0) {
+			// The next operation does it when another effect runs then, and the next write by another one does it first.
+			hostCall.hasLeftover = true
+			return
+		}
+	}
 	hostCall.written = null
+	hostCall.writer = undefined
 	if (marked || written !== null) {
 		try {
-			keepAboveInReach(marked ?? null, written)
+			hostCall.walkCredit -= keepAboveInReach(marked ?? null, written)
 		}
 		catch {
 			// No stack left for that either.
@@ -1223,7 +1247,7 @@ interface AlienLink {
  * through two dependencies. Then no later write would reach the effect until something else reads the computed. So every
  * stale computed below the effect is marked here.
  */
-function keepInReach(node: AlienNode): void {
+export function keepInReach(node: AlienNode): void {
 	const seen = new Set<AlienNode>()
 	const waiting = [node]
 	for (let reader = waiting.pop(); reader !== undefined; reader = waiting.pop()) {

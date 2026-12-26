@@ -2613,7 +2613,9 @@ Property again:
 Otherwise the overflow is the outcome within the call, as any other exception is: a
 Method that catches it and reads the Property once more gets it again. A Property
 whose `compute` caught the overflow keeps the value it made of it until the
-overflowed Property was evaluated again and did not overflow. In a call that changed
+overflowed Property was evaluated again and did not overflow. One that overflows again
+is no change, also after a write of a State that it reads: nobody is notified, and the
+isolated-error handler does not hear of it a second time. In a call that changed
 a State, Core therefore makes the overflowed Properties of that Runtime stale once
 more before a watcher's triggers are read, and before the call returns it evaluates
 those again that a subscriber waits for, itself or through other Properties. The call
@@ -3356,7 +3358,8 @@ widgetInspection.getEvent('change')
   `inspectRuntime()` is first called. State inspection reflects the current
   authoritative value, publishing a fresh `{ value }` snapshot only when a
   write actually changes it (a rejected write publishes nothing). When a subscriber
-  that hears of a write first sets another value, only the last value is published. Property
+  that hears of a write sets the State again before that call has returned, the value that was replaced is published first, except
+  after a `set()` of your own in a Runtime without watchers: only the last value is published there. Property
   inspection starts `{ status: 'never-evaluated' }` and publishes a fresh
   `{ status: 'completed', result }` on every naturally completed evaluation
   attempt (ok or semantic failure) — two equal completions still notify
@@ -3474,19 +3477,25 @@ after later writes of that `signal`, when:
 - a `compute` that is evaluated there creates a Runtime, subscribes to it or reads it, and writes it then;
 - a listener of a Property that is notified there writes a State or calls a Method, and
   that comes back to the Property, for example through another listener that writes;
-- a `computed` of your own calls a Method, also one that only reads, `loadState()` or `resetState()`;
+- a `computed` of your own calls a Method, also one that only reads, `loadState()` or `resetState()`, or sets a State that
+  something observes, or with a value that is rejected or that clears the diagnostics of a rejected one;
 - a Property below overflowed the stack.
 
 A listener that runs there must not end another subscription either, or the write of the
 `signal` can throw an error of `alien-signals`; and the isolated-error handler can run
 between two subscribers.
 
-Put the value in a State instead, and write that: a State has none of these limits.
+Put the value in a State instead, and write that: a State has none of these limits. Only the first one
+can also show in a chain of `computed`s of your own that you read outside every effect: when the evaluation of a Property
+there changes diagnostics that are observed, an effect that writes a State then can leave the `computed` above the one
+that reads the Property with the old value.
 
 Whatever is written, an `effect` of your own that both reads a value and writes a State
 or calls a Method can miss a value, or even hear of no later one. The write notifies the others at once, while the
 effect still runs, and `alien-signals` does not run an effect again for what one of them
-changes meanwhile. Give the write an effect of its own that reads only what it writes from.
+changes meanwhile. Give the write an effect of its own that reads only what it writes from. In the same way, an effect
+whose first run evaluates a Property does not hear of what an inspection listener of that Property writes then: read
+the Property once before you create the effect.
 
 #### Event inspection: `getEvent(name)`
 
