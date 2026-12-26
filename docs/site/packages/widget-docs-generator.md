@@ -89,7 +89,8 @@ and exits with `1` when there is a problem:
 - `docs-conflict`: a named type documented two ways where one is needed: two type docs with one name, two descriptions
   of the type, or inline docs that differ for a recursive type or in State, Properties, Methods or Events (inline docs
   that differ in a config, a reason's `details` or another type's docs are kept at their place, in a copy of the type).
-  Docs that say less than the others in the same words do not differ;
+  Inline docs that say less than others, or than the type docs, in the same words do not differ from them; ones that say
+  more than the type docs do. Two type docs with one name must be identical;
 - `unused-doc`: a description no output can show;
 - `no-docs`: the System was not imported (`--no-runtime`).
 
