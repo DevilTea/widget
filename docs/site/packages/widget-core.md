@@ -2615,11 +2615,13 @@ whose `compute` caught the overflow keeps the value it made of it until the
 overflowed Property was evaluated again and did not overflow. In a call that changed
 a State, Core therefore makes every overflowed Property of that Runtime stale once
 more before a watcher's triggers are read and before the call returns, so that
-watchers and subscribers get what a shallower read gives. It does so once per
-change: when a listener's own deep read overflows the Property again after that, a
-subscriber can keep the earlier value until the next change of a State. When no
-State changed since a subscriber was last notified, evaluating again notifies it
-only of another value.
+watchers and subscribers get what a shallower read gives. It does so again only for
+a Property that overflows for the first time since: when a listener's own deep read
+overflows one again that Core has just made stale, a subscriber can keep the earlier
+value until the next change of a State. When no
+State changed since a subscriber was last notified, evaluating again, in whichever
+Runtime, notifies it only of another value: if a signal of the host that a `compute`
+reads has changed meanwhile, but the result is the same, that is not notified then.
 
 ### Runtime Methods
 

@@ -334,7 +334,7 @@ export const MAX_WAITING_DELIVERIES = 300_000
  * the start (see {@link createTrackedSubscription}).
  *
  * `unheard` lists the Runtimes that the call wrote and in which an evaluation overflowed since (a list through
- * `nextUnheard`, see {@link markUnheardStale}), and `recovered` the Properties of {@link tellOfRecovered}. `hasLeftover`
+ * `nextUnheard`, see {@link markUnheardStale}), `hasNewUnheard` says whether that happened since the last marking, and `recovered` the Properties of {@link tellOfRecovered}. `hasLeftover`
  * says whether one of them has something for {@link releaseLeftovers}: one flag for both, since every outermost operation
  * tests it.
  */
@@ -350,6 +350,7 @@ export const hostCall = {
 	reevaluations: 0,
 	hasLeftover: false,
 	unheard: null as RuntimeContext | null,
+	hasNewUnheard: false,
 	recovered: null as ThrownProperty[] | null,
 }
 

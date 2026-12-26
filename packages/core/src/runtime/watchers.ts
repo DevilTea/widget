@@ -22,7 +22,7 @@ import { beginOverflowRound, endBatchDeferringFlush, hostCall, isRuntimeIdle, re
 import { callbackScope } from './context'
 import { buildWatcherResultDiagnostic } from './diagnostics'
 import { createExecution, execute } from './execution'
-import { markUnheardStale } from './overflow'
+import { markUnheardForWatcher } from './overflow'
 
 /**
  * How many passes one operation makes. One is enough unless host code writes State during a pass, which only a
@@ -296,8 +296,8 @@ export class WatcherScheduler {
 		for (let position = 0; position < on.length; position++) {
 			// What an earlier watcher of the pass, or an earlier trigger, overflowed, too.
 			beginOverflowRound()
-			if (hostCall.unheard !== null)
-				markUnheardStale()
+			if (hostCall.hasNewUnheard)
+				markUnheardForWatcher()
 			const value = this.readTrigger(index, position, on[position]!)
 			const previous = recorded[position]
 			// `===`, except that NaN equals itself: it would otherwise trigger at every operation.

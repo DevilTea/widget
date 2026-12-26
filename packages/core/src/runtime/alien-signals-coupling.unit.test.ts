@@ -5,7 +5,7 @@
  * Core bounds and completes deep Property evaluations.
  */
 
-import { computed, effect, setActiveSub, signal } from 'alien-signals'
+import { computed, effect, getActiveSub, setActiveSub, signal } from 'alien-signals'
 import { describe, expect, it } from 'vitest'
 
 interface Link { readonly dep: object, readonly nextDep: Link | undefined, readonly sub: object, readonly nextSub: Link | undefined, readonly version: number }
@@ -266,5 +266,91 @@ describe('alien-signals internals Core relies on (ALIEN-SIGNALS COUPLING in prop
 		upper()
 		expect(upToDate())
 			.toEqual([upperNode])
+	})
+
+	it('8: leaves the version of a link when its dependency is read twice in a row, and marks what has a value `Mutable`', () => {
+		const source = signal(0)
+		const versions: number[] = []
+		const nodes: ComputedNode[] = []
+		let effectFlags = 0
+		const lower = computed(function (this: ComputedNode) {
+			nodes[0] = this
+			return source()
+		})
+		const upper = computed(function (this: ComputedNode) {
+			lower()
+			versions.push(this.depsTail!.version)
+			source(1)
+			lower()
+			versions.push(this.depsTail!.version)
+		})
+		const dispose = effect(() => {
+			effectFlags = (getActiveSub() as unknown as ComputedNode).flags
+		})
+		upper()
+		const lowerNode = nodes[0]!
+		expect([versions[0] === versions[1], versions[1]! < lowerNode.deps!.version])
+			.toEqual([true, true])
+		expect([lowerNode.flags & 1, effectFlags & 1])
+			.toEqual([1, 0])
+		dispose()
+	})
+
+	it('9: makes a new link for a dependency read at another place, and works on without the old one once it is out of both lists', () => {
+		const sources = [signal(0), signal(0), signal(0)]
+		const order = { isReversed: false }
+		let runs = 0
+		const nodes: ComputedNode[] = []
+		const read = computed(function (this: ComputedNode) {
+			nodes[0] = this
+			runs++
+			for (const source of order.isReversed ? sources.toReversed() : sources)
+				source()
+			// Keeps every link, as Core does.
+			while (order.isReversed && this.depsTail!.nextDep !== undefined)
+				this.depsTail = this.depsTail!.nextDep
+			return runs
+		})
+		const dispose = effect(() => void read())
+		const node = nodes[0]!
+		expect(linkCount(node))
+			.toBe(3)
+		order.isReversed = true
+		sources[0]!(1)
+		expect(linkCount(node))
+			.toBeGreaterThan(3)
+		interface MutableLink { dep: { subs?: MutableLink, subsTail?: MutableLink }, prevDep?: MutableLink, nextDep?: MutableLink, prevSub?: MutableLink, nextSub?: MutableLink }
+		const seen = new Set<object>()
+		let last: MutableLink | undefined
+		for (let link = node.deps as MutableLink | undefined; link !== undefined; link = link.nextDep) {
+			if (!seen.has(link.dep)) {
+				seen.add(link.dep)
+				last = link
+				continue
+			}
+			last!.nextDep = link.nextDep
+			if (link.nextDep !== undefined)
+				link.nextDep.prevDep = last
+			if (link.nextSub !== undefined)
+				link.nextSub.prevSub = link.prevSub
+			else
+				link.dep.subsTail = link.prevSub
+			if (link.prevSub !== undefined)
+				link.prevSub.nextSub = link.nextSub
+			else
+				link.dep.subs = link.nextSub
+		}
+		node.depsTail = last as unknown as Link
+		expect(linkCount(node))
+			.toBe(3)
+		for (const [index, source] of sources.entries()) {
+			const before = runs
+			source(index + 10)
+			expect(runs)
+				.toBe(before + 1)
+		}
+		dispose()
+		expect(node.deps)
+			.toBeUndefined()
 	})
 })

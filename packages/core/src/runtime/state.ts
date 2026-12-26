@@ -19,7 +19,7 @@ import { createOperationCollector } from './collector'
 import { callbackScope } from './context'
 import { buildDefaultStateValidationDiagnostic, buildStateValidationDiagnostic, freezeDiagnosticSnapshot } from './diagnostics'
 import { readStateInspection } from './member-inspection'
-import { writeStateValue } from './overflow'
+import { writeStates, writeStateValue } from './overflow'
 import { assertSyncValue } from './sync'
 
 export interface CreateStatePrimitiveParams {
@@ -83,23 +83,25 @@ export function restoreInitialState(context: RuntimeContext, ledger: StateLedger
 		try {
 			const { dirty, states } = ledger
 			let ordinal = first
-			if (!writtenOnly) {
-				for (; ordinal < end; ordinal++)
-					restoreInitial(states[ordinal]!, false)
-				return
-			}
-			while (ordinal < end) {
-				const remaining = dirty[ordinal >>> 5]! >>> (ordinal & 31)
-				if (remaining === 0) {
-					ordinal = (ordinal | 31) + 1
-					continue
+			writeStates(context, () => {
+				if (!writtenOnly) {
+					for (; ordinal < end; ordinal++)
+						restoreInitial(states[ordinal]!, false)
+					return
 				}
-				ordinal += 31 - Math.clz32(remaining & -remaining)
-				if (ordinal >= end)
-					break
-				restoreInitial(states[ordinal]!, true)
-				++ordinal
-			}
+				while (ordinal < end) {
+					const remaining = dirty[ordinal >>> 5]! >>> (ordinal & 31)
+					if (remaining === 0) {
+						ordinal = (ordinal | 31) + 1
+						continue
+					}
+					ordinal += 31 - Math.clz32(remaining & -remaining)
+					if (ordinal >= end)
+						break
+					restoreInitial(states[ordinal]!, true)
+					++ordinal
+				}
+			})
 		}
 		finally {
 			endBatchDeferringFlush()

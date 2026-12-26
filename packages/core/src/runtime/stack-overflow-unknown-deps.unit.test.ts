@@ -1104,3 +1104,69 @@ describe('a Property that overflows again before it reads what it depends on', (
 			.toEqual({ ok: true, value: 2 })
 	})
 })
+
+describe('an overflow of a Property that catches a persisting one', () => {
+	it('is no news when a write of what another reader depends on evaluates both again', () => {
+		const plugin = createWidgetPlugin('host')
+			.description(undocumented)
+			.interfaces<{ state: { n: number }, properties: { always: number, catching: number, above: string, reader: number } }>()
+			.state(state => state.n(number))
+			.properties(properties => properties
+				.always({
+					description: undocumented,
+					compute: () => {
+						throw engineOverflow
+					},
+				})
+				.catching({
+					description: undocumented,
+					registerDeps: ({ dep }) => ({ always: dep.self.properties.get('always') }),
+					compute: ({ deps }) => {
+						try {
+							deps.always()
+						}
+						catch {}
+						throw engineOverflow
+					},
+				})
+				.above({
+					description: undocumented,
+					registerDeps: ({ dep }) => ({ catching: dep.self.properties.get('catching') }),
+					compute: ({ deps }) => {
+						try {
+							deps.catching()
+							return 'completed'
+						}
+						catch {
+							return 'caught'
+						}
+					},
+				})
+				.reader({
+					description: undocumented,
+					registerDeps: ({ dep }) => ({ always: dep.self.properties.get('always'), n: dep.self.state.get('n') }),
+					compute: ({ deps }) => {
+						try {
+							deps.always()
+						}
+						catch {}
+						const n = deps.n()
+						return n.ok ? n.value ?? 0 : -1
+					},
+				}))
+			.done()
+		const blueprint = createWidgetSystem({ plugins: [plugin] })
+			.createBlueprint({ id: 'host', type: 'host' })
+		if (blueprint.status !== 'valid')
+			throw new Error('Expected a valid Blueprint.')
+		const { state, properties } = blueprint.createRuntime()
+			.getWidget('host')!
+		const heard: unknown[] = []
+		properties.above.subscribe(result => heard.push(result))
+		properties.reader.subscribe(result => heard.push(result.ok && result.value))
+		state.n.set(1)
+		state.n.set(2)
+		expect(heard)
+			.toEqual([1, 2])
+	})
+})

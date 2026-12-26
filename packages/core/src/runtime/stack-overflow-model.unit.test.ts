@@ -14,6 +14,7 @@
  * in the guide), and what holds between a deep read and the next call, where the guide states the limits.
  */
 
+import { computed, effect } from 'alien-signals'
 import * as fc from 'fast-check'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createWidgetPlugin, createWidgetSystem, setIsolatedErrorHandler, undocumented } from '../index'
@@ -231,7 +232,7 @@ describe('what an overflow within a call leaves behind', () => {
 	 * What the subscriber of the last Property heard last, the watcher saw last, and a read gives after `script`. Without the
 	 * watcher the first evaluation is one of a deep read.
 	 */
-	function follow(nodes: readonly Node[], script: readonly Action[][], isWatched: boolean): string[] {
+	function follow(nodes: readonly Node[], script: readonly Action[][], isWatched: boolean, observe: (widget: any) => void = () => {}): string[] {
 		const { widget, control, read } = createHost(nodes, isWatched)
 		const last = nodes.length - 1
 		let heard = ''
@@ -240,6 +241,7 @@ describe('what an overflow within a call leaves behind', () => {
 		widget.properties[`p${last}`].subscribe((result: { value: string }) => {
 			heard = result.value
 		})
+		observe(widget)
 		control.deep = false
 		for (const actions of script)
 			widget.methods.run(actions, () => ++written)
@@ -256,7 +258,8 @@ describe('what an overflow within a call leaves behind', () => {
 			.toEqual(['1(0(1))', '1(0(1))', '1(0(1))'])
 	})
 
-	it('is noticed when it goes while alien-signals checks what caught it, by the read of another Property', () => {
+	// The computed of the host reads the first Property, which then has a dependent that Core did not make.
+	it.each([undefined, 1, null, 'text', {}])('is noticed when it goes while alien-signals checks what caught it, by the read of another Property (host computed: %s)', (value) => {
 		const nodes: Node[] = [
 			{ kind: 'deep', reads: [] },
 			plain(from(0)),
@@ -265,11 +268,53 @@ describe('what an overflow within a call leaves behind', () => {
 			{ kind: 'picky', reads: [from(3), from(0, true)] },
 			plain(from(4), from(1, true)),
 		]
-		const value = evaluateAll(nodes, 0)
+		const expected = evaluateAll(nodes, 0)
 			.at(-1)
-		expect(value).not.toBe(FAILED)
-		expect(follow(nodes, [[write('other'), deepRead(0)], [write('other')]], false))
-			.toEqual([value, value, value])
+		expect(expected).not.toBe(FAILED)
+		let dispose = (): void => {}
+		const heard = follow(nodes, [[write('other'), deepRead(0)], [write('other')]], false, (widget) => {
+			if (value === undefined)
+				return
+			const hostComputed = computed(() => {
+				try {
+					widget.properties.p0.get()
+				}
+				catch {}
+				return value
+			})
+			dispose = effect(() => void hostComputed())
+		})
+		dispose()
+		expect(heard)
+			.toEqual([expected, expected, expected])
+	})
+
+	it('is noticed above what is stale already', () => {
+		const nodes: Node[] = [
+			{ kind: 'deep', reads: [] },
+			{ kind: 'deep', reads: [from(0)] },
+			plain(from(1)),
+			{ kind: 'always', reads: [from(2, true), from(0, true)] },
+			plain(),
+			plain(from(4, true)),
+			plain(from(1, true), from(3, true)),
+		]
+		const expected = evaluateAll(nodes, 0)
+			.at(-1)
+		expect(follow(nodes, [[write('other'), deepRead(4), deepRead(1), { type: 'read', index: 5, deep: false }], [write('other')]], false, widget => widget.properties.p6.subscribe(() => {})))
+			.toEqual([expected, expected, expected])
+	})
+
+	it.each([1, 2, 3])('is no news while it persists, however many States that nothing reads a call writes (%d)', (writes) => {
+		const { widget } = createHost([{ kind: 'always', reads: [] }, plain(from(0)), plain(from(1, true))], false)
+		let notified = 0
+		let written = 0
+		widget.properties.p2.subscribe(() => notified++)
+		const actions = Array.from({ length: writes }, () => write('other'))
+		widget.methods.run(actions, () => ++written)
+		widget.methods.run(actions, () => ++written)
+		expect(notified)
+			.toBe(0)
 	})
 
 	it('leaves cached what a call that only read evaluated, also above a Property that always overflows', () => {

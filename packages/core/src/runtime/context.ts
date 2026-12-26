@@ -109,11 +109,14 @@ export interface RuntimeContext {
 	 */
 	thrown: ThrownProperty | null
 	/**
-	 * `hostCall.number` when a State of this Runtime changed last, `0` once `markUnheardStale` has dealt with it (see
-	 * `./overflow`). A call in which nothing was notified and nothing threw shares its number with the next one, which may
-	 * then evaluate an overflow once more for no reason.
+	 * `hostCall.number` when a State of this Runtime changed last (see `./overflow`). A call in which nothing was notified
+	 * and nothing threw shares its number with the next one, which may then evaluate an overflow once more for no reason.
 	 */
 	writtenIn: number
+	/** How often `markUnheardStale` has marked the overflowed Properties since then. */
+	remarks: number
+	/** Whether `writeStates` is running, which marks them once for all it writes. */
+	isWritingMany: boolean
 	/** The next Runtime of `hostCall.unheard` (see `./overflow`); `undefined` while this one is not in that list. */
 	nextUnheard: RuntimeContext | null | undefined
 	/**
@@ -153,6 +156,8 @@ export function createRuntimeContext(): RuntimeContext {
 		watchers: null,
 		thrown: null,
 		writtenIn: 0,
+		remarks: 0,
+		isWritingMany: false,
 		nextUnheard: undefined,
 
 		registerSubscription(rawDispose) {

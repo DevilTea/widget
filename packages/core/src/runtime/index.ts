@@ -32,6 +32,7 @@ import { createEventPrimitive } from './event'
 import { runtimeInternals } from './internals'
 import { resolveStateValues } from './load-state'
 import { createMethodPrimitive } from './method'
+import { writeStates } from './overflow'
 import { createPropertyPrimitive } from './property'
 import { attemptSetState, captureInitialState, createStateLedger, createStatePrimitive, restoreInitialState } from './state'
 import { assertSyncValue } from './sync'
@@ -292,13 +293,13 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 		context.assertActive()
 		// Everything the caller passed is read before the first write.
 		const { candidates, diagnostics } = resolveStateValues(compiled, values)
-		const write = (): void => {
+		const write = (): void => writeStates(context, () => {
 			for (const { nodeId, key, value } of candidates) {
 				// As in every `set()`: the `validate` of an earlier value may have disposed the Runtime.
 				context.assertActive()
 				attemptSetState(registry.get(nodeId)!.state.get(key)!, value)
 			}
-		}
+		})
 		if (context.watchers === null) {
 			runRuntimeWrite(() => {
 				startBatch()
