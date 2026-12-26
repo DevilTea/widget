@@ -25,10 +25,7 @@ export interface ComputeException {
 	round: number
 	/** How many dependency links that the last evaluation did not read may be kept before the repeated ones are looked for. */
 	keptLinks: number
-	/**
-	 * Counts the evaluations that ended with an engine stack overflow; `0` once {@link retryUnheard} has evaluated it again,
-	 * or when alien-signals did for a dependent it checks: a call has no more stack than that.
-	 */
+	/** Counts the evaluations that ended with an engine stack overflow; `0` once {@link retryUnheard} has evaluated it again: a call has no more stack than that. */
 	order: number
 	/** {@link countProgress} when {@link retryUnheard} last evaluated it again. */
 	retriedAt: number
@@ -131,6 +128,8 @@ function keepReadersInReach(): void {
 	const previous = hostCall.writer as AlienNode | undefined
 	// Of the effects that ran, only that one can have been running at its write; it is quicker to go down from there.
 	if (!hostCall.rereadInEffect && previous !== undefined && (previous.flags & ALIEN_MUTABLE) === 0) {
+		// Once is enough: what this write passes through leads to that effect, which then waits to run again.
+		hostCall.written = null
 		keepInReach(previous)
 		return
 	}
@@ -300,7 +299,8 @@ export function retryUnheard(marked: Set<ThrownProperty> | null): void {
 				thrown.retriedAt = countProgress()
 			}
 		}
-		markForRetry(others)
+		// One of the others may have evaluated it, too. Marked now, it would overflow again for the next deep read, each time.
+		markForRetry(others.filter(p => p.thrown !== null))
 	}
 }
 
@@ -369,16 +369,22 @@ export function markLinkRead(p: ThrownProperty): void {
 
 /**
  * Marks what depends on `p`, whose evaluation has completed or is about to, for a check: alien-signals then finds the new
- * outcome. `p` itself is up to date, so its flags are put back and the signal is read: nothing evaluates it again for this.
+ * outcome. `p` itself is up to date, so the signal is read and its flags are put back: nothing evaluates it again for this.
+ * They are taken away before: the write goes no further than a computed that is stale already, and the read makes one
+ * that waits for a check dirty.
  */
 function tellDependents(p: ThrownProperty): void {
 	const node = p.currentNode as AlienNode
-	const { flags } = node
-	writeDeferringFlush(() => p.retrySignal!(++p.retries))
-	node.flags = flags
 	const reader = setActiveSub(undefined)
 	try {
 		p.retrySignal!()
+		const { flags } = node
+		const cleared = flags & ~(ALIEN_STALE | ALIEN_RECURSED)
+		node.flags = cleared
+		writeDeferringFlush(() => p.retrySignal!(++p.retries))
+		node.flags = cleared
+		p.retrySignal!()
+		node.flags = flags
 	}
 	finally {
 		setActiveSub(reader)
@@ -402,7 +408,12 @@ function hasRead(sub: AlienNode, link: AlienLink): boolean {
 export function markInFlush(p: ThrownProperty): void {
 	const node = p.currentNode as AlienNode
 	node.flags |= ALIEN_DIRTY
-	const waiting = [node]
+	markAbove(node)
+}
+
+/** Marks every computed above `node` that is up to date for a check, each with `Recursed` (see {@link markInFlush}). */
+export function markAbove(node: object): void {
+	const waiting = [node as AlienNode]
 	for (let below = waiting.pop(); below !== undefined; below = waiting.pop()) {
 		for (let link = below.subs; link !== undefined; link = link.nextSub) {
 			const { sub } = link
@@ -410,6 +421,28 @@ export function markInFlush(p: ThrownProperty): void {
 				continue
 			sub.flags |= ALIEN_PENDING | ALIEN_RECURSED
 			waiting.push(sub)
+		}
+	}
+}
+
+/**
+ * Called before a `compute` reads the Property of `top`, which is marked for a check, in an operation of its own. When
+ * something below it is the evaluation in progress, alien-signals takes that for unchanged, and `top` with it for good. So
+ * what reads it is evaluated again. It goes through what the check does, so it takes no longer.
+ */
+export function markAboveEvaluating(top: object): void {
+	const seen = new Set<AlienNode>()
+	const waiting = [top as AlienNode]
+	for (let node = waiting.pop(); node !== undefined; node = waiting.pop()) {
+		for (let link = node.deps; link !== undefined && (node.flags & ALIEN_DIRTY) === 0; link = link.nextDep) {
+			const { dep } = link
+			if ((dep.flags & ALIEN_RECURSED_CHECK) !== 0) {
+				node.flags |= ALIEN_DIRTY
+			}
+			else if ((dep.flags & ALIEN_STALE) !== 0 && dep.deps !== undefined && !seen.has(dep)) {
+				seen.add(dep)
+				waiting.push(dep)
+			}
 		}
 	}
 }

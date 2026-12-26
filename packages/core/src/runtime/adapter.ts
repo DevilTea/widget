@@ -494,15 +494,6 @@ function describeSubscription(subject: SubscriptionSubject, owner: SubscriptionO
 	return `${subject} "${'key' in owner ? owner.key : owner.name}" of widget "${owner.widgetId}"`
 }
 
-/**
- * Whether an evaluation in progress was started by a read that the operation in progress made. alien-signals flushes in
- * the outermost operation alone, so what it evaluates for an effect it checks runs at depth `1`, and a read is an
- * operation of its own.
- */
-export function isReadWithinOperation(): boolean {
-	return operationDepth > 1
-}
-
 /** Whether no Runtime operation is in progress, as when alien-signals flushes what a write of a host's signal reaches. */
 export function isOutsideOperation(): boolean {
 	return operationDepth === 0
@@ -1395,6 +1386,9 @@ export function createTrackedSubscription<Value>(
 			opening = getActiveSub()!
 	}
 	const notify = (): void => {
+		// Before it, an effect of the host may have read deep in a recursion.
+		if (countedIn !== -1)
+			beginOverflowRound()
 		let value: Value
 		try {
 			value = read()

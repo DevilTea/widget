@@ -295,13 +295,13 @@ describe('a Property that overflowed before it read what it depends on', () => {
 			state.other.set(value)
 		expect(heard)
 			.toEqual(['fallback'])
-		// Each changed State makes it stale once.
+		// Each changed State makes it stale once, and when the call ends it gets another chance: who read it may have been deep.
 		expect(control.runs)
-			.toBe(3)
+			.toBe(6)
 		// A write that changes nothing does not.
 		state.other.set(3)
 		expect(control.runs)
-			.toBe(3)
+			.toBe(6)
 	})
 })
 

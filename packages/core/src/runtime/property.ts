@@ -48,13 +48,13 @@ import type { PrimitiveRegistryEntry } from './deps'
 import type { ComputeException, ThrownProperty } from './overflow'
 import { computed, getActiveSub, setActiveSub, signal } from 'alien-signals'
 import { EMPTY_DIAGNOSTICS } from '../diagnostic'
-import { beginOverflowRound, createTrackedSubscription, deliverWhenIdle, hostCall, invokeListenerIsolated, isEngineStackOverflow, isOutsideOperation, isReadWithinOperation, noteDiagnosticsRead, openSubscription, runFlushEvaluation, runRuntimeOperation, runRuntimeOperationWith, writeDeferringFlush, writeDiagnostics } from './adapter'
+import { beginOverflowRound, createTrackedSubscription, deliverWhenIdle, hostCall, invokeListenerIsolated, isEngineStackOverflow, isOutsideOperation, noteDiagnosticsRead, openSubscription, runFlushEvaluation, runRuntimeOperation, runRuntimeOperationWith, writeDeferringFlush, writeDiagnostics } from './adapter'
 import { createOperationCollector } from './collector'
 import { callbackScope } from './context'
 import { materializeDependencyTree } from './deps'
 import { buildPropertyResultDiagnostic, toDiagnosticSnapshot } from './diagnostics'
 import { readPropertyInspection } from './member-inspection'
-import { computeExceptionKey, isBelowEvaluating, markInFlush, markLinkRead, MAX_REMARKS, staleRecordOf } from './overflow'
+import { computeExceptionKey, isBelowEvaluating, markAbove, markAboveEvaluating, markInFlush, markLinkRead, MAX_REMARKS, staleRecordOf } from './overflow'
 import { assertSyncValue } from './sync'
 
 /**
@@ -131,6 +131,8 @@ interface AlienComputedNode {
 	readonly deps: AlienLink | undefined
 	depsTail: AlienLink | undefined
 	flags: number
+	/** The cached outcome; `undefined` before the first one. */
+	readonly value: PropertyOutcome | undefined
 }
 
 /** alien-signals@3.2.1 `ReactiveFlags.Dirty`. */
@@ -242,18 +244,26 @@ const EVALUATION_NESTING_LIMIT = 12
 const ABANDONMENT: Error = Object.freeze(new Error('widget-core: internal — this Property evaluation was abandoned to be completed from a shallower stack; do not catch it.'))
 
 /**
- * The cached outcome of an abandoned evaluation: like an engine stack overflow it is an outcome that is not
- * kept. The computed that caches it stays dirty (see `keepAbandoned`), so its next read evaluates it again.
+ * What a read of an abandoned evaluation yields. The computed itself keeps the outcome it had (this one when it had none)
+ * and stays dirty (see `keepAbandoned`), so its next read evaluates it again; `cachedAbandoned` says so meanwhile. Another
+ * outcome would be a change for alien-signals: whatever depends on it would be evaluated and notified, also when
+ * the evaluation then completes with none, for ever when that writes a State.
+ *
  * One shared object, recognized by identity: an ABANDONMENT that plugin code keeps and throws later is cached
  * as an ordinary compute exception.
  */
 const ABANDONED_OUTCOME: ComputeException = Object.freeze({ [computeExceptionKey]: ABANDONMENT, call: 0, round: 0, order: 0, retriedAt: 0, keptLinks: 0, version: 0 })
 
+interface Unwound {
+	readonly node: object
+	readonly next: Unwound | null
+}
+
 /**
  * Evaluation-nesting bookkeeping of the current stack segment. A segment is the stretch of the stack between
  * one boundary read and the next: every read of a Property other than a Property's own dependency read (the
- * public `get()`, a subscription effect, a Method's dependency read, ...) is a boundary, which saves these
- * three fields, starts the segment from zero and restores them when it returns. The abandonment therefore
+ * public `get()`, a subscription effect, a Method's dependency read, ...) is a boundary, which saves the
+ * bookkeeping of the unwinding, starts the segment from zero and restores them when it returns. The abandonment therefore
  * only ever travels through Property `compute` frames: it never reaches a Method's failure handling,
  * listener isolation, the isolated-exception reporting or the host.
  *
@@ -272,15 +282,20 @@ const segment: {
 	abandonedAt: PropertyCell | null
 	/**
 	 * Where the outermost evaluation of the segment hands `abandonedAt` over when it finishes, for the
-	 * segment's driver loop; `null` until an abandonment reaches the root of the segment. An abandonment
-	 * alien-signals produced during a flush with no driver above it (an effect's dirty check) leaves its
-	 * target here until the next boundary read entered with no evaluation in progress, which resets it rather
-	 * than restoring it, so a Property is never retained past it.
+	 * segment's driver loop; `null` until an abandonment reaches the root of the segment.
 	 */
 	recordedTarget: PropertyCell | null
+	/**
+	 * The Property that a driver above evaluates at the root of the segment, and completes when that is abandoned. Any
+	 * other one that is evaluated there was started by alien-signals itself, which checks an effect in a flush, or
+	 * that Property (see {@link driveCheck}).
+	 */
+	driven: PropertyCell | null
+	/** The nodes of the computeds that kept an outcome when their evaluation was abandoned in the unwinding (see {@link remarkUnwound}). */
+	unwound: Unwound | null
 	/** How many overflows of an earlier host call were evaluated again, ever (see {@link needsAnotherRead}). Not saved. */
 	reevaluations: number
-} = { nesting: 0, abandonedAt: null, recordedTarget: null, reevaluations: 0 }
+} = { nesting: 0, abandonedAt: null, recordedTarget: null, driven: null, unwound: null, reevaluations: 0 }
 
 /**
  * Ends what a Property's `compute` does after one of its reads was abandoned: a `compute` that catches everything goes
@@ -336,6 +351,18 @@ function leaveOverflow(p: PropertyCell): void {
 }
 
 /**
+ * Called when an unwinding has ended. alien-signals may have started one of its evaluations to check a computed that another
+ * `compute` read, and then took all between the two for unchanged, since an abandoned evaluation is no change. So they are
+ * marked for a check again. The `compute` was abandoned, too, and reads them again.
+ */
+function remarkUnwound(): void {
+	const { unwound } = segment
+	segment.unwound = null
+	for (let one = unwound; one !== null; one = one.next)
+		markAbove(one.node)
+}
+
+/**
  * Completes a boundary read whose attempt was abandoned: a loop over an explicit stack of Properties, which
  * evaluates the recorded target first (itself possibly abandoned further down, which pushes the next
  * target) and then attempts the waiting Property again, until the read's own Property completes. Runs
@@ -361,6 +388,7 @@ function driveAbandonedRead(root: PropertyCell): PropertyOutcome {
 	let stalls = 0
 	for (;;) {
 		if (outcome === ABANDONED_OUTCOME) {
+			remarkUnwound()
 			const target = segment.recordedTarget
 			// An attempt starts at nesting zero, so its abandonment always started below it and reached it.
 			if (target === null || target === current || target.pendingIn === drive)
@@ -384,6 +412,56 @@ function driveAbandonedRead(root: PropertyCell): PropertyOutcome {
 		segment.recordedTarget = null
 		outcome = attempt(current)
 	}
+}
+
+/**
+ * Evaluates `p`, whose alien-signals node is `node`, for alien-signals itself, which checks whether something above it is
+ * still up to date. Nobody above completes an abandoned evaluation then. So what it needs first is completed here, and the
+ * same evaluation runs again.
+ *
+ * It takes no more stack than one driver: a target is dirty, so alien-signals evaluates it without a check.
+ */
+function driveCheck(p: PropertyCell, node: AlienComputedNode): PropertyOutcome {
+	const { driven } = segment
+	const savedTarget = segment.recordedTarget
+	try {
+		for (let stalls = 0; ; ++stalls) {
+			segment.driven = p
+			segment.recordedTarget = null
+			const outcome = p.evaluate.call(node)
+			if (p.currentNode !== node || !p.cachedAbandoned)
+				return outcome
+			remarkUnwound()
+			const target = segment.recordedTarget as PropertyCell | null
+			if (target === null || target === p || stalls > MAX_DRIVE_STALLS)
+				return ABANDONED_OUTCOME
+			const reader = setActiveSub(undefined)
+			try {
+				runRuntimeOperation(completeTarget, target)
+			}
+			catch {
+				// Disposed meanwhile, or no stack left: it stays abandoned, which has to count as a change here, and the next read
+				// completes it.
+				return ABANDONED_OUTCOME
+			}
+			finally {
+				setActiveSub(reader)
+			}
+			// As alien-signals prepares an evaluation: the links that it reads again are kept, not doubled.
+			node.flags &= ~ALIEN_DIRTY
+			node.depsTail = undefined
+		}
+	}
+	finally {
+		segment.driven = driven
+		segment.recordedTarget = savedTarget
+	}
+}
+
+function completeTarget(target: PropertyCell): void {
+	segment.recordedTarget = null
+	if (attempt(target) === ABANDONED_OUTCOME)
+		driveAbandonedRead(target)
 }
 
 export interface CreatePropertyPrimitiveParams {
@@ -486,8 +564,6 @@ export interface PropertyPrimitive extends CallbackOwner {
 	deps: unknown
 	retries: number
 	retrySignal: { (): number, (value: number): void } | null
-	/** The overflow that a read is evaluating again (see {@link readRetried}), else `null`. */
-	retried: ComputeException | null
 	/**
 	 * The overflow whose evaluation again has not completed: it was abandoned, or a changed State made it stale (see
 	 * `./overflow`). Else `null`.
@@ -506,7 +582,7 @@ export interface PropertyPrimitive extends CallbackOwner {
 	 * first evaluation after a replacement records it.
 	 */
 	currentNode: object | null
-	/** Whether the current computed's cached outcome is the abandoned one, i.e. what its last evaluation returned. */
+	/** Whether the last evaluation of the current computed was abandoned: its cached outcome is an older one. */
 	cachedAbandoned: boolean
 	/** How many evaluations of the current computed are in progress on the stack. */
 	inProgress: number
@@ -546,9 +622,11 @@ function readFromProperty(this: PropertyCell): ExecutionResult<unknown, RuntimeP
 	if (hasCompletedLinks(this, this.currentNode)) {
 		const evaluationsBefore = this.evaluations
 		const read = this.resultComputed
-		result = (this.unfinishedRetry === null ? runRuntimeOperation(read) : runRuntimeOperationWith(readRetried, this, this.unfinishedRetry)) as PropertyOutcome | undefined
+		result = runRuntimeOperation(read) as PropertyOutcome | undefined
 		if (result !== undefined) {
-			if (computeExceptionKey in result && this.evaluations === evaluationsBefore && isStaleOverflow(result))
+			if (this.cachedAbandoned)
+				result = ABANDONED_OUTCOME
+			else if (computeExceptionKey in result && this.evaluations === evaluationsBefore && isStaleOverflow(result))
 				result = reevaluateFromProperty(this, result)
 			// Replaced while it evaluated (code it ran read this Property again, see `replaceComputed`): the
 			// reader links the fresh computed too, since the replaced one drops its dependency links.
@@ -573,6 +651,9 @@ function readFromProperty(this: PropertyCell): ExecutionResult<unknown, RuntimeP
 			replaceComputed(this)
 			result = runRuntimeOperation(this.resultComputed) as PropertyOutcome
 		}
+		if (this.cachedAbandoned) {
+			result = ABANDONED_OUTCOME
+		}
 		else if (computeExceptionKey in result && this.evaluations === evaluationsBefore && isStaleOverflow(result)) {
 			result = reevaluateFromProperty(this, result)
 		}
@@ -582,8 +663,11 @@ function readFromProperty(this: PropertyCell): ExecutionResult<unknown, RuntimeP
 	}
 	// Links the reader. Cached, unless foreign code changed this Property since: then it is evaluated again
 	// here, as any tracked read would.
-	if (result !== ABANDONED_OUTCOME)
+	if (result !== ABANDONED_OUTCOME) {
 		result = runRuntimeOperation(this.resultComputed) as PropertyOutcome
+		if (this.cachedAbandoned)
+			result = ABANDONED_OUTCOME
+	}
 	if (segment.reevaluations !== reevaluations)
 		result = readUntilSettled(this, result, reevaluations)
 	return finishReadFromProperty(this, result)
@@ -641,12 +725,16 @@ function hasCompletedLinks(p: PropertyCell, target: object | null): boolean {
 
 /**
  * An evaluation abandoned before running `compute` (see `evaluate`): leaves the computed dirty with its
- * links (see `keepAbandoned`) and yields an abandoned outcome.
+ * links (see `keepAbandoned`) and keeps its outcome (see {@link ABANDONED_OUTCOME}).
  */
 function abandonAtStart(p: PropertyCell, target: object): PropertyOutcome {
 	p.cachedAbandoned = true
 	keepAbandoned(target as AlienComputedNode)
-	return p.retried ?? ABANDONED_OUTCOME
+	const { value } = target as AlienComputedNode
+	if (value === undefined)
+		return ABANDONED_OUTCOME
+	segment.unwound = { node: target, next: segment.unwound }
+	return value
 }
 
 /**
@@ -713,27 +801,17 @@ function reevaluate(p: PropertyCell, overflow: ComputeException): PropertyOutcom
 		if (((p.currentNode as AlienComputedNode).flags & ALIEN_RECURSED) !== 0)
 			hostCall.rereadInEffect = true
 	}
-	return readRetried(p, overflow)
+	const outcome = readComputed(p)
+	// The read that completes the evaluation still is this one.
+	if (outcome === ABANDONED_OUTCOME)
+		p.unfinishedRetry = overflow
+	return outcome
 }
 
-/**
- * Reads the result computed while it evaluates `overflow` again (see {@link reevaluate}). An evaluation that is
- * abandoned returns the same outcome to alien-signals too, so that a long chain is no change either, and leaves the
- * computed dirty as always; the abandonment is told here, and the read that completes the evaluation comes here again.
- * Only a read may do so: alien-signals' own check of a dependent would take it for a completed outcome.
- */
-function readRetried(p: PropertyCell, overflow: ComputeException): PropertyOutcome {
-	p.retried = overflow
-	try {
-		const outcome = p.resultComputed()
-		if (outcome !== overflow || !p.cachedAbandoned)
-			return outcome
-		p.unfinishedRetry = overflow
-		return ABANDONED_OUTCOME
-	}
-	finally {
-		p.retried = null
-	}
+/** Reads the result computed: {@link ABANDONED_OUTCOME} when its evaluation was abandoned, and `undefined` when it has no outcome at all. */
+function readComputed(p: PropertyCell): PropertyOutcome {
+	const outcome = p.resultComputed()
+	return p.cachedAbandoned && outcome !== undefined ? ABANDONED_OUTCOME : outcome
 }
 
 /**
@@ -753,11 +831,13 @@ function isUnreachable(p: PropertyCell): boolean {
  * operation with no active subscriber.
  */
 function attempt(p: PropertyCell): PropertyOutcome {
+	if (segment.nesting === 0)
+		segment.driven = p
 	const evaluationsBefore = p.evaluations
-	const result = (p.unfinishedRetry === null ? p.resultComputed() : readRetried(p, p.unfinishedRetry)) as PropertyOutcome | undefined
+	const result = readComputed(p) as PropertyOutcome | undefined
 	if (result === undefined) {
 		replaceComputed(p)
-		return p.resultComputed()
+		return readComputed(p)
 	}
 	if (computeExceptionKey in result && p.evaluations === evaluationsBefore) {
 		if (result === ABANDONED_OUTCOME)
@@ -783,10 +863,20 @@ function readAtBoundary(p: PropertyCell, subscriber: ActiveSubscriber): Property
 	// {@link attempt}, with its rare branches out of line.
 	const evaluationsBefore = p.evaluations
 	let { reevaluations } = segment
+	const node = p.currentNode as AlienComputedNode | null
+	const mayEvaluate = node === null || (node.flags & (ALIEN_DIRTY | ALIEN_PENDING)) !== 0
+	if (mayEvaluate)
+		segment.driven = p
 	let outcome = p.resultComputed() as PropertyOutcome | undefined
+	if (p.cachedAbandoned && outcome !== undefined) {
+		outcome = ABANDONED_OUTCOME
+	}
 	// The warm read: the result already published, which every evaluation replaces.
-	if (outcome === p.lastPublishedResult && subscriber === undefined)
+	else if (outcome === p.lastPublishedResult && subscriber === undefined) {
+		if (mayEvaluate)
+			segment.driven = null
 		return outcome as PropertyOutcome
+	}
 	if (outcome === undefined || computeExceptionKey in outcome)
 		outcome = completeBoundaryOutcome(p, outcome, evaluationsBefore)
 	while (needsAnotherRead(p, reevaluations)) {
@@ -797,6 +887,8 @@ function readAtBoundary(p: PropertyCell, subscriber: ActiveSubscriber): Property
 	}
 	if (subscriber !== undefined)
 		outcome = linkSubscriber(p, subscriber, outcome)
+	// Before the operation ends, with a flush that may evaluate this Property for an effect.
+	segment.driven = null
 	if (outcome !== p.lastPublishedResult && !(computeExceptionKey in outcome)) {
 		p.lastPublishedResult = outcome
 		publishInspectionCompletion(p)
@@ -823,7 +915,7 @@ function abandonedWithoutReevaluation(p: PropertyCell): boolean {
  */
 function readAbandonedAgain(p: PropertyCell): PropertyOutcome {
 	replaceComputed(p)
-	return p.resultComputed()
+	return readComputed(p)
 }
 
 /**
@@ -832,9 +924,10 @@ function readAbandonedAgain(p: PropertyCell): PropertyOutcome {
  * driver loop do; a compute exception is returned as it is.
  */
 function completeBoundaryOutcome(p: PropertyCell, outcome: PropertyOutcome | undefined, evaluationsBefore: number): PropertyOutcome {
+	segment.driven = p
 	if (outcome === undefined) {
 		replaceComputed(p)
-		outcome = p.resultComputed()
+		outcome = readComputed(p)
 	}
 	else if (p.evaluations === evaluationsBefore) {
 		if (outcome === ABANDONED_OUTCOME) {
@@ -856,7 +949,7 @@ function linkSubscriber(p: PropertyCell, subscriber: NonNullable<ActiveSubscribe
 		setActiveSub(subscriber)
 		let linked: PropertyOutcome | undefined
 		try {
-			linked = p.resultComputed() as PropertyOutcome | undefined
+			linked = readComputed(p) as PropertyOutcome | undefined
 		}
 		finally {
 			setActiveSub(undefined)
@@ -884,10 +977,11 @@ function linkSubscriber(p: PropertyCell, subscriber: NonNullable<ActiveSubscribe
 function evaluateOverflowAgain(p: PropertyCell): void {
 	const overflow = p.thrown!
 	const reader = setActiveSub(undefined)
-	const { nesting, abandonedAt, recordedTarget } = segment
+	const { nesting, abandonedAt, recordedTarget, driven } = segment
 	segment.nesting = 0
 	segment.abandonedAt = null
 	segment.recordedTarget = null
+	segment.driven = p
 	try {
 		const { evaluations } = p
 		let outcome = runRuntimeOperation(attempt, p)
@@ -904,13 +998,15 @@ function evaluateOverflowAgain(p: PropertyCell): void {
 		segment.nesting = nesting
 		segment.abandonedAt = abandonedAt
 		segment.recordedTarget = recordedTarget
+		segment.driven = driven
 		setActiveSub(reader)
 	}
 }
 
 /** Throws an abandonment or a compute exception, or publishes a completed result unless already published. */
 function finishReadFromProperty(p: PropertyCell, result: PropertyOutcome): ExecutionResult<unknown, RuntimePropertyDiagnostic> {
-	if (result === ABANDONED_OUTCOME) {
+	// Also one that was only checked, when the check was abandoned: it was taken for unchanged (see `remarkUnwound`).
+	if (result === ABANDONED_OUTCOME || segment.abandonedAt !== null) {
 		segment.abandonedAt ??= segment.recordedTarget ?? p
 		throw ABANDONMENT
 	}
@@ -961,7 +1057,6 @@ export function createPropertyPrimitive(context: RuntimeContext, params: CreateP
 		deps: undefined,
 		retries: 0,
 		retrySignal: null,
-		retried: null,
 		unfinishedRetry: null,
 		thrown: null,
 		nextThrown: undefined,
@@ -981,7 +1076,7 @@ export function createPropertyPrimitive(context: RuntimeContext, params: CreateP
 function bindPropertyFunctions(p: PropertyCell): void {
 	/**
 	 * The computed's getter. Besides a completed result or a cached compute exception, an evaluation can yield
-	 * the abandoned outcome (see {@link ABANDONED_OUTCOME}), which is never kept; it then leaves the computed dirty
+	 * an abandonment (see {@link ABANDONED_OUTCOME}), which is never kept; it then leaves the computed dirty, with the outcome it had and
 	 * with every dependency link it had (see `keepAbandoned`):
 	 *
 	 * - one that would start with {@link EVALUATION_NESTING_LIMIT} evaluations already in progress on the
@@ -992,7 +1087,7 @@ function bindPropertyFunctions(p: PropertyCell): void {
 	 *   after catching the abandonment, or threw anything else), and commits no diagnostics;
 	 * - one that would start while the segment unwinds yields it without running `compute`.
 	 *
-	 * The getter itself never throws, also not the abandonment: it returns the abandoned outcome instead. The
+	 * The getter itself never throws, also not the abandonment: it returns the outcome that the computed had. The
 	 * outermost evaluation of the segment ends the unwinding and hands the target to the segment's driver.
 	 *
 	 * `this` is the alien-signals node of the computed this evaluation runs for (see `currentNode`). A computed
@@ -1006,6 +1101,8 @@ function bindPropertyFunctions(p: PropertyCell): void {
 		// one, an overflow below it would be of an earlier call each time, and evaluated again for ever.
 		if (isOutsideOperation())
 			return runFlushEvaluation(() => evaluate.call(this))
+		if (segment.nesting === 0 && segment.driven !== p)
+			return driveCheck(p, this as AlienComputedNode)
 		if (p.currentNode !== this && !claimCurrentNode(p, this))
 			return ABANDONED_OUTCOME
 		++p.evaluations
@@ -1078,7 +1175,8 @@ function bindPropertyFunctions(p: PropertyCell): void {
 			}
 			if (segment.abandonedAt !== null) {
 				abandoned = true
-				return p.retried ?? ABANDONED_OUTCOME
+				const { value: previous } = this as AlienComputedNode
+				return previous === undefined || this !== p.currentNode ? ABANDONED_OUTCOME : previous
 			}
 			assertSyncValue(value, 'Property', p.name, 'compute')
 
@@ -1118,7 +1216,8 @@ function bindPropertyFunctions(p: PropertyCell): void {
 		catch (error) {
 			if (segment.abandonedAt !== null) {
 				abandoned = true
-				return p.retried ?? ABANDONED_OUTCOME
+				const { value: previous } = this as AlienComputedNode
+				return previous === undefined || this !== p.currentNode ? ABANDONED_OUTCOME : previous
 			}
 			// The in-progress collector is discarded and the previous diagnostic snapshot kept, exactly as when
 			// the exception used to propagate out of the computed.
@@ -1135,16 +1234,16 @@ function bindPropertyFunctions(p: PropertyCell): void {
 			}
 			// One that overflows again is no change, also after a write that reached it: whoever caught it would do so again, and
 			// one that writes a State then would never come to an end.
-			const retried = p.retried ?? p.unfinishedRetry ?? p.thrown
+			const retried = p.unfinishedRetry ?? p.thrown
 			if (retried !== null) {
 				try {
 					if (isEngineStackOverflow(error) && isEngineStackOverflow(retried[computeExceptionKey])) {
 						retried.call = hostCall.number
 						retried.round = hostCall.round
-						// No change, so those that the write made wait for it hear nothing. When it was a read, that may have been
-						// deeper than theirs; otherwise alien-signals evaluates it for one of them.
-						isUnheard = isReadWithinOperation()
-						retried.order = isUnheard ? ++hostCall.overflows : 0
+						// No change, so those that the write made wait for it hear nothing. What evaluated it may have been deeper than
+						// they are: a read, or alien-signals for a computed of the host that is read deep in a recursion.
+						isUnheard = true
+						retried.order = ++hostCall.overflows
 						keepsLinks = true
 						return retried
 					}
@@ -1235,7 +1334,11 @@ function bindPropertyFunctions(p: PropertyCell): void {
 			if (this === p.currentNode) {
 				--p.inProgress
 				p.cachedAbandoned = abandoned
-				if (!abandoned) {
+				if (abandoned) {
+					if ((this as AlienComputedNode).value !== undefined)
+						segment.unwound = { node: this, next: segment.unwound }
+				}
+				else {
 					p.linksCompleted = true
 					// Left stale by an overflow below it that was evaluated again meanwhile: the next evaluation is one more retry.
 					p.unfinishedRetry = keepsLinks && ((this as AlienComputedNode).flags & (ALIEN_DIRTY | ALIEN_PENDING)) !== 0 ? p.thrown : null
@@ -1275,9 +1378,8 @@ function bindPropertyFunctions(p: PropertyCell): void {
 	 *   this call is thrown (see {@link isStaleOverflow}). The engine's own overflow stays the last line of defence, for example when the host
 	 *   itself calls from an already deep stack;
 	 * - a cached abandonment (see `evaluate`) that this read did not just produce is evaluated again
-	 *   too (its computed is dirty): an evaluation alien-signals started on its own during a flush (an effect's
-	 *   dirty check) can be abandoned with no driver above it. One this read produced is completed by the
-	 *   driver loop;
+	 *   too (its computed is dirty), for example when the read that abandoned it was itself abandoned. One this read
+	 *   produced is completed by the driver loop;
 	 * - a computed with no outcome at all: the stack ran out inside alien-signals' own bookkeeping or at the
 	 *   very start of the first evaluation, so the exception escaped the computed and left it marked clean
 	 *   without a value. Nothing ever linked to a computed whose evaluation never completed (alien-signals
@@ -1298,6 +1400,12 @@ function bindPropertyFunctions(p: PropertyCell): void {
 		}
 		const savedNesting = segment.nesting
 		const savedAbandonedAt = segment.abandonedAt
+		// Only code that goes on after a read of its own was abandoned reads here in the middle of an unwinding.
+		const savedUnwound = savedAbandonedAt === null ? null : segment.unwound
+		if (savedAbandonedAt !== null)
+			segment.unwound = null
+		if (savedNesting !== 0 && p.currentNode !== null && ((p.currentNode as AlienComputedNode).flags & ALIEN_PENDING) !== 0)
+			markAboveEvaluating(p.currentNode)
 		// With no evaluation in progress outside this read, nothing outside can still use a recorded target.
 		const outerTarget = savedNesting === 0 ? null : segment.recordedTarget
 		segment.nesting = 0
@@ -1318,6 +1426,8 @@ function bindPropertyFunctions(p: PropertyCell): void {
 			segment.nesting = savedNesting
 			segment.abandonedAt = savedAbandonedAt
 			segment.recordedTarget = outerTarget
+			if (savedAbandonedAt !== null)
+				segment.unwound = savedUnwound
 			if (subscriber !== undefined) {
 				hostCall.isInHostComputed = isInHostComputed
 				setActiveSub(subscriber)
