@@ -374,7 +374,8 @@ const WALK_CREDIT_PER_WRITE = 100
  * `unheard` lists the Runtimes that the call wrote and in which an evaluation overflowed since (a list through
  * `nextUnheard`, see {@link retryUnheard}), `hasNewUnheard` says whether that happened since the last marking, `evaluateAgain` is the function of `./property`
  * that {@link retryUnheard} uses, set with `unheard` (importing it there would be circular), `recovered` the Properties of {@link tellOfRecovered}, and `reread` those whose
- * overflow a read evaluated again, which marks what depends on them (see {@link keepAboveInReach}; `rereadInEffect`: while an effect ran), as do the States `written` by an effect or a computed of the host, `writer` last (when that is not known, `writerVersion` stands for it). `hasLeftover`
+ * overflow a read evaluated again, which marks what depends on them (see {@link keepAboveInReach}; `rereadInEffect`: while an effect ran), as do the States `written` by an effect or a computed of the host, `writer` last (when that is not known, `writerVersion` stands for it). `keptFor` is
+ * the effect for which a write of another one called {@link keepInReach} last, and `keptVersion` when. `hasLeftover`
  * says whether one of them has something for {@link releaseLeftovers}: one flag for all, since every outermost operation
  * tests it. `isFlushEvaluation` and `isInHostComputed` say that a flush now could do harm (see {@link runFlushEvaluation} and
  * `isBelowEvaluating` in `./overflow`).
@@ -402,6 +403,8 @@ export const hostCall = {
 	written: null as Set<StatePrimitive> | null,
 	writer: undefined as object | undefined,
 	writerVersion: 0,
+	keptFor: undefined as object | undefined,
+	keptVersion: 0,
 	walkCredit: MAX_WALK_CREDIT,
 	isFlushEvaluation: false,
 	isInHostComputed: false,
@@ -587,6 +590,8 @@ function releaseLeftovers(): void {
 				marked = new Set()
 				marked = createMarked(reader !== undefined)
 			}
+			// What it evaluates can catch another overflow of this call, which is not known to depend on it yet.
+			beginOverflowRound()
 			retryUnheard(marked)
 			tellOfRecovered(marked)
 			if (hostCall.rereadInEffect)
@@ -615,6 +620,7 @@ function releaseLeftovers(): void {
 	}
 	hostCall.written = null
 	hostCall.writer = undefined
+	hostCall.keptFor = undefined
 	if (marked || written !== null) {
 		try {
 			hostCall.walkCredit -= keepAboveInReach(marked ?? null, written)

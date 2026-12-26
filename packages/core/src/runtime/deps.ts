@@ -34,7 +34,7 @@ import type { PropertyPrimitive } from './property'
 import type { StatePrimitive } from './state'
 import type { WatcherPrimitive } from './watchers'
 import { isCompiledDependency } from '../internal/contract'
-import { callbackScope } from './context'
+import { callbackScope, declaredInvocation } from './context'
 import { buildMethodDependencyDiagnostic, buildPropertyDependencyDiagnostic, buildWatcherDependencyDiagnostic, deepFreezeDiagnostic, freezeDiagnosticSnapshot } from './diagnostics'
 import { assertNotAbandoned } from './property'
 import { attemptSetState } from './state'
@@ -318,6 +318,7 @@ function materializeResolvedLeaf(leaf: CompiledDependency & { status: 'resolved'
 				if (target === undefined)
 					throw new Error(`widget-core: internal error — resolved method-invoke target "${operation.name}" is missing.`)
 
+				declaredInvocation.isNext = true
 				const targetResult = target.public(...args)
 				if (!targetResult.ok) {
 					const wrapped = wrapTargetFailure(params, reference, targetResult.failure.diagnostics, related, leafId)

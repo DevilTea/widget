@@ -66,6 +66,9 @@ export interface CallbackOwner {
  */
 export const callbackScope: { owner: CallbackOwner | null } = { owner: null }
 
+/** Set right before a dependency callable invokes its Method, which takes it back: any other invocation is one by closure. */
+export const declaredInvocation = { isNext: false }
+
 /**
  * Runs `run` with no callback open (see {@link callbackScope}) and restores the previous owner afterwards,
  * also when `run` throws. For code that is not a callback owning dependency or `emit` callables; hot paths
@@ -123,6 +126,13 @@ export interface RuntimeContext {
 	isWritingMany: boolean
 	/** Whether a subscriber, an effect or a computed has ever read diagnostics of this Runtime (see `writeDiagnostics` in `./adapter`). */
 	areDiagnosticsObserved: boolean
+	/**
+	 * Whether code that ran during the evaluation of a Property has ever read a Property or invoked a Method of this Runtime
+	 * by closure, so that a Property can come to depend on one that is being evaluated (see `markAboveEvaluating` in
+	 * `./overflow`). The Blueprint sees to it that the declared dependencies cannot. `null`, for good, for a Runtime that
+	 * was created during an evaluation: a `compute` has no other way to use it.
+	 */
+	isUsedByClosure: boolean | null
 	/** The computeds that `keepAboveInReach` in `./overflow` found stale. */
 	stale: WeakMap<object, StaleRecord> | null
 	/** The signal that every commit of diagnostics changes (see `./aggregate`). */
@@ -146,7 +156,7 @@ export interface RuntimeContext {
 	dispose: () => void
 }
 
-export function createRuntimeContext(): RuntimeContext {
+export function createRuntimeContext(isInEvaluation: boolean): RuntimeContext {
 	let disposed = false
 	const owned = new Set<() => void>()
 	// Disposal listeners in subscription order. One entry per registration, so registering the same function
@@ -170,6 +180,7 @@ export function createRuntimeContext(): RuntimeContext {
 		remarks: 0,
 		isWritingMany: false,
 		areDiagnosticsObserved: false,
+		isUsedByClosure: isInEvaluation ? null : false,
 		stale: null,
 		diagnosticsRevision: null,
 		nextUnheard: undefined,

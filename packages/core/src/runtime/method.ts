@@ -26,9 +26,9 @@ import type { RuntimeMethod } from '../internal/contract'
 import type { ErasedWidgetMethodDefinition } from '../plugin'
 import type { RuntimeContext } from './context'
 import type { BuildResultDiagnostic, Execution, ExecutionParams } from './execution'
-import { createTrackedSubscription, endInvocationBatch, noteDiagnosticsRead, runRuntimeOperation, startInvocationBatch } from './adapter'
+import { createTrackedSubscription, endInvocationBatch, hostCall, noteDiagnosticsRead, runRuntimeOperation, startInvocationBatch } from './adapter'
 import { createOperationCollector } from './collector'
-import { callbackScope } from './context'
+import { callbackScope, declaredInvocation } from './context'
 import { buildDefaultMethodArgsDiagnostic, buildMethodArgsDiagnostic, buildMethodResultDiagnostic, freezeDiagnosticSnapshot } from './diagnostics'
 import { commitExecutionDiagnostics, createExecution, execute } from './execution'
 import { assertSyncValue } from './sync'
@@ -107,6 +107,10 @@ function createPublicMethod(m: MethodCell): RuntimeMethod<(...args: readonly unk
 
 	// The rest parameter is the one fresh `args` array of the invocation: it is handed on as is.
 	const callable = ((...args: readonly unknown[]) => {
+		if (declaredInvocation.isNext)
+			declaredInvocation.isNext = false
+		else if (hostCall.evaluating !== 0 && m.context.isUsedByClosure === false)
+			m.context.isUsedByClosure = true
 		m.context.assertActive()
 		return m.context.watchers === null
 			? runRuntimeOperation(invokeWithinOperation, args)

@@ -23,7 +23,7 @@ import type { PrimitiveRegistryEntry } from './deps'
 import type { WatcherPrimitive } from './watchers'
 import { readCompiledBlueprint } from '../internal/contract'
 import { readWidgetPluginDefinition } from '../plugin'
-import { endInvocationBatch, runRuntimeWrite, startInvocationBatch } from './adapter'
+import { endInvocationBatch, hostCall, runRuntimeWrite, startInvocationBatch } from './adapter'
 import { createRuntimeAggregate } from './aggregate'
 import { buildBlueprintView } from './blueprint-view'
 import { callbackScope, createRuntimeContext } from './context'
@@ -54,7 +54,7 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 	blueprint: ValidWidgetSystemBlueprint<Plugins>,
 ): WidgetSystemRuntime<Plugins> {
 	const compiled: CompiledBlueprint<Plugins> = readCompiledBlueprint(blueprint)
-	const context = createRuntimeContext()
+	const context = createRuntimeContext(hostCall.evaluating !== 0)
 	// A real restricted facade, not the full Blueprint object: `compute`/`execute` must not be able to
 	// reach `createRuntime`/`recompile`/`diagnostics`/`system`/`source` through JS/`any`.
 	const blueprintView = buildBlueprintView(blueprint)

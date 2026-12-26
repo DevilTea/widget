@@ -391,6 +391,37 @@ describe('an effect of the host that reads deep in a recursion', () => {
 		}
 	}
 
+	it.each([true, false])('leaves no value that a Property made of an overflow to another effect (the one that reads deep first: %s)', (isDeepFirst) => {
+		const { widget } = createHost(['input'], {
+			first: [['input'], read => read('input')],
+			// Both overflow before they read anything.
+			low: [['input'], (read) => {
+				if (control.deep)
+					throw engineOverflow
+				return read('input')
+			}],
+			shown: [['input', 'low'], (read) => {
+				if (control.deep)
+					throw engineOverflow
+				return `${read('input')}:${readOr('caught', () => ({ value: read('low') }))}`
+			}],
+		})
+		const readBothDeep = (): void => {
+			widget.properties.first.get()
+			readDeep(() => widget.properties.shown.get())
+			readDeep(() => widget.properties.low.get())
+		}
+		const seen: unknown[] = []
+		const observe = (): void => void seen.push(readOr('overflow', () => widget.properties.shown.get()))
+		for (const run of isDeepFirst ? [readBothDeep, observe] : [observe, readBothDeep])
+			effect(run)
+		for (const input of [1, 2, 3]) {
+			widget.state.input.set(input)
+			expect([seen.at(-1), widget.properties.shown.get().value])
+				.toEqual([`${input}:${input}`, `${input}:${input}`])
+		}
+	})
+
 	it('comes to an end when it writes, and nothing but the Property that overflows depends on one that has recovered', () => {
 		let computes = 0
 		const deepening = (input: number): number => {
@@ -506,6 +537,82 @@ describe('a long chain of Properties that pass an overflow on', () => {
 			widget.state.input.set(input)
 		expect(runs)
 			.toBe(1)
+	})
+
+	it('does not run an effect that reads several such chains and writes a State, without an end', () => {
+		const caught = (read: Read, name: string) => readOr('caught', () => ({ value: read(name) }))
+		const other = Object.fromEntries(Object.entries(chainOf(12))
+			.slice(1, -1)
+			.map(([name]) => {
+				const below = name === 'c1' ? 'c0' : `d${Number(name.slice(1)) - 1}`
+				return [`d${name.slice(1)}`, [[below], (read: Read) => read(below)]] as const
+			}))
+		const { widget } = createHost(['input', 'log'], {
+			...chainOf(12),
+			...other,
+			both: [['d12', 'shown'], read => `${caught(read, 'd12')} ${read('shown')}`],
+		})
+		let runs = 0
+		widget.properties.both.subscribe(() => {
+			if (++runs <= 100)
+				widget.state.log.set(runs)
+		})
+		effect(() => void readOr(null, () => widget.properties.d12.get()))
+		for (const input of [1, 2, 3])
+			widget.state.input.set(input)
+		expect(runs)
+			.toBe(0)
+	})
+
+	it('does not run an effect that reads very many such chains and writes a State, without an end', () => {
+		const LENGTH = 13
+		const chains = Array.from({ length: 300 }, (_, chain) => chain)
+		const { widget } = createHost(['input', 'log'], {
+			...Object.fromEntries(chains.flatMap(chain => Array.from({ length: LENGTH + 1 }, (_, index) => [
+				`c${chain}-${index}`,
+				index === 0
+					? [['input'], (read: Read) => {
+							read('input')
+							throw engineOverflow
+						}]
+					: [['input', `c${chain}-${index - 1}`], (read: Read) => {
+							read('input')
+							return read(`c${chain}-${index - 1}`)
+						}],
+			] as const))) as Parameters<typeof createHost>[1],
+			shown: [chains.map(chain => `c${chain}-${LENGTH}`), read => chains.map(chain => readOr('caught', () => ({ value: read(`c${chain}-${LENGTH}`) }))).length],
+			above: [['shown'], read => `${read('shown')}`],
+		})
+		let runs = 0
+		effect(() => {
+			widget.properties.above.get()
+			if (++runs > 100)
+				throw new Error('The effect runs without an end.')
+			widget.state.log.set(runs)
+		})
+		effect(() => void widget.properties.above.get())
+		for (const input of [1, 2])
+			widget.state.input.set(input)
+		expect(runs)
+			.toBe(1)
+	})
+
+	it.each([11, 12, 13, 24, 25])('lets a subscriber above it hear of the next value (%i Properties)', (length) => {
+		const { widget } = createHost(['input'], {
+			...chainOf(length),
+			c0: [['input'], (read) => {
+				if (read('input') === 1)
+					throw engineOverflow
+				return read('input')
+			}],
+		})
+		const heard: unknown[] = []
+		widget.properties.shown.get()
+		widget.properties.shown.subscribe(({ value }: { value: unknown }) => void heard.push(value))
+		for (const input of [1, 3, 1, 4])
+			widget.state.input.set(input)
+		expect(heard)
+			.toEqual(['caught', 3, 'caught', 4])
 	})
 
 	it.each([5, 12, 13, 40, 200])('does not run an effect again that reads it between its writes (%i Properties)', (length) => {
@@ -1330,6 +1437,26 @@ describe('a write of a signal of the host', () => {
 	})
 })
 
+it.each(['a subscriber', 'another effect'])('is told of later writes when %s wrote another State during its own first run', (kind) => {
+	const { widget } = createHost(['item', 'note'], { view: [['item', 'note'], read => `${read('item')}/${read('note')}`] })
+	const { item, note } = widget.state
+	if (kind === 'a subscriber')
+		item.subscribe((value: unknown) => void note.set(value))
+	else
+		effect(() => void note.set(item.get()))
+	const seen: unknown[] = []
+	effect(() => {
+		seen.push(widget.properties.view.get().value)
+		if (seen.length === 1)
+			item.set(1)
+	})
+	for (const value of [2, 3, 4]) {
+		item.set(value)
+		expect(seen.at(-1))
+			.toBe(`${value}/${value}`)
+	}
+})
+
 setIsolatedErrorHandler(() => {})
 
 /** Work that grew with the square of the size took minutes at these sizes, so the time limit of the test finds it. */
@@ -1375,8 +1502,8 @@ describe('the cost for effects and computeds of the host', () => {
 	})
 
 	it('grows with the number of States that are written after an effect has written, not with that times what the effect reads', () => {
-		const length = 20_000
-		const states = Array.from({ length: 40_000 }, (_, index) => `s${index}`)
+		const length = 10_000
+		const states = Array.from({ length: 20_000 }, (_, index) => `s${index}`)
 		const { runtime, widget } = createHost(['input', 'log', ...states], Object.fromEntries(Array.from({ length }, (_, index) => {
 			const below = index === 0 ? 'input' : `p${index - 1}`
 			return [`p${index}`, [[below, states[index]!], (read: Read) => read(below) + read(states[index]!)]] as const
@@ -1390,11 +1517,12 @@ describe('the cost for effects and computeds of the host', () => {
 		})
 		const stop = widget.state.log.subscribe(() => {
 			stop()
-			runtime.loadState({ host: Object.fromEntries(states.map(name => [name, 1])) })
+			for (let value = 1; value <= 8; value++)
+				runtime.loadState({ host: Object.fromEntries(states.map(name => [name, value])) })
 		})
 		widget.state.input.set(1)
 		expect([last.get().value, writes])
-			.toEqual([1 + length, 3])
+			.toEqual([1 + 8 * length, 3])
 	})
 
 	it('grows with the number of States that an effect writes, not with that times what is above an overflow', () => {

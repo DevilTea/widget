@@ -412,7 +412,7 @@ describe('dispose() emits no final value/diagnostic notification', () => {
 	})
 
 	it('runtime context disposal invokes the raw effect disposer for an aggregate subscription', () => {
-		const context = createRuntimeContext()
+		const context = createRuntimeContext(false)
 		let registrationCalls = 0
 		let rawDisposalCalls = 0
 		const registerSubscription = context.registerSubscription.bind(context)

@@ -128,9 +128,13 @@ function keepReadersInReach(): void {
 	const previous = hostCall.writer as AlienNode | undefined
 	// Of the effects that ran, only that one can have been running at its write; it is quicker to go down from there.
 	if (!hostCall.rereadInEffect && previous !== undefined && (previous.flags & ALIEN_MUTABLE) === 0) {
-		// Once is enough: what this write passes through leads to that effect, which then waits to run again.
-		hostCall.written = null
-		keepInReach(previous)
+		// Once is enough until something is evaluated: what this write passes through leads to that effect. An effect that is still
+		// running is not told by it, so `written` stays for the end of the operation.
+		if (hostCall.keptFor !== previous || hostCall.keptVersion !== currentVersion()) {
+			hostCall.keptFor = previous
+			hostCall.keptVersion = currentVersion()
+			keepInReach(previous)
+		}
 		return
 	}
 	const marked = hostCall.rereadInEffect && reread !== null ? new Set(reread) : null
@@ -428,7 +432,8 @@ export function markAbove(node: object): void {
 /**
  * Called before a `compute` reads the Property of `top`, which is marked for a check, in an operation of its own. When
  * something below it is the evaluation in progress, alien-signals takes that for unchanged, and `top` with it for good. So
- * what reads it is evaluated again. It goes through what the check does, so it takes no longer.
+ * what reads it is evaluated again. This goes through everything stale below `top`, where the check stops at the first change:
+ * only for a Runtime that is used by closure (`RuntimeContext.isUsedByClosure`), since a chain of such reads would pay for each.
  */
 export function markAboveEvaluating(top: object): void {
 	const seen = new Set<AlienNode>()
