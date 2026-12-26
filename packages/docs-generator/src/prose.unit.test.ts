@@ -216,6 +216,57 @@ describe('applyPluginDocs: the places of a named type', () => {
 		}
 	})
 
+	it('gives the entry the docs of two configs that say the same, one of them by a `ref`', () => {
+		const shapes = { Shelf: object(['cell', ref('Cell')]), Cell: object(['id', string()]) }
+		const id = { id: { description: 'The id.' } }
+		const spec = (type: string, cell: DocsNode): PluginSpec => ({ type, raw: object(['shelf', ref('Shelf')]), docs: { fields: { shelf: { description: 'The shelf.', fields: { cell: { description: 'The cell.', ...cell } } } } }, types: { Cell: { description: 'A cell.', fields: id } } })
+		const [byRef, inline] = [spec('ByRef', { ref: 'Cell' }), spec('Inline', { fields: id })]
+		for (const order of [[byRef, inline], [inline, byRef]]) {
+			const ir = applied(order, shapes)
+			expect([ir.docsIssues, (ir.types.Shelf!.shape as Extract<Shape, { kind: 'object' }>).properties[0]!.doc.summary, JSON.stringify(ir)
+				.includes('copyOf')])
+				.toEqual([[], 'The cell.', false])
+		}
+	})
+
+	it.each(['array', 'record'] as const)('applies type docs that are referred to only inside an %s of a type that another place documents', (kind) => {
+		const inside = kind === 'array' ? 'items' : 'values'
+		const shapes = {
+			Shelf: object(['cells', kind === 'array' ? { kind, items: ref('Cell') } : { kind, value: ref('Cell') }]),
+			Cell: object(['id', string()]),
+		}
+		const id = { id: { description: 'The id.' } }
+		const spec = (type: string, cell: DocsNode): PluginSpec => ({ type, raw: object(), docs: {}, state: { shape: ref('Shelf'), docs: { description: 'The shelf.', fields: { cells: { description: 'The cells.', [inside]: cell } } } }, types: { Cell: { description: 'A cell.', fields: id } } })
+		const [byRef, inline] = [spec('ByRef', { ref: 'Cell' }), spec('Inline', { fields: id })]
+		for (const order of [[byRef, inline], [inline, byRef]]) {
+			const ir = applied(order, shapes)
+			expect([ir.docsIssues, ir.types.Cell!.doc.summary])
+				.toEqual([[], 'A cell.'])
+		}
+	})
+
+	it('applies type docs that only those of a union refer to, which the types do not name', () => {
+		const shapes = {
+			Page: object(['intro', { kind: 'union', members: [ref('Text'), ref('Image')] }]),
+			Text: object(['text', string()], ['author', ref('Author')]),
+			Image: object(['source', string()]),
+			Author: object(['name', string()]),
+		}
+		const text = { text: { description: 'The text.' }, source: { description: 'The source.' } }
+		const typeDocs: Record<string, DocsNode> = {
+			Block: { description: 'A block.', fields: { ...text, author: { description: 'The author.', ref: 'Author' } } },
+			Author: { description: 'A person who writes.', fields: { name: { description: 'The name.' } } },
+		}
+		const page = (intro: DocsNode): PluginSpec['state'] => ({ shape: ref('Page'), docs: { description: 'The page.', fields: { intro: { description: 'The intro.', ...intro } } } })
+		const byRef: PluginSpec = { type: 'ByRef', raw: object(), docs: {}, state: page({ ref: 'Block' }), types: typeDocs }
+		const inline: PluginSpec = { type: 'Inline', raw: object(), docs: {}, state: page({ fields: { ...text, author: { description: 'The author.', fields: { name: { description: 'The name.' } } } } }) }
+		for (const order of [[byRef, inline], [inline, byRef]]) {
+			const ir = applied(order, shapes)
+			expect([ir.docsIssues, ir.types.Author!.doc.summary])
+				.toEqual([[], 'A person who writes.'])
+		}
+	})
+
 	it('copies a type in the docs of a State value\'s named type, whose entry the outputs show', () => {
 		// Sel's State `value: X` documents `X.y` (a `Y`) in its own words; `Y` is documented differently at Form's config.
 		const shapes = { X: object(['y', ref('Y')]), Y: object(['a', string()]) }
@@ -309,6 +360,31 @@ describe('applyPluginDocs: one documentation for several types at a place', () =
 		const rows: DocsNode = { fields: { rows: { description: 'The rows.', items: { ref: 'Row' } } } }
 		expect(issuesOf(ref('Tree'), rows, types, { Row: { description: 'A row.', fields: { tree: { description: 'The tree.', ...rows } } } }))
 			.toEqual([])
+	})
+
+	it('documents a recursive member of a union in the same words as its own type docs, which leave out what only another member has', () => {
+		const next = (name: string): DocsNode => ({ description: 'The next.', ref: name })
+		const list = (items: Shape, kind: 'items' | 'values'): Shape => kind === 'items' ? array(items) : record(items)
+		for (const kind of ['items', 'values'] as const) {
+			for (const inside of [{ ref: 'Tag' }, { fields: { id: { description: 'The id.' } } }] as DocsNode[]) {
+				const types = {
+					Tag: object(['id', string()]),
+					Leaf: object(['tags', list(string(), kind)], ['next', ref('Leaf'), true]),
+					Branch: object(['tags', list(ref('Tag'), kind)], ['next', ref('Entry'), true]),
+					Entry: union(ref('Leaf'), ref('Branch')),
+				}
+				const typeDocs: Record<string, DocsNode> = {
+					Tag: { description: 'A tag.', fields: { id: { description: 'The id.' } } },
+					Leaf: { description: 'A leaf.', fields: { tags: { description: 'The tags.' }, next: next('Leaf') } },
+					Entry: { description: 'An entry.', fields: { tags: { description: 'The tags.', [kind]: inside }, next: next('Entry') } },
+				}
+				const place = (name: string): PluginSpec => ({ type: `Of${name}`, raw: object(), docs: {}, state: { shape: ref(name), docs: { description: 'The value.', ref: name } }, types: typeDocs })
+				for (const order of [['Leaf', 'Entry'], ['Entry', 'Leaf']]) {
+					expect([kind, inside, order, applied(order.map(place), types).docsIssues])
+						.toEqual([kind, inside, order, []])
+				}
+			}
+		}
 	})
 
 	it('documents a recursive member of a union beside a place of its own', () => {

@@ -232,7 +232,8 @@ function createDocsIds(): DocsIds {
  */
 type LateDocs = ReadonlyMap<string, readonly Candidate[]>
 
-const MAX_LATE_ROUNDS = 16
+/** Joined docs can grow by a level in each round, in all of their fields. */
+const MAX_LATE_ROUNDS = 2
 
 export function applyPluginDocs(ir: SystemIr, runtime: RuntimeFacts): void {
 	// The first pass finds the named types that a `ref` documents with their own type docs; the second applies with those
@@ -242,19 +243,27 @@ export function applyPluginDocs(ir: SystemIr, runtime: RuntimeFacts): void {
 	let known = new Set<string>()
 	const unlistedUnions = new Map<string, Set<string>>()
 	const countUnlisted = (): number => [...unlistedUnions.values()].reduce((sum, names) => sum + names.size, 0)
-	// Also repeated while other docs of a recursive type are found after its entry was chosen. What an entry says can change
-	// what the docs of others reach, so that is not certain to end by itself.
-	let late: LateDocs = new Map()
+	// Also repeated while docs of a recursive type that say more than its entry are found after that was chosen. What an entry
+	// says can change what the docs of others reach, so that is not certain to end by itself.
+	const late = new Map<string, Candidate[]>()
+	const knownLate = new Set<string>()
 	const ids = createDocsIds()
-	const keyOf = (docs: LateDocs): string => JSON.stringify([...docs].map(([name, list]) => [name, ...new Set(list.map(({ node, site }) => `${ids.nestedIdOf(node)} ${where(site)}`))].sort())
-		.sort())
 	for (let rounds = 0; ; rounds++) {
 		const count = countUnlisted()
 		const result = applyOnce(ir, runtime, known, unlistedUnions, late, ids)
-		if ([...result.reached].every(name => known.has(name)) && countUnlisted() === count && (rounds >= MAX_LATE_ROUNDS || keyOf(result.late) === keyOf(late)))
+		const isSettled = [...result.reached].every(name => known.has(name)) && countUnlisted() === count
+		const found = rounds >= MAX_LATE_ROUNDS
+			? []
+			: [...result.late].flatMap(([name, list]) => list.map(candidate => ({ name, candidate, key: `${name} ${ids.nestedIdOf(candidate.node)}` })))
+					.filter(({ key }) => !knownLate.has(key))
+		if (isSettled && found.length === 0)
 			return
 		known = new Set([...known, ...result.reached])
-		late = result.late
+		for (const { name, candidate, key } of found) {
+			if (!knownLate.has(key))
+				late.set(name, [...late.get(name) ?? [], candidate])
+			knownLate.add(key)
+		}
 	}
 }
 
@@ -291,7 +300,7 @@ function memberReferences(ir: SystemIr): Set<Shape> {
 
 /**
  * One application of `plugin.docs`; returns the named types a `ref` `reached` with type docs of their own name, and the
- * docs that came too `late` for the entry of a recursive type (`lateBefore`: those of the pass before).
+ * docs that came too `late` for the entry of a recursive type and say more than it (`lateBefore`: those of the passes before).
  *
  * `unlistedUnions`: the names of type docs that stand where the types list several named types and that no type here has,
  * each with those types: the docs of a union that the types do not name (see `checkFieldNames`, which adds to it).
@@ -427,14 +436,16 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 		readonly values: Shape | null
 	}
 	const references = new Map<string, Shape>()
-	/** The value as extracted: a copy of a named type (see `resolve`) is that type, always as the same object. */
+	/** The type of that name as a value, always as the same object. */
+	const referenceTo = (name: string): Shape => {
+		const reference = references.get(name) ?? { kind: 'ref', name }
+		references.set(name, reference)
+		return reference
+	}
+	/** The value as extracted: a copy of a named type (see `resolve`) is that type. */
 	const asExtracted = (shape: Shape): Shape => {
-		if (shape.kind !== 'ref' && 'copyOf' in shape && shape.copyOf !== undefined) {
-			const name = shape.copyOf
-			const reference = references.get(name) ?? { kind: 'ref', name }
-			references.set(name, reference)
-			return reference
-		}
+		if (shape.kind !== 'ref' && 'copyOf' in shape && shape.copyOf !== undefined)
+			return referenceTo(shape.copyOf)
 		return shape.kind === 'union' ? { ...shape, members: shape.members.map(asExtracted) } : shape
 	}
 	const partsAt = (shape: Shape): Parts => {
@@ -500,6 +511,16 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 			seen.add(member.name)
 			return hasObject(ir.types[member.name]!.shape, seen)
 		})
+
+	/** Whether a named type is an object, a list or a dictionary, or has one among its members: docs can say something about its parts. */
+	const canHaveNested = (member: Extract<Shape, { kind: 'ref' }>, seen: Set<string> = new Set()): boolean => {
+		const type = ir.types[member.name]
+		if (type === undefined || seen.has(member.name))
+			return false
+		seen.add(member.name)
+		return unnamedAt(type.shape).length > 0 || membersOf(type.shape)
+			.some(inner => inner.kind === 'ref' && canHaveNested(inner, seen))
+	}
 
 	/** Per union, the named types that it lists, as extracted: later one of them can be a copy (see `resolve`). */
 	const listedIn = new Map(Object.entries(ir.types)
@@ -618,12 +639,12 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 				.filter((member): member is Extract<Shape, { kind: 'ref' }> => member.kind === 'ref')
 			if (named.some(member => member.name === node.ref) || (partial && isUnionOf(node.ref, named)))
 				return
-			const objects = named.filter(member => hasObject(member))
+			const objects = named.filter(member => canHaveNested(member))
 			// Where docs are about one of several types, those of a union say something about two at least.
 			const isAbout = (member: Shape): boolean => !partial || !saysNothing(projected(typeDocs!, member))
 			const isUnlisted = typeDocs !== undefined && ir.types[node.ref] === undefined && objects.length > 0
 				&& new Set([...objects.filter(isAbout)
-					.map(member => member.name), ...unnamed.filter(member => hasObject(member) && isAbout(member))]).size > 1
+					.map(member => member.name), ...unnamed.filter(isAbout)]).size > 1
 			if (isUnlisted)
 				unlistedUnions.set(node.ref, new Set([...unlistedUnions.get(node.ref) ?? [], ...objects.map(member => member.name)]))
 			// Of one of several types: `apply` cannot tell a wrong name from that of another one.
@@ -632,7 +653,11 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 					.join(' and ')}: the type docs name is the type's $defs entry, so it must be the type's name.`)
 			}
 			const known = entered.get(node.ref) ?? new Set()
-			const checked = isUnlisted ? [...unnamed, ...objects] : unnamed
+			// Those of a type that is elsewhere can stand where members of it are written out, and are about all of them there.
+			const isElsewhere = ir.types[node.ref] !== undefined && objects.length > 0
+			const checked: Shape[] = isUnlisted || isElsewhere ? [...unnamed, ...objects] : unnamed
+			if (isElsewhere)
+				checked.push(referenceTo(node.ref))
 			if (typeDocs === undefined || checked.every(member => known.has(member)))
 				return
 			entered.set(node.ref, new Set([...known, ...checked]))
@@ -938,6 +963,12 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 			}
 			checkFieldNames(entry, others, at, plugin, partial)
 			entries.push({ entry, at, position })
+			// Joined with an entry that writes its docs in place, no `ref` is left that would give the type its description.
+			const typeDocs = entry.ref === undefined ? undefined : plugin.types[entry.ref]
+			if (typeof typeDocs?.description === 'string' && namesIn(valueOf(position))
+				.includes(entry.ref!)) {
+				addCandidate(entry.ref!, { description: typeDocs.description, node: {}, site: { plugin: at.plugin, path: `types.${entry.ref}` }, docs: plugin, waived: false, checkKeys: false, typeDocs: null })
+			}
 		}
 		for (const position of positions.slice(lead)) {
 			const own = entries.filter(entry => entry.position === position)
@@ -1143,11 +1174,13 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 	 */
 	const covers = (name: string, entry: Candidate, candidate: Candidate): boolean => {
 		const compared = new Set<string>()
-		const says = (one: DocsNode | null | undefined, other: DocsNode | null | undefined, shape: Shape | null): boolean => {
-			if (other === null || other === undefined || (one !== null && one !== undefined && one.ref !== undefined && one.ref === other.ref))
+		const nothing: DocsNode = {}
+		// Docs that are missing in one say all that the other's do when those are only about another member (the items of a list
+		// of objects, beside one of strings).
+		const says = (own: DocsNode | null | undefined, other: DocsNode | null | undefined, shape: Shape | null): boolean => {
+			const one = own ?? nothing
+			if (other === null || other === undefined || (one.ref !== undefined && one.ref === other.ref))
 				return true
-			if (one === null || one === undefined)
-				return false
 			// Each pair is compared once: types can refer to themselves, and joined docs hold one node in many places.
 			const pair = `${idOf(one)} ${idOf(other)} ${shape === null ? '' : shapeKeyOf(shape)}`
 			if (compared.has(pair))
@@ -1238,7 +1271,7 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 		const inline = complete.length > 0 || nested.length === 0
 			? complete
 			: [mergeOf(nested)]
-		const agreed = inline.every(candidate => nestedIdOf(candidate.node) === nestedIdOf(inline[0]!.node))
+		const agreed = inline.every(candidate => nestedIdOf(candidate.node) === nestedIdOf(inline[0]!.node) || (covers(name, inline[0]!, candidate) && covers(name, candidate, inline[0]!)))
 		const isShared = list.some(candidate => candidate.typeDocs !== null) || recursive.has(name)
 		// A place that cannot hold a copy (a State, Property, Method or Event) is the entry, and the others are compared with it.
 		const fixed = nested.filter(candidate => !copyable(candidate))
@@ -1264,7 +1297,8 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 	}
 	const lateDocs = new Map<string, Candidate[]>()
 	for (const [name, candidate] of late) {
-		if (recursive.has(name) && candidate.typeDocs === null && hasNested(candidate))
+		const entry = chosen.get(name)
+		if (recursive.has(name) && candidate.typeDocs === null && hasNested(candidate) && (entry === undefined || !covers(name, entry, candidate)))
 			lateDocs.set(name, [...lateDocs.get(name) ?? [], { ...candidate, description: undefined, at: undefined }])
 	}
 	// The type's own description, once every place is known: from its type docs, or from a place that holds the type.
@@ -1295,6 +1329,10 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 			if (type !== undefined && plugin.types[ref] !== undefined) {
 				reachedTypeDocs.add(ref)
 				reachTypeDocs(plugin.types[ref], type, plugin)
+			}
+			// Those of a union that the types there do not name.
+			else {
+				reachTypeDocs(plugin.types[ref], shape, plugin)
 			}
 			return
 		}

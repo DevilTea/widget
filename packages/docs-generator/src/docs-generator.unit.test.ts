@@ -1262,6 +1262,61 @@ describe('types from elsewhere', () => {
 			}
 		}, 120_000)
 
+		it('of a recursive type that write out several of its fields come to an end, and are named by a path that they have', () => {
+			const either = 'Text | Group | null'
+			const types = [`interface Text { text: string, next: ${either}, prev: ${either}, down: ${either} }`, `interface Group { title: string, next: ${either}, prev: ${either}, down: ${either} }`]
+			const node = { ref: 'Node' }
+			const fields = (below: object) => ({ text: text('The text.'), title: text('The title.'), next: { ...text('Next.'), ...below }, prev: { ...text('Before.'), ...below }, down: { ...text('Below.'), ...below } })
+			const other = [{ type: 'Other', docs: { description: 'Another one.', config: null, slots: null, state: null, properties: null, methods: null, watchers: null, reasons: null, types: {}, events: { opened: { description: 'An Event.', payload: [{ ...text('It.'), fields: { ...fields({}), text: text('Other words.') } }] } } } }]
+			for (const below of [{ fields: fields(node) }, node]) {
+				const typeDocs = { Node: { description: 'A node.', fields: fields(below) } }
+				const ir = extractInterfaces('{ events: { opened: [] | [node: Text | Group] } }', types)
+				expect(document(ir, {}, { opened: [{ ...text('It.'), ...node }] }, typeDocs).problems)
+					.toEqual([])
+				ir.plugins.push({ ...structuredClone(ir.plugins[0]!), type: 'Other' })
+				const { problems } = document(ir, {}, { opened: [{ ...text('It.'), ...node }] }, typeDocs, null, null, other)
+				expect(problems.length)
+					.toBeGreaterThan(0)
+				expect(problems.filter(problem => /(?:\.fields\.\w+){4}/.test(problem)))
+					.toEqual([])
+			}
+		}, 120_000)
+
+		it('of a union are checked in the same way whether its type is elsewhere or not, and beside a list or a dictionary of texts', () => {
+			const types = ['interface Text { text: string }', 'interface Picture { url: string }', 'type Block = Text | Picture | { divider: boolean }', 'type Names = string[]', 'interface Part { body: Text }', 'interface Panel { body: { main: Text } }', 'type Item = Part | Panel']
+			const problemsOf = (members: string, typeDocs: Record<string, object>, docs: Record<string, object>) => document(extractInterfaces(`{ properties: { ${members} } }`, types), {}, {}, typeDocs, docs).problems
+			const block = { ...text('It.'), ref: 'Block' }
+			const typeDocs = { Block: { description: 'A block.', fields: { text: text('The text.'), url: text('The url.'), divider: text('Whether it divides.') } } }
+			const written = 'out: Text | Picture | { divider: boolean }'
+			expect([problemsOf(written, typeDocs, { out: block }), problemsOf(`${written}, block: Block`, typeDocs, { out: block, block })])
+				.toEqual([[], []])
+			const body = { ...text('What it holds.') }
+			const main = { ...text('The main one.'), fields: { text: text('The text.') } }
+			const below = { Body: { description: 'A body.', fields: { text: text('The text.'), main } }, Item: { description: 'An item.', fields: { body: { ...body, ref: 'Body' } } } }
+			const inline = { ...text('It.'), fields: { body: { ...body, fields: { text: text('The text.'), main } } } }
+			const item = { ...text('It.'), ref: 'Item' }
+			for (const [members, docs] of [['a: Part | Panel, b: Item', { a: item, b: inline }], ['b: Item, a: Part | Panel', { b: inline, a: item }]] as const) {
+				expect(problemsOf(members, below, docs))
+					.toEqual([])
+			}
+			for (const type of ['Text | string[]', 'Text | Record<string, string>', 'Text | Names']) {
+				const cells = (...names: string[]) => ({ Cells: { description: 'Cells.', fields: Object.fromEntries(names.map(name => [name, text('A field.')])) } })
+				expect([type, problemsOf(`cell: ${type}`, cells('text'), { cell: { ...text('It.'), ref: 'Cells' } }), problemsOf(`cell: ${type}`, cells('text', 'wide'), { cell: { ...text('It.'), ref: 'Cells' } })])
+					.toEqual([type, [], ['name-mismatch types.Cells.fields.wide']])
+			}
+		}, 120_000)
+
+		it('named by one entry of a rest parameter describe the type also when another entry writes its docs in place', () => {
+			const ir = extractInterfaces('{ methods: { add: (...rows: Row[]) => void } }', types)
+			const byRef = { ...text('The first.'), ref: 'Row' }
+			const inline = { ...text('More.'), fields: { id: text('The id.') } }
+			for (const params of [[byRef], [byRef, inline], [inline, byRef]]) {
+				const { copy, problems } = document(ir, { add: { params, returns: { description: 'Nothing.' } } }, {}, { Row: row('A row of it.') })
+				expect([problems.filter(problem => !problem.includes('returns')), copy.types.Row!.doc.summary])
+					.toEqual([[], 'A row of it.'])
+			}
+		}, 120_000)
+
 		it('refer to the type docs of a union below a type that another place documents in its own words', () => {
 			const ir = extractInterfaces('{ config: { raw: { card: Card, section: Section }, resolved: {} } }', ['interface Text { text: string }', 'interface Picture { url: string }', 'type Media = Text | Picture', 'interface Card { media: Media }', 'interface Panel { title: Text }', 'type Item = Card | Panel', 'interface Part { item: Item }', 'interface Section { part: Part }'])
 			const fields = { text: text('The text.'), url: text('The url.') }
