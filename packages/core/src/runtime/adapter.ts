@@ -31,6 +31,7 @@
 import type { ExecutionResult } from '../execution-result'
 import type { RuntimeContext } from './context'
 import type { ThrownProperty } from './overflow'
+import type { StatePrimitive } from './state'
 import { effect, endBatch, getActiveSub, getBatchDepth, setActiveSub, signal, startBatch } from 'alien-signals'
 import { WidgetSystemRuntimeReentrancyError } from '../diagnostic'
 import { jsonEqual } from '../json'
@@ -262,6 +263,9 @@ let isReleaseDeferred = false
 
 /** Closes the levels of {@link unclosedBatchDepth}. */
 function closeForgottenBatches(): void {
+	// Another computed that the same flush evaluates: that is not over yet.
+	if (isReleaseDeferred && isStillEvaluated())
+		return
 	entryBatchDepth = unclosedBatchDepth
 	unclosedBatchDepth = -1
 	isReleaseDeferred = false
@@ -368,8 +372,8 @@ export const MAX_WAITING_DELIVERIES = 300_000
  * `unheard` lists the Runtimes that the call wrote and in which an evaluation overflowed since (a list through
  * `nextUnheard`, see {@link retryUnheard}), `hasNewUnheard` says whether that happened since the last marking, `evaluateAgain` is the function of `./property`
  * that {@link retryUnheard} uses, set with `unheard` (importing it there would be circular), `recovered` the Properties of {@link tellOfRecovered}, and `reread` those whose
- * overflow a read evaluated again, which marks what depends on them (see {@link keepAboveInReach}; `rereadInEffect`: while an effect ran). `hasLeftover`
- * says whether one of them has something for {@link releaseLeftovers}: one flag for both, since every outermost operation
+ * overflow a read evaluated again, which marks what depends on them (see {@link keepAboveInReach}; `rereadInEffect`: while an effect ran), as do the States `written` by an effect or a computed of the host. `hasLeftover`
+ * says whether one of them has something for {@link releaseLeftovers}: one flag for all, since every outermost operation
  * tests it.
  */
 export const hostCall = {
@@ -392,6 +396,7 @@ export const hostCall = {
 	recovered: null as ThrownProperty[] | null,
 	reread: null as ThrownProperty[] | null,
 	rereadInEffect: false,
+	written: null as Set<StatePrimitive> | null,
 }
 
 /**
@@ -581,7 +586,15 @@ function closeDeferredBatch(): void {
 }
 
 /** The effect that finishes a flush for {@link deferRelease}, and the signal that queues it. */
-const closer = { signal: null as { (): number, (value: number): void } | null, runs: 0 }
+const closer = { signal: null as { (): number, (value: number): void } | null, node: null as AlienNode | null, runs: 0 }
+
+/**
+ * Whether the operation is part of a computed as well, in the flush for which the release was deferred, so that it stays
+ * deferred. One that ended early has given its queued effects `Watching` back.
+ */
+function isStillEvaluated(): boolean {
+	return (closer.node!.flags & ALIEN_WATCHING) === 0 && ((runningReader()?.flags ?? 0) & ALIEN_MUTABLE) !== 0
+}
 
 /**
  * Leaves the batch open until the end of the flush in progress, where an effect of Core's own closes it. If that flush does
@@ -597,6 +610,7 @@ function deferRelease(isOpen: boolean): void {
 		if (closer.signal === null) {
 			const queue = closer.signal = signal(0)
 			effect(() => {
+				closer.node = getActiveSub() as AlienNode
 				if (queue() !== 0)
 					readUntracked(closeDeferredBatch)
 			})
@@ -652,11 +666,11 @@ function releaseLeftovers(): void {
 		}
 		closeBatches()
 	}
-	if (marked) {
+	const { written } = hostCall
+	hostCall.written = null
+	if (marked || written !== null) {
 		try {
-			keepAboveInReach(marked)
-			if (reader !== undefined)
-				keepInReach(reader)
+			keepAboveInReach(marked ?? null, written)
 		}
 		catch {
 			// No stack left for that either.
@@ -1239,13 +1253,52 @@ function keepInReach(node: AlienNode): void {
 /** What a diagnostic holds of the plugin's own values, which are compared by identity, like the value of a result. */
 const PLUGIN_VALUES = new Set(['result', 'received', 'candidate', 'args'])
 
-function isSameDiagnostic(diagnostic: object, last: object): boolean {
+interface DiagnosticRecord {
+	readonly cause?: DiagnosticRecord
+}
+
+/**
+ * The diagnostics compared in the host call `number`, each with the one it was compared with and the answer. Every Property
+ * of a failing chain can have a subscriber, and the causes of its diagnostic are those of the Properties below it.
+ */
+const compared = { number: 0, answers: new WeakMap<DiagnosticRecord, { readonly last: DiagnosticRecord, readonly isSame: boolean }>() }
+
+/** Whether two diagnostics are equal. As long as the chain of their causes is, so in a loop (see `deepFreezeDiagnostic` in `./diagnostics`). */
+function isSameDiagnostic(diagnostic: DiagnosticRecord, last: DiagnosticRecord): boolean {
+	if (compared.number !== hostCall.number) {
+		compared.number = hostCall.number
+		compared.answers = new WeakMap()
+	}
+	const pairs: [DiagnosticRecord, DiagnosticRecord][] = []
+	let isSame = true
+	let current: DiagnosticRecord | undefined = diagnostic
+	let other: DiagnosticRecord | undefined = last
+	while (isSame && current !== other) {
+		if (current === undefined || other === undefined) {
+			isSame = false
+			break
+		}
+		const known = compared.answers.get(current)
+		if (known?.last === other) {
+			isSame = known.isSame
+			break
+		}
+		pairs.push([current, other])
+		isSame = hasSameFields(current, other)
+		current = current.cause
+		other = other.cause
+	}
+	for (const [compareWith, seen] of pairs)
+		compared.answers.set(compareWith, { last: seen, isSame })
+	return isSame
+}
+
+/** Whether two diagnostics are equal but for their causes. */
+function hasSameFields(diagnostic: object, last: object): boolean {
 	const entries = Object.entries(diagnostic)
 	return entries.length === Object.keys(last).length && entries.every(([key, value]) => {
 		const other = (last as Record<string, unknown>)[key]
-		if (key === 'cause')
-			return other !== undefined && isSameDiagnostic(value, other as object)
-		return Object.is(value, other) || (!PLUGIN_VALUES.has(key) && jsonEqual(value, other))
+		return key === 'cause' || Object.is(value, other) || (!PLUGIN_VALUES.has(key) && jsonEqual(value, other))
 	})
 }
 
@@ -1262,6 +1315,25 @@ function isSameResult(value: unknown, seen: unknown): boolean {
 	const { diagnostics } = result.failure
 	const lastDiagnostics = last.failure.diagnostics
 	return diagnostics.length === lastDiagnostics.length && diagnostics.every((diagnostic, index) => isSameDiagnostic(diagnostic, lastDiagnostics[index]!))
+}
+
+/** The effect of the subscription that {@link openSubscription} creates, until that returns. */
+let opening: object | null = null
+
+/**
+ * Runs `create`, which creates the subscription of `listener` to a Property, as an operation. When that evaluates an overflow
+ * again at its end, the subscription takes the new value as the one it began with: it never notifies before it is returned
+ * for a value that no write changed.
+ */
+export function openSubscription<Value>(create: (listener: (value: Value) => void) => () => void, listener: (value: Value) => void): () => void {
+	const outer = opening
+	opening = null
+	try {
+		return runRuntimeOperation(create, listener)
+	}
+	finally {
+		opening = outer
+	}
 }
 
 /**
@@ -1321,14 +1393,17 @@ export function createTrackedSubscription<Value>(
 		// The very result of a Property that it has seen never is: every evaluation makes another.
 		const { changes, reevaluations } = hostCall
 		const isNews = (value !== seen || subject !== 'Property') && (reevaluations === seenReevaluations || changes !== seenChanges || !isSameResult(value, seen))
+		const isUnwritten = changes === seenChanges
 		seen = value
 		seenChanges = changes
 		seenReevaluations = reevaluations
 		if (countedIn === -1) {
 			countedIn = 0
+			if (subject === 'Property')
+				opening = getActiveSub()!
 			return
 		}
-		if (!isNews) {
+		if (!isNews || (opening !== null && opening === getActiveSub() && isUnwritten)) {
 			beginOverflowRound()
 			return
 		}

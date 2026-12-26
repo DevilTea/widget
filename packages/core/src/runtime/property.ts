@@ -48,7 +48,7 @@ import type { PrimitiveRegistryEntry } from './deps'
 import type { ComputeException, ThrownProperty } from './overflow'
 import { computed, getActiveSub, setActiveSub, signal } from 'alien-signals'
 import { EMPTY_DIAGNOSTICS } from '../diagnostic'
-import { beginOverflowRound, createTrackedSubscription, deliverWhenIdle, hostCall, invokeListenerIsolated, isEngineStackOverflow, isOutsideOperation, isReadWithinOperation, runRuntimeOperation, runRuntimeOperationWith, writeDeferringFlush } from './adapter'
+import { beginOverflowRound, createTrackedSubscription, deliverWhenIdle, hostCall, invokeListenerIsolated, isEngineStackOverflow, isOutsideOperation, isReadWithinOperation, openSubscription, runRuntimeOperation, runRuntimeOperationWith, writeDeferringFlush } from './adapter'
 import { createOperationCollector } from './collector'
 import { callbackScope } from './context'
 import { materializeDependencyTree } from './deps'
@@ -1320,7 +1320,7 @@ function bindPropertyFunctions(p: PropertyCell): void {
 			// Created inside a Runtime operation: the subscription's first read can evaluate Properties, and the
 			// inspection completions it produces must reach their listeners after the subscription exists (see
 			// `createTrackedSubscription`).
-			return runRuntimeOperation(p.subscribeWithinOperation ??= next => createTrackedSubscription(p.context, p.getResult, next, 'Property', p), listener)
+			return openSubscription(p.subscribeWithinOperation ??= next => createTrackedSubscription(p.context, p.getResult, next, 'Property', p), listener)
 		},
 		getDiagnostics() {
 			p.context.assertActive()

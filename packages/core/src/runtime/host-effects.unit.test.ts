@@ -25,7 +25,7 @@ const anything = { description: undocumented, validate: (_input: unknown): _inpu
 
 type Read = (name: string) => any
 
-function createHost(states: readonly string[], properties: Record<string, readonly [reads: readonly string[], compute: (read: Read) => unknown]>) {
+function createHost(states: readonly string[], properties: Record<string, readonly [reads: readonly string[], compute: (read: Read, addDiagnostic: (input: { message: string }) => void) => unknown]>) {
 	const plugin = (createWidgetPlugin('host')
 		.description(undocumented)
 		.interfaces<any>() as any)
@@ -34,7 +34,7 @@ function createHost(states: readonly string[], properties: Record<string, readon
 			.reduce((chain, [name, [reads, compute]]) => chain[name]({
 				description: undocumented,
 				registerDeps: ({ dep }: any) => Object.fromEntries(reads.map(read => [read, states.includes(read) ? dep.self.state.get(read) : dep.self.properties.get(read)])),
-				compute: ({ deps }: any) => compute(read => deps[read]().value),
+				compute: ({ deps, addDiagnostic }: any) => compute(read => deps[read]().value, addDiagnostic),
 			}), builder))
 		.done()
 	const blueprint = createWidgetSystem({ plugins: [plugin] })
@@ -262,3 +262,50 @@ describe('a write of a signal of the host', () => {
 })
 
 setIsolatedErrorHandler(() => {})
+
+/** Work that grew with the square of the size took minutes at these sizes, so the time limit of the test finds it. */
+describe('the cost for effects and computeds of the host', () => {
+	const COUNT = 30_000
+
+	it('grows with the number of States that an effect writes, not with that times what it reads', () => {
+		const host = signal(0)
+		const { createWidget } = createHost(['input', 'output'], { double: [['input'], read => read('input') * 2] })
+		const widgets = Array.from({ length: COUNT }, createWidget)
+		const dispose = effect(() => {
+			const added = host()
+			const values = widgets.map(widget => widget.properties.double.get().value)
+			widgets.forEach((widget, index) => widget.state.output.set(values[index] + added))
+		})
+		for (let value = 1; value <= 3; value++)
+			host(value)
+		expect(widgets.every(widget => widget.state.output.get() === 3))
+			.toBe(true)
+		dispose()
+	})
+
+	it('grows with the number of computeds in a chain that each read a Property whose diagnostics change', () => {
+		// alien-signals disposes a chain with one call within the other, so it is shorter, and not disposed.
+		const length = 8_000
+		const host = signal(0)
+		const { createWidget } = createHost([], {
+			even: [[], (_read, addDiagnostic) => {
+				if (host() % 2 === 1)
+					addDiagnostic({ message: 'odd' })
+			}],
+		})
+		const chain: (() => number)[] = []
+		for (let index = 0; index < length; index++) {
+			const { even } = createWidget().properties
+			chain.push(computed(() => (index === 0 ? 0 : chain[index - 1]!()) + (even.get().ok ? 0 : 1)))
+			chain[index]!()
+		}
+		const saw: number[] = []
+		effect(() => {
+			saw.push(chain.at(-1)!())
+		})
+		for (let value = 1; value <= 3; value++)
+			host(value)
+		expect(saw)
+			.toEqual([0, length, 0, length])
+	})
+})

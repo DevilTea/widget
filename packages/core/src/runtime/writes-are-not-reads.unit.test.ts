@@ -62,7 +62,7 @@ describe('a write', () => {
 				registerDeps: ({ dep }) => ({ count: dep.self.state.get('count') }),
 				compute: ({ deps }) => {
 					if (++runs > 10)
-						throw new Error('The Property is evaluated again for ever.')
+						throw new Error('The Property is evaluated again and again.')
 					const runtime = blueprint.createRuntime()
 					const inner = runtime.getWidget('inner')!
 					inner.state.count.set(1)

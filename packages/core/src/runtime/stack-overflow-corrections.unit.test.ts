@@ -202,6 +202,26 @@ describe('an overflow that a deep read left behind', () => {
 		dispose()
 	})
 
+	it('is corrected before `subscribe()` returns without a notification, and later writes arrive', () => {
+		const { widget } = createHost({
+			states: ['input'],
+			properties: { low, caught: property(['low'], read => deeply(() => read('low')) ?? 'caught') },
+		})
+		const heard: unknown[] = []
+		const dispose = widget.properties.caught.subscribe((result: any) => {
+			heard.push(result.value)
+			dispose()
+		})
+		expect(heard)
+			.toEqual([])
+		expect(widget.properties.caught.get().value)
+			.toBe('low 0')
+		widget.state.input.set(1)
+		widget.state.input.set(2)
+		expect(heard)
+			.toHaveLength(1)
+	})
+
 	it('is corrected once for a Property that read it again within one evaluation', () => {
 		const { widget } = createHost({
 			states: ['input'],

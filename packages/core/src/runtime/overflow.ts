@@ -6,7 +6,7 @@
 
 import type { RuntimeContext } from './context'
 import type { StatePrimitive } from './state'
-import { computed, getActiveSub, setActiveSub, signal, startBatch } from 'alien-signals'
+import { computed, effect, getActiveSub, setActiveSub, signal, startBatch } from 'alien-signals'
 import { endBatchDeferringFlush, hostCall, isEngineStackOverflow, writeDeferringFlush } from './adapter'
 
 export const computeExceptionKey: unique symbol = Symbol('@deviltea/widget-core:compute-exception')
@@ -74,9 +74,12 @@ export function writeStateValue(s: StatePrimitive, value: unknown, previous: unk
 	hostCall.idleRounds = 0
 	s.context.writtenIn = hostCall.number
 	s.context.remarks = 0
-	// By an effect of the host, which may observe it: see `keepInReach` in `./adapter`.
-	if (getActiveSub() !== undefined)
+	// By an effect or a computed of the host, which may have read what depends on it.
+	if (getActiveSub() !== undefined) {
+		hostCall.written ??= new Set()
+		hostCall.written.add(s)
 		hostCall.hasLeftover = true
+	}
 	// The listener may read, and write on.
 	if (s.inspectionListeners !== null)
 		s.context.isWritingMany = false
@@ -272,6 +275,7 @@ interface AlienNode {
 interface AlienLink {
 	/** alien-signals' count of evaluations and effect runs when `sub` last read the dependency. */
 	version: number
+	readonly dep: AlienNode
 	readonly sub: AlienNode
 	readonly nextSub: AlienLink | undefined
 }
@@ -293,7 +297,7 @@ function versionOf(node: AlienNode): number {
  * is when a dependency is read twice in a row, and an overflow may have been evaluated again in between.
  */
 export function markLinkRead(p: ThrownProperty): void {
-	const link = (getActiveSub() as { depsTail?: AlienLink & { readonly dep: object } } | undefined)?.depsTail
+	const link = (getActiveSub() as { depsTail?: AlienLink } | undefined)?.depsTail
 	if (link !== undefined && link.dep === p.currentNode)
 		link.version = Math.max(link.version, versionOf(p.currentNode as AlienNode))
 }
@@ -400,16 +404,37 @@ export function createMarked(hasReader: boolean): Set<ThrownProperty> | null {
 	return hasReader || isEffectRunning() ? new Set() : null
 }
 
+/** The node of a State's value. alien-signals does not give it away, but an effect that reads the State has a link to it. */
+function nodeOfState(s: StatePrimitive): AlienNode {
+	let node: AlienNode | undefined
+	const reader = setActiveSub(undefined)
+	try {
+		effect(() => {
+			s.value()
+			node = (getActiveSub() as AlienNode).deps!.dep
+		})()
+	}
+	finally {
+		setActiveSub(reader)
+	}
+	return node!
+}
+
 /**
- * Called when Properties were marked while an effect or a computed, which can be one of the host, runs and may have read
+ * Called when Properties were marked, or the States `written` changed, while an effect or a computed, which can be one of the host, runs and may have read
  * them: alien-signals queues neither for that, and passes no later write through a computed that is stale, unless it is
- * `Recursed`. A write that arrives there by two ways takes that away again. So every stale computed above them is
- * marked here, or the effect would hear of no later write until something else reads them.
+ * `Recursed`. A write that arrives there by two ways, and a second write, takes that away again. So every stale computed above
+ * them is marked here, or the effect would hear of no later write until something else reads them. From below, since the
+ * effect may read any number of others.
  */
-export function keepAboveInReach(marked: Set<ThrownProperty>): void {
+export function keepAboveInReach(marked: Set<ThrownProperty> | null, written: Set<StatePrimitive> | null): void {
 	const seen = new Set<AlienNode>()
 	const waiting: AlienNode[] = []
-	for (const { currentNode } of marked) {
+	for (const s of written ?? []) {
+		for (let link = nodeOfState(s).subs; link !== undefined; link = link.nextSub)
+			waiting.push(link.sub)
+	}
+	for (const { currentNode } of marked ?? []) {
 		if (currentNode !== null)
 			waiting.push(currentNode as AlienNode)
 	}
