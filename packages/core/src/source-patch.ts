@@ -322,7 +322,9 @@ function rebuildObject(
 	// Adding a member that is there replaces it (RFC 6902). Its old descriptor must not be copied first: that of a frozen
 	// object cannot be redefined.
 	const isReplacement = action === 'replace' || (action === 'add' && exists && arrayIndex === null)
-	const target = createContainer(container, isArray && arrayIndex !== null ? action === 'add' ? 1 : -1 : 0)
+	// Exact for a replacement too: a hole at the end is no entry, so nothing below would restore the length.
+	const lengthDelta = arrayIndex === null || action === 'replace' ? 0 : action === 'add' ? 1 : -1
+	const target = createContainer(container, lengthDelta)
 	if (!target.ok)
 		return target
 
