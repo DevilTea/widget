@@ -356,48 +356,128 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 		? shape.members.flatMap(membersOf)
 		: shape.kind === 'null' ? [] : [shape]
 
-	/** The field names the docs at a position may name: the keys of every closed object type there, named types followed. */
-	const keysAt = (shape: Shape, seen: Set<string> = new Set()): Set<string> => {
-		const keys = new Set<string>()
-		for (const member of membersOf(shape)) {
+	/** What the docs at a position document, in every member of its type, named types followed. */
+	interface Parts {
+		/** Per key of the closed object types, the values it has. */
+		readonly fields: ReadonlyMap<string, Shape>
+		/** The items of the arrays, and the values of the dictionaries; `null` when there are none. */
+		readonly items: Shape | null
+		readonly values: Shape | null
+	}
+	const partsAt = (shape: Shape): Parts => {
+		const fields = new Map<string, Shape[]>()
+		const items: Shape[] = []
+		const values: Shape[] = []
+		const seen = new Set<string>()
+		const visit = (member: Shape): void => {
 			if (member.kind === 'object' && member.additional === undefined) {
-				member.properties.forEach(property => keys.add(property.name))
+				for (const property of member.properties) {
+					const shapes = fields.get(property.name)
+					if (shapes === undefined)
+						fields.set(property.name, [property.shape])
+					else
+						shapes.push(property.shape)
+				}
+			}
+			else if (member.kind === 'object') {
+				values.push(member.additional!, ...member.properties.map(property => property.shape))
+			}
+			else if (member.kind === 'array') {
+				items.push(member.items)
+			}
+			else if (member.kind === 'record') {
+				values.push(member.value)
 			}
 			else if (member.kind === 'ref' && ir.types[member.name] !== undefined && !seen.has(member.name)) {
 				seen.add(member.name)
-				keysAt(ir.types[member.name]!.shape, seen)
-					.forEach(key => keys.add(key))
+				membersOf(ir.types[member.name]!.shape)
+					.forEach(visit)
 			}
 		}
-		return keys
+		membersOf(shape)
+			.forEach(visit)
+		const together = (shapes: Shape[]): Shape | null => shapes.length === 0 ? null : shapes.length === 1 ? shapes[0]! : { kind: 'union', members: shapes }
+		return {
+			fields: new Map([...fields].map(([key, shapes]) => [key, together(shapes)!])),
+			items: together(items),
+			values: together(values),
+		}
+	}
+
+	/** The members of a value shape that hold others, and are no named type. */
+	const unnamedAt = (shape: Shape): Shape[] => membersOf(shape)
+		.filter(member => member.kind === 'object' || member.kind === 'array' || member.kind === 'record')
+
+	/**
+	 * Reports the field names in `node`, at any depth, that the type at `site` does not have. One node documents a
+	 * position in every member of a union (`value` of `{ value: string } | { value: Range }`, the items of
+	 * `string[] | Row[]`), as in Core's types, so a name is checked against all of them together.
+	 */
+	const checkFieldNames = (node: DocsNode | null | undefined, shape: Shape, site: Site, plugin: PluginDocsData, entered: Map<string, Set<Shape>> = new Map()): void => {
+		if (node === null || node === undefined)
+			return
+		if (node.ref !== undefined) {
+			// The type docs of a named type are checked against that type (see `addCandidate`).
+			const typeDocs = plugin.types[node.ref]
+			const unnamed = unnamedAt(shape)
+			const known = entered.get(node.ref) ?? new Set()
+			if (typeDocs === undefined || unnamed.every(member => known.has(member)))
+				return
+			entered.set(node.ref, new Set([...known, ...unnamed]))
+			checkFieldNames(typeDocs, { kind: 'union', members: unnamed }, { plugin: site.plugin, path: `types.${node.ref}` }, plugin, entered)
+			return
+		}
+		if (node.fields === undefined && (node.items ?? node.values ?? null) === null)
+			return
+		const parts = partsAt(shape)
+		for (const [key, field] of Object.entries(node.fields ?? {})) {
+			const at = child(child(site, 'fields'), key)
+			const value = parts.fields.get(key)
+			if (value === undefined)
+				issue('name-mismatch', at, `${where(at)} documents a field the type does not have.`)
+			else
+				checkFieldNames(field, value, at, plugin, entered)
+		}
+		if (parts.items !== null)
+			checkFieldNames(node.items, parts.items, child(site, 'items'), plugin, entered)
+		if (parts.values !== null)
+			checkFieldNames(node.values, parts.values, child(site, 'values'), plugin, entered)
 	}
 
 	/**
-	 * The docs of a union at the place of one named member: the `fields` of the keys that member has (a union's
-	 * `fields` document the keys of every member).
+	 * The docs of a union at the place of one named member: what that member has, at any depth (a union's docs document
+	 * the keys of every member).
 	 */
-	const projected = (node: DocsNode, member: Extract<Shape, { kind: 'ref' }>): DocsNode => {
-		if (node.fields === undefined)
+	const projected = (node: DocsNode, shape: Shape): DocsNode => {
+		if (node.ref !== undefined)
 			return node
-		const keys = keysAt(member)
-		// A member without keys (a named array or dictionary) takes no `fields`.
-		if (keys.size === 0) {
-			const { fields: _fields, ...rest } = node
-			return rest
+		const { fields, items, values, ...rest } = node
+		if (fields === undefined && items === undefined && values === undefined)
+			return node
+		const parts = partsAt(shape)
+		const inside = (field: DocsNode | null, value: Shape): DocsNode | null => field === null ? null : projected(field, value)
+		const own = Object.entries(fields ?? {})
+			.filter(([key]) => parts.fields.has(key))
+		return {
+			...rest,
+			// A member without keys (a named array or dictionary) takes no `fields`.
+			...(fields === undefined || parts.fields.size === 0 ? {} : { fields: Object.fromEntries(own.map(([key, field]) => [key, inside(field, parts.fields.get(key)!)])) }),
+			...(items === undefined || parts.items === null ? {} : { items: inside(items, parts.items) }),
+			...(values === undefined || parts.values === null ? {} : { values: inside(values, parts.values) }),
 		}
-		return { ...node, fields: Object.fromEntries(Object.entries(node.fields)
-			.filter(([key]) => keys.has(key))) }
 	}
 
 	/**
 	 * Applies the nested docs `node` to the value `shape` at `site`. `waived`: the description there is `undocumented`, so
 	 * nested docs may be left out. `describesType`: the node's description describes the value's type itself.
-	 * `checkKeys`: report field names the shape does not have (inline docs are checked where they are written).
+	 * `checkKeys`: report the field names the shape does not have, here and below (see `checkFieldNames`).
 	 * `elementKept`: the description was kept as an array's items or a dictionary's values description (`elementDoc`).
 	 */
 	const apply = (node: DocsNode | null | undefined, shape: Shape, site: Site, options: { waived: boolean, describesType: boolean, checkKeys: boolean, plugin: PluginDocsData, elementKept?: boolean }): void => {
 		if (node === null || node === undefined)
 			return
+		if (options.checkKeys)
+			checkFieldNames(node, shape, site, options.plugin)
 		const waived = options.waived || node.description === null
 		// A description at a position that holds a value's type (`raw`, `resolved`, `items`, `values`, `details`) describes
 		// that type: it goes to the one named type there (beside its type docs, if a `ref` names them, where a different
@@ -426,10 +506,9 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 				addCandidate(member.name, { description: typeDocs.description, node: typeDocs, site: { plugin: site.plugin, path: `types.${node.ref}` }, waived: typeDocs.description === null, checkKeys: true, typeDocs: node.ref })
 			}
 			// An unnamed type documented by type docs: they apply in place.
-			const unnamed = membersOf(shape)
-				.filter(member => member.kind === 'object' || member.kind === 'array' || member.kind === 'record')
+			const unnamed = unnamedAt(shape)
 			if (unnamed.length > 0)
-				applyInline(typeDocs, { kind: 'union', members: unnamed }, { plugin: site.plugin, path: `types.${node.ref}` }, { ...options, waived: typeDocs.description === null, checkKeys: true })
+				applyInline(typeDocs, { kind: 'union', members: unnamed }, { plugin: site.plugin, path: `types.${node.ref}` }, { waived: typeDocs.description === null, plugin: options.plugin })
 			return
 		}
 		const members = membersOf(shape)
@@ -446,7 +525,7 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 				at: member,
 			})
 		}
-		applyInline(node, shape, site, { ...options, waived })
+		applyInline(node, shape, site, { waived, plugin: options.plugin })
 	}
 
 	/**
@@ -471,16 +550,8 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 		return docOfDescription(node.description)
 	}
 
-	function applyInline(node: DocsNode, shape: Shape, site: Site, options: { waived: boolean, checkKeys: boolean, plugin: PluginDocsData }): void {
+	function applyInline(node: DocsNode, shape: Shape, site: Site, options: { waived: boolean, plugin: PluginDocsData }): void {
 		const members = membersOf(shape)
-		// Field names: checked against every closed object type at this position, named types included.
-		if (node.fields !== undefined && options.checkKeys) {
-			const allowed = keysAt(shape)
-			for (const key of Object.keys(node.fields)) {
-				if (!allowed.has(key))
-					issue('name-mismatch', child(child(site, 'fields'), key), `${where(child(child(site, 'fields'), key))} documents a field the type does not have.`)
-			}
-		}
 		const fieldSite = child(site, 'fields')
 		const reported = new Set<string>()
 		for (const member of members) {
@@ -492,13 +563,13 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 					if (values !== null && values !== undefined) {
 						for (const property of member.properties) {
 							property.doc = docOfDescription(values.description)
-							apply(values, property.shape, child(site, 'values'), { waived: options.waived, describesType: false, checkKeys: true, plugin: options.plugin })
+							apply(values, property.shape, child(site, 'values'), { waived: options.waived, describesType: false, checkKeys: false, plugin: options.plugin })
 						}
 					}
 					const additionalDoc = elementDoc(node.values, member.additional)
 					if (additionalDoc !== undefined)
 						member.additionalDoc = additionalDoc
-					apply(node.values, member.additional, child(site, 'values'), { waived: options.waived, describesType: true, checkKeys: true, plugin: options.plugin, elementKept: additionalDoc !== undefined })
+					apply(node.values, member.additional, child(site, 'values'), { waived: options.waived, describesType: true, checkKeys: false, plugin: options.plugin, elementKept: additionalDoc !== undefined })
 					continue
 				}
 				for (const property of member.properties) {
@@ -514,20 +585,20 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 					if (entry === null)
 						continue
 					property.doc = docOfDescription(entry.description)
-					apply(entry, property.shape, at, { waived: false, describesType: false, checkKeys: true, plugin: options.plugin })
+					apply(entry, property.shape, at, { waived: false, describesType: false, checkKeys: false, plugin: options.plugin })
 				}
 			}
 			else if (member.kind === 'array') {
 				const itemsDoc = elementDoc(node.items, member.items)
 				if (itemsDoc !== undefined)
 					member.itemsDoc = itemsDoc
-				apply(node.items, member.items, child(site, 'items'), { waived: options.waived, describesType: true, checkKeys: true, plugin: options.plugin, elementKept: itemsDoc !== undefined })
+				apply(node.items, member.items, child(site, 'items'), { waived: options.waived, describesType: true, checkKeys: false, plugin: options.plugin, elementKept: itemsDoc !== undefined })
 			}
 			else if (member.kind === 'record') {
 				const valuesDoc = elementDoc(node.values, member.value)
 				if (valuesDoc !== undefined)
 					member.valuesDoc = valuesDoc
-				apply(node.values, member.value, child(site, 'values'), { waived: options.waived, describesType: true, checkKeys: true, plugin: options.plugin, elementKept: valuesDoc !== undefined })
+				apply(node.values, member.value, child(site, 'values'), { waived: options.waived, describesType: true, checkKeys: false, plugin: options.plugin, elementKept: valuesDoc !== undefined })
 			}
 		}
 	}
@@ -706,7 +777,7 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 		copied.add(candidate)
 		const plugin = docsOf.get(candidate.site.plugin)!
 		applyNamedMembers(candidate.node, at as Shape, candidate.site, candidate.waived)
-		applyInline(candidate.node, at as Shape, candidate.site, { waived: candidate.waived, checkKeys: false, plugin })
+		applyInline(candidate.node, at as Shape, candidate.site, { waived: candidate.waived, plugin })
 	}
 	// The type docs a `ref` reached at a type of their name (in the first pass), before any type is applied: the entry
 	// does not depend on whether a place or the type docs were reached first.
@@ -742,7 +813,10 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 		if (pick !== undefined) {
 			chosen.set(name, pick)
 			applyNamedMembers(pick.node, type.shape, pick.site, pick.waived)
-			applyInline(pick.node, type.shape, pick.site, { waived: pick.waived, checkKeys: pick.checkKeys, plugin: docsOf.get(pick.site.plugin)! })
+			const plugin = docsOf.get(pick.site.plugin)!
+			if (pick.checkKeys)
+				checkFieldNames(pick.node, type.shape, pick.site, plugin)
+			applyInline(pick.node, type.shape, pick.site, { waived: pick.waived, plugin })
 		}
 		for (const candidate of [...list])
 			resolve(name, candidate)

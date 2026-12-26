@@ -361,7 +361,8 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 		if (checker.isTupleType(type)) {
 			const elements = checker.getTypeArguments(type as ts.TypeReference)
 				.map(element => shapeOf(element, depth + 1))
-			return { kind: 'array', items: elements.length === 1 ? elements[0]! : { kind: 'union', members: elements } }
+			// The empty tuple has no elements, and a schema needs a type for the items.
+			return { kind: 'array', items: elements.length === 0 ? { kind: 'unknown' } : elements.length === 1 ? elements[0]! : { kind: 'union', members: elements } }
 		}
 		if (checker.isArrayType(type))
 			return { kind: 'array', items: shapeOf(checker.getTypeArguments(type as ts.TypeReference)[0]!, depth + 1) }

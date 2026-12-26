@@ -233,3 +233,63 @@ describe('applyPluginDocs: the places of a named type', () => {
 		}
 	})
 })
+
+describe('applyPluginDocs: one documentation for several types at a place', () => {
+	const range = object(['min', string()], ['max', string()])
+	const rangeDocs = { min: { description: 'The lowest.' }, max: { description: 'The highest.' } }
+	const array = (items: Shape): Shape => ({ kind: 'array', items })
+	const record = (value: Shape): Shape => ({ kind: 'record', value })
+	const union = (...members: Shape[]): Shape => ({ kind: 'union', members })
+	const issuesOf = (shape: Shape, docs: DocsNode, types: Record<string, Shape> = {}, typeDocs: Record<string, DocsNode> = {}): string[][] =>
+		applied([{ type: 'Filter', raw: object(['f', shape]), docs: { fields: { f: { description: 'The f.', ...docs } } }, types: typeDocs }], types)
+			.docsIssues
+			.map(issue => [issue.kind, issue.where])
+	/** `value` is text in one member of the union and a range in the other. */
+	const value = (field: string, inside: DocsNode = {}): DocsNode => ({ fields: { value: { description: 'The value.', fields: { ...rangeDocs, ...(field === '' ? {} : { [field]: { description: 'A field.' } }) }, ...inside } } })
+	const places: [string, Shape, (field: string) => DocsNode, string, Record<string, Shape>?][] = [
+		['a key of two members', union(object(['value', string()]), object(['value', range])), value, 'fields.value.fields'],
+		['a key of two named members', union(ref('Text'), ref('Span')), value, 'fields.value.fields', { Text: object(['value', string()]), Span: object(['value', range]) }],
+		['a key of two members of a named type', ref('Either'), value, 'fields.value.fields', { Either: union(object(['value', string()]), object(['value', range])) }],
+		['the items of two lists', union(array(string()), array(range)), field => ({ items: value(field).fields!.value! }), 'items.fields'],
+		['the values of two dictionaries', union(record(string()), record(range)), field => ({ values: value(field).fields!.value! }), 'values.fields'],
+		['the fixed keys and the values of one dictionary', { ...object(['id', string()]), additional: range } as Shape, field => ({ values: value(field).fields!.value! }), 'values.fields'],
+	]
+	// The element's own description is about no named type here, which another check reports.
+	const mismatches = (issues: string[][]): string[][] => issues.filter(([kind]) => kind !== 'unused-doc')
+
+	it.each(places)('takes the fields of any member at %s, and reports a name that none has', (_place, shape, docs, path, types) => {
+		expect(mismatches(issuesOf(shape, docs(''), types)))
+			.toEqual([])
+		expect(mismatches(issuesOf(shape, docs('mid'), types)))
+			.toEqual(['raw', 'resolved'].map(key => ['name-mismatch', `Filter: config.${key}.fields.f.${path}.mid`]))
+	})
+
+	it('checks type docs that a `ref` names against every unnamed type there', () => {
+		const shape = union(array(object(['a', string()])), array(object(['b', string()])))
+		const docs = (...fields: string[]): Record<string, DocsNode> => ({ Row: { description: 'A row.', fields: Object.fromEntries(fields.map(field => [field, { description: 'A field.' }])) } })
+		expect(issuesOf(shape, { items: { ref: 'Row' } }, {}, docs('a', 'b')))
+			.toEqual([])
+		expect(issuesOf(shape, { items: { ref: 'Row' } }, {}, docs('a', 'b', 'c')))
+			.toEqual([['name-mismatch', 'Filter: types.Row.fields.c']])
+	})
+
+	it('comes to an end for type docs that name themselves inside a recursive type', () => {
+		const types = { Tree: object(['rows', array(object(['tree', ref('Tree')]))]) }
+		const rows: DocsNode = { fields: { rows: { description: 'The rows.', items: { ref: 'Row' } } } }
+		expect(issuesOf(ref('Tree'), rows, types, { Row: { description: 'A row.', fields: { tree: { description: 'The tree.', ...rows } } } }))
+			.toEqual([])
+	})
+
+	it('documents a recursive member of a union beside a place of its own', () => {
+		// The union's docs of `value` hold the fields of the range, which `Text` does not have: no other docs of `Text`.
+		const types = { Text: object(['value', string()], ['next', ref('Text'), true]), Span: object(['value', range]) }
+		const next = { description: 'The next.' }
+		const both: DocsNode = { fields: { ...value('').fields, next } }
+		const { docsIssues } = applied([
+			{ type: 'Filter', raw: object(['f', union(ref('Text'), ref('Span'))]), docs: { fields: { f: { description: 'The f.', ...both } } } },
+			{ type: 'Label', raw: object(['text', ref('Text')]), docs: { fields: { text: { description: 'The text.', fields: { value: { description: 'The value.' }, next } } } } },
+		], types)
+		expect(docsIssues)
+			.toEqual([])
+	})
+})

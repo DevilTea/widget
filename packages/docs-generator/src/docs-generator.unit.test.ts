@@ -475,6 +475,15 @@ describe('types from elsewhere', () => {
 			.toEqual(['unknown', 'object'])
 	}, 120_000)
 
+	it('gives the empty tuple items that a schema can name', () => {
+		const [empty, either] = extractState({ empty: '[]', either: '[] | [number]' }).plugins[0]!.state
+		expect([empty!.shape, either!.shape])
+			.toEqual([
+				{ kind: 'array', items: { kind: 'unknown' } },
+				{ kind: 'union', members: [{ kind: 'array', items: { kind: 'unknown' } }, { kind: 'array', items: { kind: 'number' } }] },
+			])
+	}, 120_000)
+
 	it('are read once each, however often they name one another', () => {
 		const [element, event] = extractState({ element: 'HTMLElement | null', event: 'MouseEvent' }, [], ['esnext', 'dom']).plugins[0]!.state
 		expect([element!.shape, event!.shape])
