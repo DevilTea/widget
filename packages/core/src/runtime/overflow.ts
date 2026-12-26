@@ -293,6 +293,7 @@ export const MAX_REMARKS = 16
 /** The fields of an alien-signals@3.2.1 node that this module uses (see ALIEN-SIGNALS COUPLING in `./property`). */
 interface AlienNode {
 	readonly deps?: AlienLink | undefined
+	readonly depsTail?: AlienLink | undefined
 	readonly subs?: AlienLink | undefined
 	/** The outcome of a Property's computed; anything in one that the host created. */
 	readonly value?: unknown
@@ -300,6 +301,7 @@ interface AlienNode {
 }
 
 interface AlienLink {
+	readonly prevDep: AlienLink | undefined
 	/** alien-signals' count of evaluations and effect runs when `sub` last read the dependency. */
 	version: number
 	readonly dep: AlienNode
@@ -309,6 +311,9 @@ interface AlienLink {
 
 /** alien-signals@3.2.1 `ReactiveFlags.Dirty`. */
 const ALIEN_DIRTY = 16
+
+/** alien-signals@3.2.1 `ReactiveFlags.Pending`. */
+const ALIEN_PENDING = 32
 
 /**
  * The version of the evaluation that produced the outcome of `node`: what read it with a lower one has seen an earlier
@@ -344,6 +349,35 @@ function tellDependents(p: ThrownProperty): void {
 	}
 	finally {
 		setActiveSub(reader)
+	}
+}
+
+/** Whether the evaluation of `sub` that is in progress has read `link`, as alien-signals' own `isValidLink` finds out. */
+function hasRead(sub: AlienNode, link: AlienLink): boolean {
+	let read = sub.depsTail
+	while (read !== undefined && read !== link)
+		read = read.prevDep
+	return read !== undefined
+}
+
+/**
+ * Makes `p` evaluate again when it is read next, and marks the computeds above it for a check, as a write of its
+ * `retrySignal` would, in an evaluation that a flush for a signal of the host began: the write would have to hold a batch
+ * open, whose end would run the other effects of that flush now. The effects above are not queued; they are told when a
+ * later operation ends (see {@link tellOfRecovered}). `Recursed` lets the next write pass until then.
+ */
+export function markInFlush(p: ThrownProperty): void {
+	const node = p.currentNode as AlienNode
+	node.flags |= ALIEN_DIRTY
+	const waiting = [node]
+	for (let below = waiting.pop(); below !== undefined; below = waiting.pop()) {
+		for (let link = below.subs; link !== undefined; link = link.nextSub) {
+			const { sub } = link
+			if ((sub.flags & ALIEN_MUTABLE) === 0 || (sub.flags & ALIEN_STALE) !== 0 || ((sub.flags & ALIEN_RECURSED_CHECK) !== 0 && !hasRead(sub, link)))
+				continue
+			sub.flags |= ALIEN_PENDING | ALIEN_RECURSED
+			waiting.push(sub)
+		}
 	}
 }
 

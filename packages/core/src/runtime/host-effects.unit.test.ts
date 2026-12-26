@@ -24,19 +24,30 @@ const engineOverflow = (() => {
 const control = { deep: false }
 const anything = { description: undocumented, validate: (_input: unknown): _input is number => true, default: () => 0 }
 
-type Read = (name: string) => any
+type Read = (name: string, ...args: unknown[]) => any
 
 function createHost(states: readonly string[], properties: Record<string, readonly [reads: readonly string[], compute: (read: Read, addDiagnostic: (input: { message: string }) => void) => unknown]>) {
 	const plugin = (createWidgetPlugin('host')
 		.description(undocumented)
 		.interfaces<any>() as any)
 		.state((builder: any) => states.reduce((chain, name) => chain[name](anything), builder))
-		.methods((methods: any) => methods.three({ description: undocumented, returns: undocumented, validateArgs: () => true, registerDeps: () => ({}), execute: () => 3 }))
+		.methods((methods: any) => methods
+			.three({ description: undocumented, returns: undocumented, validateArgs: () => true, registerDeps: () => ({}), execute: () => 3 })
+			.reject({
+				description: undocumented,
+				params: [undocumented],
+				validateArgs: () => true,
+				registerDeps: () => ({}),
+				execute: ({ args: [isRejected], addDiagnostic }: any) => {
+					if (isRejected)
+						addDiagnostic({ message: 'rejected' })
+				},
+			}))
 		.properties((builder: any) => Object.entries(properties)
 			.reduce((chain, [name, [reads, compute]]) => chain[name]({
 				description: undocumented,
-				registerDeps: ({ dep }: any) => Object.fromEntries(reads.map(read => [read, read === 'three' ? dep.self.methods.invoke(read) : states.includes(read) ? dep.self.state.get(read) : dep.self.properties.get(read)])),
-				compute: ({ deps, addDiagnostic }: any) => compute(read => deps[read]().value, addDiagnostic),
+				registerDeps: ({ dep }: any) => Object.fromEntries(reads.map(read => [read, read === 'three' || read === 'reject' ? dep.self.methods.invoke(read) : states.includes(read) ? dep.self.state.get(read) : dep.self.properties.get(read)])),
+				compute: ({ deps, addDiagnostic }: any) => compute((read, ...args) => deps[read](...args).value, addDiagnostic),
 			}), builder))
 		.done()
 	const blueprint = createWidgetSystem({ plugins: [plugin] })
@@ -89,6 +100,45 @@ describe('an effect of the host', () => {
 		expect(saw)
 			.toEqual([0, 2, 4, 6])
 		dispose()
+	})
+
+	it.each<[string, (runtime: any, widget: any) => () => void]>([
+		['those of a Method', (_runtime, widget) => effect(() => {
+			widget.methods.reject.getDiagnostics()
+		})],
+		['those of the widget', (_runtime, widget) => effect(() => {
+			widget.getDiagnostics()
+		})],
+		['those of the Runtime', runtime => effect(() => {
+			runtime.getDiagnostics()
+		})],
+		['those of a Method, by a listener', (_runtime, widget) => widget.methods.reject.subscribeDiagnostics(() => {})],
+		['those of the widget, by a listener', (_runtime, widget) => widget.subscribeDiagnostics(() => {})],
+		['those of the Runtime, by a listener', runtime => runtime.subscribeDiagnostics(() => {})],
+	])('hears of every write of a State while diagnostics that it changes are observed (%s)', (_name, observe) => {
+		const { runtime, widget } = createHost(['input'], {
+			checked: [['input', 'reject'], (read, addDiagnostic) => {
+				const isOdd = read('input') % 2 === 1
+				read('reject', isOdd)
+				if (isOdd)
+					addDiagnostic({ message: 'odd' })
+				return read('input')
+			}],
+		})
+		const stop = observe(runtime, widget)
+		const saw: unknown[] = []
+		const dispose = [0, 1, 2].map(index => effect(() => {
+			const result = widget.properties.checked.get()
+			saw[index] = result.ok ? result.value : 'odd'
+		}))
+		for (const value of [3, 4, 6, 7, 8]) {
+			widget.state.input.set(value)
+			expect(saw)
+				.toEqual(Array.from({ length: 3 })
+					.fill(value % 2 === 1 ? 'odd' : value))
+		}
+		for (const end of [stop, ...dispose])
+			end()
 	})
 
 	it('hears of every write when its first read, right after the creation, overflows', () => {
@@ -392,6 +442,62 @@ describe('a write of a signal of the host', () => {
 		}
 		for (const stop of dispose)
 			stop()
+	})
+
+	it.each(['subscriber', 'effect'])('evaluates an overflow of an earlier call again (%s)', (how) => {
+		const host = signal(0)
+		const { widget } = createHost(['input'], {
+			low: [['input'], low],
+			caught: [['low'], read => readOr('caught', () => ({ value: read('low') }))],
+			// It has read `caught` already when it reads `low`.
+			total: [['caught', 'low'], read => `${host()} ${read('caught')} ${readOr('caught', () => ({ value: read('low') }))}`],
+		})
+		const saw: unknown[] = []
+		const dispose = how === 'effect'
+			? effect(() => {
+					saw.push(widget.properties.total.get().value)
+				})
+			: widget.properties.total.subscribe((result: any) => saw.push(result.value))
+		control.deep = true
+		try {
+			widget.state.input.set(1)
+		}
+		finally {
+			control.deep = false
+		}
+		expect(saw.at(-1))
+			.toBe('0 caught caught')
+		for (const value of [1, 2, 3]) {
+			host(value)
+			expect([saw.at(-1), widget.properties.total.get().value, widget.properties.caught.get().value])
+				.toEqual([`${value} 1 1`, `${value} 1 1`, 1])
+		}
+		widget.state.input.set(2)
+		expect(saw.at(-1))
+			.toBe('3 2 2')
+		dispose()
+	})
+
+	it('evaluates an overflow of an earlier call again for whoever else depends on it, too', () => {
+		const host = signal(0)
+		const { widget } = createHost(['input'], {
+			low: [['input'], low],
+			caught: [['low'], read => readOr('caught', () => ({ value: read('low') }))],
+			total: [['low'], read => `${host()} ${readOr('caught', () => ({ value: read('low') }))}`],
+		})
+		const heard: Record<string, unknown[]> = { caught: [], total: [] }
+		for (const name of ['caught', 'total'])
+			widget.properties[name].subscribe((result: any) => heard[name]!.push(result.value))
+		control.deep = true
+		try {
+			widget.state.input.set(1)
+		}
+		finally {
+			control.deep = false
+		}
+		host(1)
+		expect(heard)
+			.toEqual({ caught: ['caught', 1], total: ['0 caught', '1 1'] })
 	})
 
 	it('is an operation that has ended when the next read evaluates an overflow again', () => {

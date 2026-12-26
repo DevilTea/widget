@@ -54,7 +54,7 @@ import { callbackScope } from './context'
 import { materializeDependencyTree } from './deps'
 import { buildPropertyResultDiagnostic, toDiagnosticSnapshot } from './diagnostics'
 import { readPropertyInspection } from './member-inspection'
-import { computeExceptionKey, markLinkRead, MAX_REMARKS } from './overflow'
+import { computeExceptionKey, markInFlush, markLinkRead, MAX_REMARKS } from './overflow'
 import { assertSyncValue } from './sync'
 
 /**
@@ -306,7 +306,7 @@ const MAX_DRIVE_STALLS = 256
  * dependents that caught it, also those a Property still evaluating has read already (see {@link needsAnotherRead}).
  */
 function isStaleOverflow(outcome: ComputeException): boolean {
-	return !hostCall.isFlushEvaluation && (outcome.call !== hostCall.number || outcome.round !== hostCall.round) && isEngineStackOverflow(outcome[computeExceptionKey])
+	return (outcome.call !== hostCall.number || outcome.round !== hostCall.round) && isEngineStackOverflow(outcome[computeExceptionKey])
 }
 
 /**
@@ -680,7 +680,8 @@ function replaceComputed(p: PropertyCell): void {
  * Makes the computed evaluate again although no dependency changed, for a cached engine stack overflow: it
  * depends on how deep the stack was when the evaluation ran, not on the compute's inputs. The write marks
  * this Property (and through it its dependents) stale; its propagation is held until the enclosing Runtime
- * operation leaves, like any write made while an evaluation may run. A computed no write reaches any more
+ * operation leaves, like any write made while an evaluation may run (in the flush for a signal of the host it is marked
+ * without a write, see {@link markInFlush}). A computed no write reaches any more
  * is replaced instead (see {@link isUnreachable}; only reachable after an engine stack overflow; not covered
  * by a deterministic test).
  *
@@ -697,6 +698,9 @@ function reevaluate(p: PropertyCell, overflow: ComputeException): PropertyOutcom
 	hostCall.hasLeftover = true
 	if (isUnreachable(p)) {
 		replaceComputed(p)
+	}
+	else if (hostCall.isFlushEvaluation) {
+		markInFlush(p)
 	}
 	else {
 		const signal = p.retrySignal!

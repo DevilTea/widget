@@ -321,6 +321,18 @@ describe('a long failing chain whose tail had caught an overflow', () => {
 			.toBe(0)
 	})
 
+	it('is news to the subscribers of all links when the diagnostic of the tail changes', () => {
+		const { fragile, subscribe } = createChainWithTail(6, true)
+		const heard: number[] = []
+		for (let index = 0; index < 6; index++)
+			subscribe(index, () => heard.push(index))
+
+		expect(fragile.get())
+			.toEqual({ ok: true, value: 1 })
+		expect(heard.sort())
+			.toEqual([0, 1, 2, 3, 4, 5])
+	})
+
 	it('is news to the subscriber of the head when the diagnostic of the tail changes', () => {
 		// Long enough for the stack of a test worker, too, which is larger than that of the main thread.
 		const length = 5 * LONG

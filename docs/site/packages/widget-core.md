@@ -3461,8 +3461,8 @@ A `compute` that reads a `signal` of your own, made with that copy, is evaluated
 when the signal changes, and its subscribers are notified. But that write is not a call
 into the Runtime: `alien-signals` starts the evaluation itself, while it notifies, so
 Core cannot postpone what the evaluation causes until everything is settled. Other
-effects and subscribers can then keep an old value, also after later writes of that
-`signal`, when:
+effects and subscribers can then keep an old value, and `get()` can return one, also
+after later writes of that `signal`, when:
 
 - the evaluation changes the diagnostics of a Property, or of a Method that a `compute`
   calls, while a listener is subscribed to them or an effect reads them, alone or as
@@ -3470,6 +3470,9 @@ effects and subscribers can then keep an old value, also after later writes of t
 - an inspection listener of a Property that is evaluated there does more than read
   States: it reads other Properties, calls a Method or writes;
 - a `compute` that is evaluated there creates a Runtime, subscribes to it and writes it;
+- a listener of a Property that is notified there writes a State or calls a Method, and
+  that comes back to the Property, for example through another listener that writes;
+- a `computed` of your own calls a Method, also one that only reads;
 - a Property below overflowed the stack.
 
 A listener that runs there must not end another subscription either, or the write of the

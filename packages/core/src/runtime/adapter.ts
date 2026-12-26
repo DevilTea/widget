@@ -533,7 +533,7 @@ function releaseBatches(): void {
 /**
  * Runs the evaluation of a Property that alien-signals starts outside every operation, in the flush for a changed signal
  * of the host, as an operation. It opens no batch, whose end would run the other effects of that flush now (see
- * {@link writeDiagnostics}): an overflow from before is evaluated again, and its dependents hear of it, by a later operation.
+ * {@link writeDiagnostics}): the effects that depend on an overflow from before that is evaluated again here hear of it at the end of a later operation.
  */
 export function runFlushEvaluation<Result>(evaluate: () => Result): Result {
 	hostCall.isFlushEvaluation = true
