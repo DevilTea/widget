@@ -1420,7 +1420,7 @@ export function createTrackedSubscription<Value>(
 		// The very result of a Property that it has seen never is: every evaluation makes another.
 		const { changes, reevaluations } = hostCall
 		const isNews = (value !== seen || subject !== 'Property') && (reevaluations === seenReevaluations || changes !== seenChanges || !isSameResult(value, seen))
-		const isUnwritten = changes === seenChanges
+		const isOnlyReevaluated = changes === seenChanges && reevaluations !== seenReevaluations
 		seen = value
 		seenChanges = changes
 		seenReevaluations = reevaluations
@@ -1428,7 +1428,7 @@ export function createTrackedSubscription<Value>(
 			begin()
 			return
 		}
-		if (!isNews || (opening !== null && opening === getActiveSub() && isUnwritten)) {
+		if (!isNews || (opening !== null && opening === getActiveSub() && isOnlyReevaluated)) {
 			beginOverflowRound()
 			return
 		}

@@ -1688,6 +1688,40 @@ describe('a subscription whose first evaluation makes a listener change somethin
 		finally {
 			setIsolatedErrorHandler(previous)
 		}
+		// A diagnostics listener runs before those two.
+		const { widget: diagnosed } = createHost([], {
+			label: [[], (_read, addDiagnostic) => {
+				if (language() === '')
+					addDiagnostic({ message: 'No language yet.' })
+				return language()
+			}],
+			title: [['label'], read => `Title: ${read('label')}`],
+		})
+		for (const name of ['label', 'title']) {
+			language('')
+			const unsubscribe = diagnosed.properties.label.subscribeDiagnostics(() => language('en'))
+			const heard: unknown[] = []
+			diagnosed.properties[name].subscribe((result: any) => heard.push(result.value))
+			unsubscribe()
+			expect([name, heard.at(-1)])
+				.toEqual([name, diagnosed.properties[name].get().value])
+		}
+		// It can also set a State.
+		const { widget: noted } = createHost(['name', 'note'], {
+			check: [['name'], (read, addDiagnostic) => {
+				if (read('name') === 0)
+					addDiagnostic({ message: 'No name yet.' })
+				return read('name')
+			}],
+			card: [['check', 'note'], read => `${read('check')} ${read('note')}`],
+		})
+		noted.properties.card.get()
+		noted.state.name.set(1)
+		noted.properties.check.subscribeDiagnostics((diagnostics: unknown[]) => diagnostics.length === 0 && noted.state.note.set(2))
+		const cards: unknown[] = []
+		noted.properties.card.subscribe((result: any) => cards.push(result.value))
+		expect(cards)
+			.toEqual(['1 2'])
 		const { runtime: other } = createHost([], { label: [[], () => `label ${language()}`] })
 		const heard: unknown[] = []
 		inspectProperty(other, 'label')
