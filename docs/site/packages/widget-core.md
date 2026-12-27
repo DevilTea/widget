@@ -2530,7 +2530,9 @@ reported the way an exception thrown by a listener is (see
 set, that `RangeError` is one of the reports it receives (see
 [Receiving isolated errors](#receiving-isolated-errors)). The host's call
 returns normally, State and Property values stay consistent, and the next call
-counts from zero. A hand-over pass of the isolated-error handler that starts
+counts from zero. That limit is for the listeners of Core only: an `effect` of your own
+(`alien-signals`) that writes a new object or array over what it reads can run without end
+beside a subscriber, and the host's call then never returns. A hand-over pass of the isolated-error handler that starts
 while no Runtime call is in progress is a call of its own for this count, so
 what the handler's own calls notify is counted apart from the host's other
 calls. A pass that runs at the end of a Runtime call counts in that call: when
