@@ -2496,7 +2496,9 @@ notification:
   again for its own write, so its argument can be stale after it writes. It is
   called again when anything reads that member later in the same outermost
   call: another subscriber of it, a subscribed Property that depends on it, or a
-  plain `get()` from any other listener. It is not when it read the member itself
+  plain `get()` from any other listener that runs in the flush of a write.
+  Inspection listeners and the isolated-error handler run after the last flush of that call: a read by
+  them counts as one after it. It is not called again when it read the member itself
   after its write, which a second `set()` of a State it observes does too: then
   only a later change of the member calls it. When the read comes after that call has
   returned (a `get()` by the host), the listener is called during a later call,
