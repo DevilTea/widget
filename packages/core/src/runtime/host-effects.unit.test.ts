@@ -9,6 +9,7 @@ import { computed, effect, getBatchDepth, setActiveSub, signal } from 'alien-sig
 import { describe, expect, it } from 'vitest'
 import { createWidgetPlugin, createWidgetSystem, setIsolatedErrorHandler, undocumented } from '../index'
 import { inspectRuntime } from '../inspection'
+import { runRuntimeOperation } from './adapter'
 
 const engineOverflow = (() => {
 	const recurse = (): number => 1 + recurse()
@@ -1658,5 +1659,66 @@ describe('the cost for effects and computeds of the host', () => {
 			host(value)
 		expect(saw)
 			.toEqual([0, length, 0, length])
+	})
+})
+
+describe('a subscription whose first evaluation makes a listener change something', () => {
+	const inspectProperty = (runtime: Parameters<typeof inspectRuntime>[0], name: string) => {
+		const inspection = inspectRuntime(runtime)
+		return inspection.getWidget(inspection.blueprint.nodes[0]!.nodeId)!.getProperty(name)!
+	}
+
+	it('is told of a signal of the host that an inspection listener or the handler sets', () => {
+		const language = signal('')
+		const { runtime, widget } = createHost([], {
+			label: [[], () => {
+				if (language() === '')
+					throw new Error('No language yet.')
+				return language()
+			}],
+			title: [['label'], read => `Title: ${read('label')}`],
+		})
+		const previous = setIsolatedErrorHandler(() => language('en'))
+		try {
+			const heard: unknown[] = []
+			widget.properties.title.subscribe((result: any) => heard.push(result.value))
+			expect(heard)
+				.toEqual(['Title: en'])
+		}
+		finally {
+			setIsolatedErrorHandler(previous)
+		}
+		const { runtime: other } = createHost([], { label: [[], () => `label ${language()}`] })
+		const heard: unknown[] = []
+		inspectProperty(other, 'label')
+			.subscribe(() => language('fr'))
+		;(other.getWidget('host') as any).properties.label.subscribe((result: any) => heard.push(result.value))
+		expect(heard)
+			.toEqual(['label fr'])
+		runtime.dispose()
+	})
+
+	it('is told of the right value after one that an overflow made', () => {
+		const { runtime, widget } = createHost(['input'], {
+			low: [['input'], low],
+			shown: [['low'], read => readOr('too deep', () => ({ value: read('low') }))],
+		})
+		let isFirst = true
+		inspectProperty(runtime, 'shown')
+			.subscribe(() => {
+				if (!isFirst)
+					return
+				isFirst = false
+				runRuntimeOperation(() => {
+					control.deep = true
+					widget.state.input.set(3)
+					widget.properties.shown.get()
+					control.deep = false
+				})
+			})
+		const heard: unknown[] = []
+		widget.properties.shown.subscribe((result: any) => heard.push(result.value))
+		expect([heard.at(-1), widget.properties.shown.get().value])
+			.toEqual([3, 3])
 	})
 })

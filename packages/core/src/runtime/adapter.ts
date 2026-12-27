@@ -608,10 +608,9 @@ function releaseLeftovers(): void {
 			hostCall.hasLeftover = hostCall.unheard !== null
 			hostCall.reread = null
 			hostCall.rereadInEffect = false
-			// Not even for the first of them: another round would fail in the same way, without end. A later operation does it.
+			// Not even for the first of them: another round would fail in the same way, without end. They stay as they are until the next write, or until something reads them.
 			if (unheard !== null && hostCall.unheard === unheard && unheard.remarks === remarks) {
 				closeBatches()
-				hostCall.hasLeftover = true
 				return
 			}
 		}
@@ -849,6 +848,9 @@ function enqueueGeneration(generation: number, subject: object | null): void {
 	}
 }
 
+/** The effect of the subscription that {@link openSubscription} creates, until that returns or its call delivers what it queued. */
+let opening: object | null = null
+
 /**
  * Finishes the host call whose outermost operation is leaving: runs the deliveries it queued (see
  * {@link deliverQueued}), then advances {@link hostCall}, so the notifications of those deliveries count in this
@@ -862,6 +864,8 @@ function finishHostCall(): void {
 		if (queuedDeliveries.length > 0) {
 			// What a listener calls is an operation of its own.
 			hostCall.isFlushEvaluation = false
+			// What a listener changes is news for a subscription that this call created, too.
+			opening = null
 			deliverQueued()
 		}
 	}
@@ -1333,9 +1337,6 @@ function isSameResult(value: unknown, seen: unknown): boolean {
 	const lastDiagnostics = last.failure.diagnostics
 	return diagnostics.length === lastDiagnostics.length && diagnostics.every((diagnostic, index) => isSameDiagnostic(diagnostic, lastDiagnostics[index]!))
 }
-
-/** The effect of the subscription that {@link openSubscription} creates, until that returns. */
-let opening: object | null = null
 
 /**
  * Runs `create`, which creates the subscription of `listener` to a Property, as an operation. When that evaluates an overflow
