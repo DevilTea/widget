@@ -342,7 +342,7 @@ describe('types that say how strings and keys are used', () => {
 			writeFileSync(join(directory, 'system.ts'), [
 				'import type { WidgetPlugin, WidgetSystem } from \'@deviltea/widget-core\'',
 				// eslint-disable-next-line no-template-curly-in-string -- the text of a TypeScript template literal type
-				'interface Config { tone: \'info\' | \'warn\' | (string & {}), id: string & { readonly brand: \'Id\' }, size: number & {}, flag: boolean & {}, tags: string[] & { readonly brand: \'Tags\' }, rows: Record<number, string>, data: Record<`data-${string}`, number>, users: Record<string & { readonly brand: \'User\' }, boolean>, symbols: { [key: symbol]: string }, built: [Date, ReadonlyMap<string, number>, Set<string> | null, Uint8Array, TypeError, Clock, Date & { readonly brand: \'Day\' }], plain: { name: string, message: string }, pair: [string, number] & { readonly brand: \'Pair\' }, own: Error, path: Path, row: { id: string } & { readonly [brand]: \'Row\' }, frozen: [Readonly<Date>, Readonly<Map<string, number>>, Immutable<Date>, Immutable<ReadonlyMap<string, number>>, Immutable<TypeError>, Immutable<{ a: string }>, Pick<Date, \'getTime\'>], span: Span, attributes: { id: string, [key: `data-${string}`]: string, [key: `on-${string}`]: { action: string }, [key: `x-${string}`]: string } }',
+				'interface Config { tone: \'info\' | \'warn\' | (string & {}), id: string & { readonly brand: \'Id\' }, size: number & {}, flag: boolean & {}, tags: string[] & { readonly brand: \'Tags\' }, rows: Record<number, string>, data: Record<`data-${string}`, number>, users: Record<string & { readonly brand: \'User\' }, boolean>, symbols: { [key: symbol]: string }, built: { a: Date, b: ReadonlyMap<string, number>, c: Set<string> | null, d: Uint8Array, e: TypeError, f: Clock, g: Date & { readonly brand: \'Day\' } }, plain: { name: string, message: string }, pair: [string, number] & { readonly brand: \'Pair\' }, own: Error, path: Path, row: { id: string } & { readonly [brand]: \'Row\' }, frozen: { a: Readonly<Date>, b: Readonly<Map<string, number>>, c: Immutable<Date>, d: Immutable<ReadonlyMap<string, number>>, e: Immutable<TypeError>, f: Immutable<{ a: string }>, g: Pick<Date, \'getTime\'> }, span: Span, attributes: { id: string, [key: `data-${string}`]: string, [key: `on-${string}`]: { action: string }, [key: `x-${string}`]: string } }',
 				'type Immutable<T> = { readonly [K in keyof T]: T[K] }',
 				'interface Error { code: string }',
 				'interface Path extends ReadonlyArray<string> {}',
@@ -357,6 +357,10 @@ describe('types that say how strings and keys are used', () => {
 				const shape = probe.types.Config!.shape
 				return shape.kind === 'object' ? shape.properties.find(property => property.name === name)!.shape : null
 			}
+			const fieldsOf = (name: string) => {
+				const shape = shapeOf(name)
+				return shape?.kind === 'object' ? shape.properties.map(property => property.shape) : null
+			}
 			expect(shapeOf('tone'))
 				.toEqual({ kind: 'union', members: [{ kind: 'literal', value: 'info' }, { kind: 'literal', value: 'warn' }, { kind: 'string' }] })
 			expect([shapeOf('id'), shapeOf('size'), shapeOf('flag'), shapeOf('tags')])
@@ -364,8 +368,8 @@ describe('types that say how strings and keys are used', () => {
 			expect([shapeOf('rows'), shapeOf('data'), shapeOf('users')])
 				.toEqual([{ kind: 'record', value: { kind: 'string' } }, { kind: 'record', value: { kind: 'number' } }, { kind: 'record', value: { kind: 'boolean' } }])
 			// Core documents these by their description only: their members are methods.
-			expect(shapeOf('built'))
-				.toEqual({ kind: 'array', items: { kind: 'union', members: [{ kind: 'unknown' }, { kind: 'unknown' }, { kind: 'union', members: [{ kind: 'null' }, { kind: 'unknown' }] }, { kind: 'unknown' }, { kind: 'unknown' }, expect.anything(), { kind: 'unknown' }] } })
+			expect(fieldsOf('built'))
+				.toEqual([{ kind: 'unknown' }, { kind: 'unknown' }, { kind: 'union', members: [{ kind: 'unknown' }, { kind: 'null' }] }, { kind: 'unknown' }, { kind: 'unknown' }, { kind: 'ref', name: 'Clock' }, { kind: 'unknown' }])
 			expect(probe.types.Clock!.shape)
 				.toEqual({ kind: 'unknown' })
 			expect(shapeOf('plain'))
@@ -375,8 +379,8 @@ describe('types that say how strings and keys are used', () => {
 			// Of the same name as a built-in one.
 			expect(probe.types.Error!.shape)
 				.toMatchObject({ kind: 'object', properties: [{ name: 'code' }] })
-			expect(shapeOf('frozen'))
-				.toMatchObject({ kind: 'array', items: { members: [{ kind: 'unknown' }, { kind: 'unknown' }, { kind: 'unknown' }, { kind: 'unknown' }, { kind: 'unknown' }, { kind: 'object', properties: [{ name: 'a' }] }, { kind: 'object', properties: [{ name: 'getTime' }] }] } })
+			expect(fieldsOf('frozen'))
+				.toMatchObject([{ kind: 'unknown' }, { kind: 'unknown' }, { kind: 'unknown' }, { kind: 'unknown' }, { kind: 'unknown' }, { kind: 'object', properties: [{ name: 'a' }] }, { kind: 'object', properties: [{ name: 'getTime' }] }])
 			// What nobody can write a value, or its documentation, for.
 			expect([shapeOf('row'), shapeOf('span')])
 				.toMatchObject([{ kind: 'object', properties: [{ name: 'id' }] }, { kind: 'object', properties: [{ name: 'from' }] }])
@@ -1317,6 +1321,69 @@ describe('types from elsewhere', () => {
 			}
 		}, 120_000)
 
+		it('of another name are reported in any order beside a type of that name, and not for the fixed keys of a dictionary', () => {
+			const types = ['interface Row { id: string }', 'interface Cell { id: string }', 'interface Box { item: Row | Cell }', 'interface Table { [name: string]: { id: string }, key: Cell }']
+			const inline = { ...text('It.'), fields: { item: { ...text('The item.'), fields: { id: text('The id.') } } } }
+			const byName = { ...text('It.'), fields: { item: { ...text('The item.'), ref: 'Row' } } }
+			for (const [first, second] of [[inline, byName], [byName, inline]] as const) {
+				const { problems } = document(extractInterfaces('{ properties: { first: Box, second: Box } }', types), {}, {}, { Row: row('A row.') }, { first, second })
+				expect(problems)
+					.toEqual([`name-mismatch properties.${first === byName ? 'first' : 'second'}.fields.item.ref`])
+			}
+			const table = { ...text('It.'), values: { ref: 'Row' } }
+			expect(document(extractInterfaces('{ properties: { row: Row, first: Table, second: Table } }', types), {}, {}, { Row: row('A row.') }, { row: { ...text('It.'), ref: 'Row' }, first: table, second: table }).problems)
+				.toEqual([])
+		}, 120_000)
+
+		it('of a type that refer to others are found where they are only compared, below a type that became a copy', () => {
+			const types = ['interface Row { id: string }', 'interface Box { row: Row }', 'interface Shelf { box: Box }']
+			const shelf = (by: object) => ({ ...text('It.'), fields: { box: { ...text('The box.'), fields: { row: { ...text('The row.'), ...by } } } } })
+			const byName = shelf({ ref: 'Row' })
+			const inline = shelf({ fields: { id: text('The id.') } })
+			for (const [first, second] of [[inline, byName], [byName, inline]] as const) {
+				const { copy, problems } = document(extractInterfaces('{ properties: { first: Shelf, second: Shelf, other: Row } }', types), {}, {}, { Row: row('A row.') }, { first, second, other: { ...text('It.'), fields: { id: text('Another id.') } } })
+				expect([problems, copy.types.Row!.doc.summary])
+					.toEqual([['docs-conflict properties.other'], 'A row.'])
+			}
+		}, 120_000)
+
+		it('beside a value without a shape are shown, with descriptions of items and under another name', () => {
+			const types = ['type Size = \'sm\' | \'lg\'', 'interface Row { id: string, sizes: Size[] }']
+			for (const other of ['() => void', 'Date', 'unknown']) {
+				const value = (type: string) => `{ op: 'in', value: ${type} } | { op: 'is', value: ${other} }`
+				const ir = extractInterfaces(`{ properties: { list: ${value('Size[]')}, second: Filter, third: Filter } }`, [...types, `type Filter = ${value('Row')}`])
+				const docsOf = (docs: object) => ({ ...text('It.'), fields: { op: text('Which.'), value: { ...text('The value.'), ...docs } } })
+				const list = docsOf({ items: text('One size.') })
+				const fields = { id: text('The id.'), sizes: { ...text('The sizes.'), items: text('One size.') } }
+				for (const docs of [{ fields }, { ref: 'Cell' }]) {
+					const { copy, problems } = document(ir, {}, {}, 'ref' in docs ? { Cell: { ...text('A cell.'), fields } } : {}, { list, second: docsOf(docs), third: docsOf(docs) })
+					expect([other, docs, problems, copy.types.Size!.doc.summary, fieldTexts(copy)
+						.includes('The id.')])
+						.toEqual([other, docs, [], 'One size.', true])
+				}
+				// Also with the text in one place alone, below a named type, or in the docs of a type.
+				for (const [docs, typeDocs] of [[docsOf({ fields }), {}], [{ ...text('It.'), ref: 'Filter' }, { Filter: { ...text('A filter.'), fields: { op: text('Which.'), value: { ...text('The value.'), fields } } } }]] as const) {
+					const alone = document(extractInterfaces('{ properties: { second: Filter } }', [...types, `type Filter = ${value('Row')}`]), {}, {}, typeDocs, { second: docs })
+					expect([other, alone.problems, alone.copy.types.Size!.doc.summary])
+						.toEqual([other, [], 'One size.'])
+				}
+			}
+		}, 120_000)
+
+		it('of the items of a tuple that repeats a type are about that type', () => {
+			const types = ['interface Row { id: string }', 'interface Cell { width: number }']
+			for (const tuple of ['[Row, Row]', '[Row, ...Row[]]', 'readonly [Row, Row | null]', '[Row, Row, Row]']) {
+				const ir = extractInterfaces(`{ properties: { pair: ${tuple} }, events: { moved: [] | [pair: ${tuple}] } }`, types)
+				const pair = { ...text('Both.'), items: row('A row of the pair.') }
+				const { copy, problems } = document(ir, {}, { moved: [pair] }, {}, { pair })
+				expect([tuple, problems, copy.types.Row!.doc.summary])
+					.toEqual([tuple, [], 'A row of the pair.'])
+			}
+			const itemsOf = (type: string) => (extractInterfaces(`{ properties: { pair: ${type} } }`, types).plugins[0]!.properties[0]!.shape as any).items
+			expect([itemsOf('[Row, Row]'), itemsOf('[string, string]').kind, itemsOf('[Row, Cell, Row]').members.length, itemsOf('[Row, string | null]').members.length])
+				.toEqual([{ kind: 'ref', name: 'Row' }, 'string', 2, 2])
+		}, 120_000)
+
 		it('of another name are not reported beside `unknown`, where they can be about that', () => {
 			const types = ['interface Row { id: string }', 'interface Box { cell: { kind: \'row\', value: Row } | { kind: \'raw\', value: unknown } }']
 			const boxOf = (ref: string) => ({ ...text('It.'), fields: { cell: { ...text('The cell.'), fields: { kind: text('Which.'), value: { ...text('The value.'), ref } } } } })
@@ -1324,6 +1391,18 @@ describe('types from elsewhere', () => {
 				const { problems } = document(extractInterfaces('{ properties: { first: Box, second: Box } }', types), {}, {}, { Row: row('A row.'), Cell: row('A row.') }, { first: boxOf(first), second: boxOf(second) })
 				expect([first, problems])
 					.toEqual([first, []])
+			}
+			// The members can have names, and the union, too.
+			const named = ['interface Row { id: string }', 'interface RowCell { kind: \'row\', value: Row }', 'interface RawCell { kind: \'raw\', value: unknown }', 'type Cell = RowCell | RawCell']
+			for (const type of ['RowCell | RawCell', 'Cell', 'RawCell | { kind: \'row\', value: Row }']) {
+				for (const value of [{ ref: 'Anything' }, {}, { fields: { width: text('How wide.') } }]) {
+					const cell = { ...text('It.'), fields: { kind: text('Which.'), value: { ...text('The value.'), ...value } } }
+					const ir = extractInterfaces(`{ properties: { first: ${type}, second: ${type}, row: Row } }`, named)
+					const { copy, problems } = document(ir, {}, {}, { Anything: text('Any value.') }, { first: cell, second: cell, row: row('It.') })
+					expect([type, value, problems, fieldTexts(copy)
+						.includes('The value.')])
+						.toEqual([type, value, [], true])
+				}
 			}
 		}, 120_000)
 
@@ -1360,6 +1439,15 @@ describe('types from elsewhere', () => {
 			const { copy: rest } = document(extractInterfaces('{ methods: { add: (...lists: [rows: Names[]] | [rows: Names[], more: Names[]]) => void } }', ['type Names = string[]']), { add: { params: [{ ...text('The rows.'), items: about }], returns: { description: 'Nothing.' } } })
 			expect(rest.types.Names!.doc.summary)
 				.toBe('The names of one row.')
+			// So does one in type docs with a name of their own, and one with more to say is complete in itself.
+			const row = ['interface Row { id: string }']
+			const listed = document(extractInterfaces('{ events: { sent: [] | [rows: Row[]] } }', row), {}, { sent: [{ ...text('The rows.'), ref: 'Listed' }] }, { Listed: { ...text('A list.'), items: text('One row.') } })
+			expect(listed.copy.types.Row!.doc.summary)
+				.toBe('One row.')
+			const listsOfRows = extractInterfaces('{ methods: { add: (...lists: [rows: Rows] | [rows: Rows, one: Row]) => void } }', [...row, 'type Rows = Row[]'])
+			const whole = document(listsOfRows, { add: { params: [{ ...text('The rows.'), items: { ...text('One row.'), fields: { id: text('The id.') } } }], returns: { description: 'Nothing.' } } })
+			expect([whole.problems.filter(problem => !problem.includes('returns')), whole.copy.types.Row!.doc.summary])
+				.toEqual([[], 'One row.'])
 			// Beside another type it is about neither.
 			const { copy } = document(extractInterfaces('{ events: { sent: [] | [rows: (Names | Row)[]] } }', ['type Names = string[]', 'interface Row { id: string }']), {}, { sent: [{ ...text('The rows.'), items: about }] })
 			expect([copy.types.Names!.doc.summary, copy.types.Row!.doc.summary])

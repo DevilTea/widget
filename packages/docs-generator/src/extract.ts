@@ -396,8 +396,12 @@ export function extractIrFromProgram(program: ts.Program, options: ExtractOption
 		if (checker.isTupleType(type)) {
 			const elements = checker.getTypeArguments(type as ts.TypeReference)
 				.map(element => shapeOf(element, depth + 1))
+			// A type that stands at several positions is one type of the items (`[Point, Point]`, `[Point, Point | null]`).
+			const members = elements.flatMap(shape => shape.kind === 'union' ? shape.members : [shape])
+			const distinct = new Map(members.map(member => [JSON.stringify(member), member]))
+			const items = distinct.size === members.length ? elements : [...distinct.values()]
 			// The empty tuple has items of no type: a union without members (see `isEmptyTuple` in `schema.ts`).
-			return { kind: 'array', items: elements.length === 1 ? elements[0]! : { kind: 'union', members: elements } }
+			return { kind: 'array', items: items.length === 1 ? items[0]! : { kind: 'union', members: items } }
 		}
 		if (checker.isArrayType(type))
 			return { kind: 'array', items: shapeOf(checker.getTypeArguments(type as ts.TypeReference)[0]!, depth + 1) }
