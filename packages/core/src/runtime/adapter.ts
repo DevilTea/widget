@@ -583,6 +583,8 @@ function releaseLeftovers(): void {
 		// Only States that were written: nothing to evaluate or to tell, and a batch would run the other effects of a flush now.
 		if (hostCall.unheard === null && hostCall.recovered === null && hostCall.reread === null)
 			break
+		const { unheard } = hostCall
+		const remarks = unheard?.remarks
 		startBatch()
 		try {
 			if (marked === undefined) {
@@ -606,6 +608,12 @@ function releaseLeftovers(): void {
 			hostCall.hasLeftover = hostCall.unheard !== null
 			hostCall.reread = null
 			hostCall.rereadInEffect = false
+			// Not even for the first of them: another round would fail in the same way, without end. A later operation does it.
+			if (unheard !== null && hostCall.unheard === unheard && unheard.remarks === remarks) {
+				closeBatches()
+				hostCall.hasLeftover = true
+				return
+			}
 		}
 		closeBatches()
 	}

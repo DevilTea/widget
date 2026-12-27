@@ -548,9 +548,9 @@ export function tellOfRecovered(marked: Set<ThrownProperty> | null): void {
 		if (!above.has(p.currentNode as AlienNode))
 			tellDependents(p)
 	}
-	// One that is running is not queued for this, and hears of a later write only when it is `Recursed`, too.
+	// Without `Recursed`, one that is running, or that is below something which is being checked, would stop every later write.
 	for (const node of missed)
-		node.flags |= (node.flags & ALIEN_RECURSED_CHECK) === 0 ? ALIEN_DIRTY : ALIEN_DIRTY | ALIEN_RECURSED
+		node.flags |= ALIEN_DIRTY | ALIEN_RECURSED
 	for (const p of told)
 		marked?.add(p)
 }

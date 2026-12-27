@@ -231,6 +231,32 @@ describe('a read that throws', () => {
 		expect(heard)
 			.toEqual([14, 28, 42])
 	})
+
+	it('leaves the subscribers of a State that it wrote in another Runtime told of it', () => {
+		for (const length of LENGTHS) {
+			const text = signal('1')
+			const other = createWidget(['input'], chain(length))
+			const parsed = computed(() => {
+				const value = JSON.parse(text())
+				if (value > 1) {
+					other.state.input.set(value)
+					throw new SyntaxError('Too much.')
+				}
+				return value
+			})
+			const failing = createWidget([], { parsed: [[], () => parsed()] })
+			const heard: unknown[] = []
+			other.properties[`c${length - 1}`].subscribe((result: any) => heard.push(result.value))
+			failing.properties.parsed.get()
+			for (const value of ['2', '3']) {
+				text(value)
+				expect(() => failing.properties.parsed.get())
+					.toThrow(SyntaxError)
+			}
+			expect([length, heard])
+				.toEqual([length, [2 * length, 3 * length]])
+		}
+	})
 })
 
 describe('an effect of the host that reads two Runtimes, each with a Property that overflows', () => {
@@ -435,6 +461,54 @@ describe('random long chains of Properties and computeds of the host', () => {
 				's0 n15 % 8',
 			]),
 			steps: [{ writes: [['s1', 5]], isRead: true }, { writes: [['s1', 4]], isRead: false }, { writes: [['s1', 2]], isRead: false }, { writes: [['s0', 1]], isRead: true }],
+			observed: [],
+		})
+	})
+
+	it('have them when a computed reads after an unwinding that no evaluation in progress is below', () => {
+		check({
+			states: 1,
+			nodes: parse([
+				's0 % 3',
+				'n0 % 3',
+				'n1 % 3',
+				'n2 % 3',
+				'n3 % 3',
+				'n4 % 3',
+				'n5 % 3',
+				'n6 % 3',
+				's0 n7 % 3',
+				's0 n8 % 3',
+				'n9 % 3',
+				'n10 % 3',
+				'n11 % 3',
+				'n12 % 3',
+				'n13 % 3',
+				'n14 % 3',
+				'n15 % 3',
+				's0 n16 % 3',
+				'n17 % 3',
+				'n18 % 3',
+				'n19 % 3',
+				's0 n20 % 3',
+				'n21 % 3',
+				'n22 % 3',
+				'n23 % 3',
+				'n24 % 3',
+				's0 n25 % 3',
+				'n26 % 3',
+				's0 n27 % 3',
+				's0 n28 % 3',
+				's0 n29 % 3',
+				'n30 % 3',
+				's0 n31 % 3',
+				's0 n32 % 3',
+				's0 n33 % 3',
+				's0 n34 % 3',
+				'computed catching n35 n0 s0 % 3',
+				'n36 % 3',
+			]),
+			steps: [{ writes: [['s0', 0]], isRead: true }, { writes: [['s0', 1]], isRead: true }, { writes: [['s0', 0]], isRead: false }],
 			observed: [],
 		})
 	})

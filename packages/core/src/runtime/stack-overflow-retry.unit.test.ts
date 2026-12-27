@@ -15,7 +15,8 @@
 
 import type { ExecutionResult } from '../index'
 import type { WidgetChild } from '../types'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { computed } from 'alien-signals'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createWidgetPlugin, createWidgetSystem, setIsolatedErrorHandler, undocumented } from '../index'
 import { inspectRuntime } from '../inspection'
 import { hostCall, runRuntimeOperation } from './adapter'
@@ -1536,5 +1537,116 @@ describe('a Property that a host read with almost no stack left', () => {
 			.toThrow(RangeError)
 		expect(runtime.getWidget('top').properties.report.get().value)
 			.toEqual(['unavailable', 1])
+	})
+})
+
+describe('a call whose end has no stack left to evaluate an overflow again', () => {
+	it('returns, and the next one is as usual', async () => {
+		let attempts = 0
+		let isExhausted = true
+		vi.resetModules()
+		// The engine can need more stack there the first time than the calls before did, since it still compiles it. Stopped after
+		// a while, so that a call that would try without end fails here.
+		vi.doMock('./overflow', async (importOriginal) => {
+			const original = await importOriginal<typeof import('./overflow')>()
+			return { ...original, retryUnheard: (marked: Parameters<typeof original.retryUnheard>[0]) => {
+				if (isExhausted && ++attempts < 1000)
+					throw engineOverflow
+				original.retryUnheard(marked)
+			} }
+		})
+		const fresh = await import('../index')
+		vi.doUnmock('./overflow')
+		const number = { description: undocumented, validate: (_input: unknown): _input is number => true, default: () => 0 }
+		let isDeep = true
+		const plugin = (fresh.createWidgetPlugin('host')
+			.description(fresh.undocumented)
+			.interfaces<any>() as any)
+			.state((state: any) => state.input(number))
+			.properties((property: any) => property.flaky({
+				description: undocumented,
+				registerDeps: ({ dep }: any) => ({ input: dep.self.state.get('input') }),
+				compute: ({ deps }: any) => {
+					const input = deps.input().value
+					if (input > 0 && isDeep)
+						throw engineOverflow
+					return input
+				},
+			}))
+			.done()
+		const system: any = fresh.createWidgetSystem({ plugins: [plugin] })
+		const widget = system.createBlueprint({ id: 'root', type: 'host' })
+			.createRuntime()
+			.getWidget('root')
+		const heard: unknown[] = []
+		widget.properties.flaky.subscribe((result: any) => heard.push(result.value))
+		widget.state.input.set(1)
+		expect(attempts)
+			.toBe(1)
+		isExhausted = false
+		isDeep = false
+		widget.state.input.set(2)
+		expect(heard)
+			.toEqual([2])
+		expect(widget.properties.flaky.get().value)
+			.toBe(2)
+	})
+})
+
+describe('a computed of the host above a Property that recovers from an overflow', () => {
+	it('hears of every later write', () => {
+		let sign: () => number = () => 1
+		const number = { description: undocumented, validate: (_input: unknown): _input is number => true, default: () => 0 }
+		const plugin = (createWidgetPlugin('host')
+			.description(undocumented)
+			.interfaces<any>() as any)
+			.state((state: any) => state.size(number)
+				.factor(number))
+			.properties((property: any) => property
+				.depth({
+					description: undocumented,
+					registerDeps: ({ dep }: any) => ({ size: dep.self.state.get('size') }),
+					compute: ({ deps }: any) => {
+						const size = deps.size().value
+						if (size > 1000)
+							throw engineOverflow
+						return size
+					},
+				})
+				.shown({
+					description: undocumented,
+					registerDeps: ({ dep }: any) => ({ depth: dep.self.properties.get('depth') }),
+					compute: ({ deps }: any) => {
+						try {
+							return deps.depth().value
+						}
+						catch {
+							return -1
+						}
+					},
+				})
+				.scaled({
+					description: undocumented,
+					registerDeps: ({ dep }: any) => ({ factor: dep.self.state.get('factor') }),
+					compute: ({ deps }: any) => deps.factor().value * sign(),
+				}))
+			.done()
+		const system: any = createWidgetSystem({ plugins: [plugin] })
+		const widget = system.createBlueprint({ id: 'root', type: 'host' })
+			.createRuntime()
+			.getWidget('root')
+		sign = computed(() => widget.properties.shown.get().value === 0 ? 0 : 1)
+		const label = computed(() => widget.properties.scaled.get().value)
+		widget.state.size.set(5000)
+		widget.state.factor.set(1)
+		const seen = [label()]
+		widget.state.size.set(10)
+		seen.push(label())
+		for (const factor of [2, 3, 4]) {
+			widget.state.factor.set(factor)
+			seen.push(label())
+		}
+		expect(seen)
+			.toEqual([1, 1, 2, 3, 4])
 	})
 })

@@ -367,6 +367,7 @@ function remarkUnwound(): void {
 	const { unwound, markedEarly } = segment
 	segment.unwound = null
 	segment.markedEarly = null
+	segment.markedFor = undefined
 	markUnwound(unwound, markedEarly, null)
 }
 
@@ -896,6 +897,7 @@ function endSegment(): void {
 	segment.driven = null
 	segment.unwound = null
 	segment.markedEarly = null
+	segment.markedFor = undefined
 	try {
 		markUnwound(unwound, markedEarly, null)
 	}
@@ -1525,7 +1527,8 @@ function bindPropertyFunctions(p: PropertyCell): void {
 			segment.isTargetOpen = savedTargetOpen
 			segment.unwound = savedUnwound
 			segment.markedEarly = savedMarkedEarly
-			segment.markedFor = subscriber
+			// Only for an unwinding in progress: kept longer, it would keep a disposed Runtime alive.
+			segment.markedFor = savedUnwound === null ? undefined : subscriber
 			if (subscriber !== undefined) {
 				hostCall.isInHostComputed = isInHostComputed
 				setActiveSub(subscriber)
