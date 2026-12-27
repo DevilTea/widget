@@ -233,11 +233,10 @@ function createDocsIds(): DocsIds {
 type LateDocs = ReadonlyMap<string, readonly Candidate[]>
 
 /**
- * Joined docs can grow by a level in each round, in all of their fields. Counted are only the rounds that found docs of this
- * kind. After the first ones, only a round that finds fewer than the one before, or one, is followed: others can grow without end.
+ * In how many passes late docs of one type are added. Joined docs can grow by a level in each, in all of their fields, without
+ * end. Counted for each type, since those of one can show what another one lacks, through a chain of types of any length.
  */
-const MAX_LATE_ROUNDS = 16
-const MAX_GROWING_LATE_ROUNDS = 2
+const MAX_LATE_ROUNDS = 2
 
 export function applyPluginDocs(ir: SystemIr, runtime: RuntimeFacts): void {
 	// The first pass finds the named types that a `ref` documents with their own type docs; the second applies with those
@@ -252,20 +251,18 @@ export function applyPluginDocs(ir: SystemIr, runtime: RuntimeFacts): void {
 	const late = new Map<string, Candidate[]>()
 	const knownLate = new Set<string>()
 	const ids = createDocsIds()
-	let lastFound = Infinity
-	for (let rounds = 0; ;) {
+	const lateRounds = new Map<string, number>()
+	for (;;) {
 		const count = countUnlisted()
 		const result = applyOnce(ir, runtime, known, unlistedUnions, late, ids)
 		const isSettled = [...result.reached].every(name => known.has(name)) && countUnlisted() === count
-		const all = [...result.late].flatMap(([name, list]) => list.map(candidate => ({ name, candidate, key: `${name} ${candidate.partial === true} ${ids.nestedIdOf(candidate.node)}` })))
+		const found = [...result.late].filter(([name]) => (lateRounds.get(name) ?? 0) < MAX_LATE_ROUNDS)
+			.flatMap(([name, list]) => list.map(candidate => ({ name, candidate, key: `${name} ${candidate.partial === true} ${ids.nestedIdOf(candidate.node)}` })))
 			.filter(({ key }) => !knownLate.has(key))
-		const found = rounds >= MAX_LATE_ROUNDS || (rounds >= MAX_GROWING_LATE_ROUNDS && all.length >= lastFound && all.length > 1) ? [] : all
 		if (isSettled && found.length === 0)
 			return
-		if (found.length > 0) {
-			rounds++
-			lastFound = found.length
-		}
+		for (const name of new Set(found.map(({ name }) => name)))
+			lateRounds.set(name, (lateRounds.get(name) ?? 0) + 1)
 		known = new Set([...known, ...result.reached])
 		for (const { name, candidate, key } of found) {
 			if (!knownLate.has(key))
