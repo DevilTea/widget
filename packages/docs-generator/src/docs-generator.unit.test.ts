@@ -1370,6 +1370,122 @@ describe('types from elsewhere', () => {
 			}
 		}, 120_000)
 
+		it('of a type beside another one without a shape do not count as docs of it when they say nothing about it', () => {
+			const types = ['type Names = string[]', 'interface Row { id: string }']
+			const docs = { names: { ...text('The names.'), items: text('One name.') }, more: text('More names.'), cell: { ...text('The cell.'), items: { fields: { id: text('The id.') } } } }
+			for (const other of ['boolean[]', 'Date[]', '(() => void)[]']) {
+				const ir = extractInterfaces('{ properties: { all: All, row: Row } }', [...types, `interface All { names: Names, more: Names, cell: Names | Row[] | ${other} }`])
+				const { copy, problems } = document(ir, {}, {}, { All: { ...text('It.'), fields: docs } }, { all: { ...text('It.'), ref: 'All' }, row: row('It.') })
+				const all = copy.types.All!.shape
+				expect([other, problems, copy.types.Names!.shape.kind === 'array' && copy.types.Names!.shape.itemsDoc?.summary, all.kind === 'object' && all.properties.slice(0, 2)
+					.map(property => property.shape)])
+					.toEqual([other, [], 'One name.', [{ kind: 'ref', name: 'Names' }, { kind: 'ref', name: 'Names' }]])
+			}
+		}, 120_000)
+
+		it('beside a value without a shape are no reason to leave out what other docs of the type miss, in any order', () => {
+			const types = ['interface RowCell { value: { id: string, size: string } }', 'interface RawCell { value: unknown }']
+			const cell = { ...text('It.'), fields: { value: { ...text('The value.'), fields: { id: text('The id.') } } } }
+			for (const [members, missing] of [
+				['beside: RowCell | RawCell', []],
+				['whole: RowCell, beside: RowCell | RawCell', ['missing-doc properties.whole.fields.value.fields.size']],
+				['beside: RowCell | RawCell, whole: RowCell', ['missing-doc properties.whole.fields.value.fields.size']],
+			] as const) {
+				const { problems } = document(extractInterfaces(`{ properties: { ${members} } }`, types), {}, {}, {}, { beside: cell, ...(missing.length > 0 ? { whole: cell } : {}) })
+				expect([members, problems])
+					.toEqual([members, missing])
+			}
+			// Also where they are joined with those of one of several payloads.
+			const joined = document(extractInterfaces('{ properties: { whole: RowCell }, events: { sent: [] | [beside: RowCell | RawCell] } }', [types[0]!.replace('size', 'color: string, size'), types[1]!]), {}, { sent: [{ ...text('It.'), fields: { value: { ...text('The value.'), fields: { color: text('The color.') } } } }] }, {}, { whole: cell })
+			expect(joined.problems)
+				.toEqual(['missing-doc properties.whole.fields.value.fields.size'])
+		}, 120_000)
+
+		it('beside a value without a shape are taken for a type without an object, for lists and dictionaries, and for a rest parameter', () => {
+			const types = ['type Size = \'sm\' | \'lg\'', 'type Names = string[]', 'interface Row { id: string }', 'type Rows = Row[]', 'type AnyRows = unknown[]', 'type Dict = Record<string, Row>', 'type AnyDict = Record<string, unknown>']
+			// Type docs with the name of no type can be meant for the value without a shape.
+			for (const type of ['Size', 'Names', 'Size | null', 'Row']) {
+				const ir = extractInterfaces(`{ properties: { cell: { kind: 'row', value: ${type} } | { kind: 'raw', value: unknown } } }`, types)
+				const { problems } = document(ir, {}, {}, { AnyValue: text('Any value.') }, { cell: { ...text('It.'), fields: { kind: text('Which.'), value: { ...text('The value.'), ref: 'AnyValue' } } } })
+				expect([type, problems])
+					.toEqual([type, []])
+			}
+			for (const [type, docs] of [['Rows | AnyRows', { items: text('One.') }], ['Dict | AnyDict', { values: text('One.') }]] as const) {
+				const { problems } = document(extractInterfaces(`{ properties: { all: ${type} } }`, types), {}, {}, {}, { all: { ...text('It.'), ...docs } })
+				expect([type, problems])
+					.toEqual([type, []])
+			}
+			const filter = { ...text('The filter.'), fields: { op: text('Which.'), value: { ...text('The value.'), items: text('One size.') } } }
+			for (const [signature, params] of [
+				['(...filters: Filter[]) => void', [filter]],
+				['(name: string, ...filters: Filter[]) => void', [text('The name.'), filter]],
+				['(filter?: Filter, ...names: string[]) => void', [filter]],
+			] as const) {
+				const ir = extractInterfaces(`{ methods: { add: ${signature} } }`, [...types, 'type Filter = { op: \'in\', value: Size[] } | { op: \'is\', value: () => void }'])
+				const { copy, problems } = document(ir, { add: { params: [...params], returns: { description: 'Nothing.' } } })
+				expect([signature, problems.filter(problem => !problem.includes('returns')), copy.types.Size!.doc.summary])
+					.toEqual([signature, [], 'One size.'])
+			}
+		}, 120_000)
+
+		it('of another name are reported below type docs in place, and where docs that lack fields complete them', () => {
+			const types = ['interface Row { id: string }', 'interface Panel { title: string }', 'interface Holder { cell: Row, box: { row: Row } }']
+			const panel = { ...text('A panel.'), fields: { id: text('The id.') } }
+			const cell = (docs: object) => ({ ...text('The cell.'), ...docs })
+			const inline = { fields: { id: text('The id.') } }
+			const holder = (docs: object, box: object = { fields: { row: cell(inline) } }) => ({ ...text('It.'), fields: { cell: cell(docs), box: { ...text('The box.'), ...box } } })
+			for (const payload of ['[holder: Holder]', '[] | [holder: Holder]']) {
+				const ir = extractInterfaces(`{ properties: { first: Holder, panel: Panel }, events: { moved: ${payload} } }`, types)
+				const { problems } = document(ir, {}, { moved: [holder(inline)] }, { Panel: { ...text('A panel.'), fields: { title: text('The title.') } } }, { first: holder({ ref: 'Panel' }), panel: { ...text('It.'), ref: 'Panel' } })
+				expect([payload, problems.filter(problem => problem.includes('ref'))])
+					.toEqual([payload, ['name-mismatch properties.first.fields.cell.ref']])
+			}
+			const ir = extractInterfaces('{ properties: { first: Holder, second: Holder } }', types)
+			const { problems } = document(ir, {}, {}, { Wrong: panel, Box: { ...text('A box.'), fields: { row: cell({ ref: 'Wrong' }) } } }, { first: holder(inline), second: holder(inline, { ref: 'Box' }) })
+			expect(problems)
+				.toEqual(['name-mismatch types.Box.fields.row.ref'])
+		}, 120_000)
+
+		it('beside a value without a shape can leave out fields at any depth, in place and with a ref', () => {
+			const types = ['interface Row { id: string }', 'interface First { inner: Row }', 'interface Second { inner: unknown }', 'interface A { value: First }', 'interface B { value: Second }']
+			const value = { ...text('The value.'), fields: { inner: text('What is in it.') } }
+			const typeDocs = { Value: { ...text('A value.'), fields: { inner: text('What is in it.') } } }
+			for (const type of ['{ value: { inner: Row } } | { value: { inner: unknown } }', '{ value: First } | { value: Second }', 'A | B', '{ value: { inner: Row }[] } | { value: { inner: unknown }[] }', '{ value: Record<string, First> } | { value: Record<string, Second> }']) {
+				const inElement = (docs: object): object => type.includes('[]') ? { ...text('The values.'), items: docs } : type.includes('Record') ? { ...text('The values.'), values: docs } : docs
+				for (const docs of [value, { ...text('The value.'), ref: 'Value' }]) {
+					for (const members of [`first: ${type}`, `first: ${type}, second: ${type}`]) {
+						const place = { ...text('It.'), fields: { value: inElement(docs) } }
+						const { problems } = document(extractInterfaces(`{ properties: { ${members} } }`, types), {}, {}, 'ref' in docs ? typeDocs : {}, { first: place, ...(members.includes('second') ? { second: place } : {}) })
+						expect([members, docs, problems.filter(problem => !problem.startsWith('unused-doc'))])
+							.toEqual([members, docs, []])
+					}
+				}
+			}
+			const { problems } = document(extractInterfaces('{ properties: { deeper: { value: { first: First } } | { value: { first: Second } } } }', types), {}, {}, { Value: { ...text('A value.'), fields: { first: value } } }, { deeper: { ...text('It.'), fields: { value: { ...text('The value.'), ref: 'Value' } } } })
+			expect(problems)
+				.toEqual([])
+		}, 120_000)
+
+		it('that say more than type docs with a description alone, or describe a type otherwise where they are joined, conflict with them', () => {
+			const names = ['type Names = string[]', 'type Dict = Record<string, string>']
+			for (const [type, more] of [['Names', { items: text('One name.') }], ['Dict', { values: text('One value.') }]] as const) {
+				for (const members of [`more: ${type}, whole: ${type}`, `whole: ${type}, more: ${type}`]) {
+					const { problems } = document(extractInterfaces(`{ properties: { ${members} } }`, names), {}, {}, { [type]: text('Some of them.') }, { more: { ...text('It.'), ...more }, whole: { ...text('It.'), ref: type } })
+					expect([members, problems])
+						.toEqual([members, ['docs-conflict properties.more']])
+				}
+			}
+			const types = ['interface Row { id: string }', 'type Rows = Row[]']
+			const ir = extractInterfaces('{ properties: { whole: Rows }, events: { sent: [] | [rows: Rows] } }', types)
+			const joined = document(ir, {}, { sent: [{ ...text('The rows.'), items: { ...text('A row of the event.'), fields: { id: text('The id.') } } }] }, { Row: row('A row.') }, { whole: { ...text('It.'), items: { ref: 'Row' } } })
+			expect(joined.problems)
+				.toEqual([expect.stringMatching(/^docs-conflict /)])
+			// The description of type docs that only the docs of a rest parameter name, beside those of another parameter.
+			const add = document(extractInterfaces('{ methods: { add: (first?: Row, ...more: Date[]) => void } }', types), { add: { params: [{ ...text('The first.'), fields: { id: text('The id.') } }, { ...text('The others.'), ref: 'Row' }], returns: { description: 'Nothing.' } } }, {}, { Row: row('A row.') })
+			expect(add.copy.types.Row!.doc.summary)
+				.toBe('A row.')
+		}, 120_000)
+
 		it('of the items of a tuple that repeats a type are about that type', () => {
 			const types = ['interface Row { id: string }', 'interface Cell { width: number }']
 			for (const tuple of ['[Row, Row]', '[Row, ...Row[]]', 'readonly [Row, Row | null]', '[Row, Row, Row]']) {
