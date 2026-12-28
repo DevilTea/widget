@@ -1807,6 +1807,47 @@ describe('a subscription whose first evaluation makes a listener change somethin
 			.toEqual([3, 3])
 	})
 
+	it('is told of the right value when another subscription evaluates the overflow that it heard of again', () => {
+		const { widget } = createHost(['input'], {
+			low: [['input'], low],
+			safe: [['low'], read => readOr('too deep', () => ({ value: read('low') }))],
+		})
+		const heard: unknown[] = []
+		widget.properties.safe.subscribe((result: any) => heard.push(result.value))
+		control.deep = true
+		widget.state.input.set(5)
+		control.deep = false
+		expect(heard)
+			.toEqual(['too deep'])
+		widget.properties.low.subscribe(() => {})
+		expect(heard)
+			.toEqual(['too deep', 5])
+	})
+
+	it('is told of nothing before it returns, also where another subscriber is, when only an overflow was evaluated again', () => {
+		const { widget } = createHost(['input'], {
+			low: [['input'], low],
+			safe: [['low'], (read, addDiagnostic) => readOr('too deep', () => {
+				const value = read('low')
+				addDiagnostic({ message: `It is ${value}.` })
+				return { value }
+			})],
+			card: [['low', 'safe'], read => `${readOr('none', () => ({ value: read('low') }))} ${read('safe')}`],
+		})
+		control.deep = true
+		widget.state.input.set(5)
+		widget.properties.safe.get()
+		const diagnostics: unknown[] = []
+		widget.properties.safe.subscribeDiagnostics((list: any) => {
+			diagnostics.push(list.length)
+		})
+		control.deep = false
+		const heard: unknown[] = []
+		widget.properties.card.subscribe((result: any) => heard.push(result.value))
+		expect([diagnostics, heard])
+			.toEqual([[1], []])
+	})
+
 	it('is told of the right value after one that an overflow made in the listener that also changed a State', () => {
 		const { widget } = createHost(['name', 'input'], {
 			low: [['input'], low],
