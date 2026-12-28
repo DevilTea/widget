@@ -1520,8 +1520,8 @@ for (const diagnostic of blueprint.diagnostics) {
 Two values that update each other, as here, cannot be two watchers. Write one Method per edit (`setNet`, `setGross`)
 that sets both States: only the caller knows which of the two the user edited.
 
-**When they run.** Core looks at the watchers when the outermost host operation (`set()`, a Method, `loadState()`,
-`widget.resetState()`) has done its writes. It goes through them once, in the order of their dependencies, and runs
+**When they run.** Core looks at the watchers when the outermost host operation (`set()`, a Method, `loadState()`
+without [`ignoreWatchers`](#loading-complete-values-ignorewatchers), `widget.resetState()`) has done its writes. It goes through them once, in the order of their dependencies, and runs
 each one whose `on` differs from the values it had last. State and Property subscribers are notified after that, so
 neither they nor a `get()` after the operation see a Runtime that is partly settled.
 
@@ -2364,7 +2364,8 @@ returns. It follows the rules of `RuntimeState.set()` and adds none of its own:
 - [Watchers](#watchers) run after the writes, as after any other operation. A listed value does not win over a
   watcher: when the load changes the `on` of a watcher that writes a listed State, the watcher's value stays. Loading
   the same values again keeps them, because `on` no longer changes. With a chain of *n* watchers whose results the
-  user had all edited, the saved values are in place after *n* + 1 loads.
+  user had all edited, the saved values are in place after *n* + 1 loads. For values that are complete, let one load
+  [ignore the watchers](#loading-complete-values-ignorewatchers) instead.
 - `resetState()` still goes back to the values of `createRuntime()`. To go back to your
   own starting values, call `resetState()` and then `loadState(values)` again.
 
@@ -2386,6 +2387,85 @@ accepted: read `runtime.getDiagnostics()` for the rejected ones.
 `loadState()` does not consult `authorWritable`: any declared State member can be set
 (see [Member declaration facts](#member-declaration-facts-and-value-contracts)).
 After `dispose()` it throws `WidgetSystemRuntimeDisposedError`.
+
+#### Loading complete values: `ignoreWatchers`
+
+```ts
+runtime.loadState(values, { ignoreWatchers: true })
+```
+
+With `ignoreWatchers: true` no [watcher](#watchers) runs because of the load, so no Event of one is delivered, and
+every listed value that `validate` accepts is in place after one load. Everything else is as described above. From then
+on the watchers compare with what the load left: to set the same value again triggers nothing, and a later change
+triggers as usual. Without watchers the option changes nothing.
+
+Use it for values that are already the outcome, where a watcher could only replace something the user chose: a
+complete saved session, or a complete submission that a server judges.
+
+<!-- sample: load-complete-values run -->
+```ts
+import { createWidgetPlugin, createWidgetSystem } from '@deviltea/widget-core'
+
+interface OrderInterfaces {
+	state: { country: string, carrier: string | null }
+	watchers: { suggestCarrier: void }
+}
+
+const orderPlugin = createWidgetPlugin('order')
+	.description('Where an order goes, and who takes it there.')
+	.interfaces<OrderInterfaces>()
+	.state(state => state
+		.country({ description: 'The country code.', validate: (input): input is string => typeof input === 'string' })
+		.carrier({
+			description: 'The carrier. The user may choose another one, or none.',
+			validate: (input): input is string | null => input === null || typeof input === 'string',
+		}))
+	.watchers(watchers => watchers.suggestCarrier({
+		description: 'Fills in the usual carrier for the country.',
+		registerDeps: ({ dep }) => ({
+			country: dep.self.state.get('country'),
+			setCarrier: dep.self.state.set('carrier'),
+		}),
+		on: ({ deps }) => [deps.country],
+		execute: ({ deps }) => {
+			const country = deps.country()
+			if (country.ok)
+				deps.setCarrier(country.value === 'TW' ? 'post' : 'courier')
+		},
+	}))
+	.done()
+
+const blueprint = createWidgetSystem({ plugins: [orderPlugin] })
+	.createBlueprint({ id: 'order', type: 'order' })
+if (blueprint.status !== 'valid')
+	throw new Error('invalid')
+
+// The user removed the carrier that was filled in. The submission leaves out what has no answer.
+const submission = { order: { country: 'TW' } }
+
+const judged = blueprint.createRuntime()
+judged.loadState(submission, { ignoreWatchers: true })
+const { state } = judged.getWidget('order')!
+console.log(state.carrier.get()) // null
+state.country.set('JP')
+console.log(state.carrier.get()) // courier
+
+// These values are only a part, and the carrier should follow: no option.
+const prefilled = blueprint.createRuntime()
+prefilled.loadState({ order: { country: 'TW' } })
+console.log(prefilled.getWidget('order')!.state.carrier.get()) // post
+```
+
+- **When not to use it.** When the values are only a part and the rest should follow from them, as in a link that
+  prefills one field, or in values from an older document whose new fields a watcher fills in.
+- A State that is not listed is not written, here too. In a new Runtime it has its `default`, or what an `immediate`
+  watcher wrote at creation. To restore a session exactly, save it with `snapshotState({ includeNull: true })`.
+- Called while another operation is in progress (from an Event listener or a State inspection listener), the load
+  ignores only its own changes. A trigger that the other operation had changed before the load is compared when that
+  operation ends, as usual, with the value it has then, so its watcher runs and can replace a loaded value. A watcher
+  that this one triggers runs, too. A State or Property subscriber is called after the watchers, so a load from there
+  leaves none to run.
+- What a State inspection listener writes while the values are set counts as part of the load.
 
 #### Reusing a Runtime: `resetState()`
 
@@ -2432,8 +2512,8 @@ of every State member, keyed by widget id and then member key. Members whose
 value is `null` are omitted, and so are widgets left with no entry. The shape is
 exactly what `loadState()` accepts, so the result can be loaded into another
 Runtime directly (see [Persisted documents](#persisted-documents)); with
-[watchers](#watchers), a value the user had edited after one may need
-[more than one load](#loading-state-loadstate). The object is
+[watchers](#watchers), load it with
+[`ignoreWatchers`](#loading-complete-values-ignorewatchers), or a value the user had edited after one is replaced. The object is
 owned by the caller, but the values inside it are the Runtime's own references,
 not clones. It throws `WidgetSystemRuntimeDisposedError` after `dispose()`.
 
@@ -4038,8 +4118,9 @@ State with a `default` can be cleared to `null`, take the snapshot with
 `{ includeNull: true }` (see [`snapshotState()`](#snapshotting-state-snapshotstate) for
 what that does to other `null` States), or the next Runtime starts it at its `default`
 again. A [watcher](#watchers) that the load triggers writes its State after the snapshot did,
-so a value the user had edited there is replaced: load the snapshot again to put it back (see
-[`loadState()`](#loading-state-loadstate) for how often).
+so a value the user had edited there is replaced. Pass
+[`{ ignoreWatchers: true }`](#loading-complete-values-ignorewatchers) to keep it, unless watchers of the new
+Blueprint should fill in what the snapshot does not have.
 
 <!-- sample: state-carry-over run -->
 ```ts

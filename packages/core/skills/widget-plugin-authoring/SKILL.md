@@ -322,7 +322,9 @@ console.log(JSON.stringify(state.answer.get())) // ""
 - Two values that update each other are a cycle. Write one Method per edit that sets both.
 - An exception in `execute` is isolated: the host's call returns normally, and what the watcher had written stays.
 - `runtime.loadState(values)` runs watchers too. When the load triggers a watcher that writes a listed State, the
-  watcher's value stays; loading the same values again keeps them. With *n* such watchers in a chain, load *n* + 1 times.
+  watcher's value stays. To restore values that are complete (a saved session, a submission to judge), pass
+  `{ ignoreWatchers: true }`: no watcher runs because of the load, and later changes trigger as usual. Leave it out when
+  the values are only a part and the rest should follow from them.
 
 ## 9. Source rules worth knowing
 

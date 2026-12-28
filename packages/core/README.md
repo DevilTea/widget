@@ -528,7 +528,8 @@ later occurrence is de-identified with its available subtree preserved.
   `Record<WidgetId, Record<string, unknown>>` (`null` members omitted unless
   `includeNull: true`), and `runtime.loadState(values)` sets such a record as one
   operation with the rules of `set()`; it returns a diagnostic for each widget or
-  key it skipped. `widget.resetState()` resets one widget. See
+  key it skipped. Watchers run after it, unless the values are complete and you pass
+  `{ ignoreWatchers: true }`. `widget.resetState()` resets one widget. See
   [Loading state](https://deviltea.github.io/widget/packages/widget-core#loading-state-loadstate) and
   [Reusing a Runtime](https://deviltea.github.io/widget/packages/widget-core#reusing-a-runtime-resetstate).
 - `deps.*` and `emit` callables are valid only while their own callback is the
