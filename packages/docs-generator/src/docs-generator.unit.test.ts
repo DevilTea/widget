@@ -1456,7 +1456,7 @@ describe('types from elsewhere', () => {
 					for (const members of [`first: ${type}`, `first: ${type}, second: ${type}`]) {
 						const place = { ...text('It.'), fields: { value: inElement(docs) } }
 						const { problems } = document(extractInterfaces(`{ properties: { ${members} } }`, types), {}, {}, 'ref' in docs ? typeDocs : {}, { first: place, ...(members.includes('second') ? { second: place } : {}) })
-						expect([members, docs, problems.filter(problem => !problem.startsWith('unused-doc'))])
+						expect([members, docs, problems])
 							.toEqual([members, docs, []])
 					}
 				}
@@ -1520,7 +1520,10 @@ describe('types from elsewhere', () => {
 			const panels = { ...text('What was picked.'), items: { ...text('A panel.'), fields: { id: text('The id.'), title: text('The title.') } } }
 			const picked = document(extractInterfaces('{ properties: { row: Row }, events: { picked: [panels: Panel[]] | [rows: Row[]] } }', types), {}, { picked: [panels] }, { Row: row('A row.') }, { row: { ...text('It.'), ref: 'Row' } })
 			expect([picked.problems, picked.copy.types.Panel!.doc.summary, picked.copy.types.Row!.doc.summary])
-				.toEqual([[], 'A panel.', 'A row.'])
+				.toEqual([[], '', 'A row.'])
+			// Rows have an `id`, too, so the text can be about both lists: it stays there.
+			expect(picked.copy.plugins[0]!.events[0]!.payload[0]!.shape)
+				.toMatchObject({ members: [{ kind: 'array', itemsDoc: { summary: 'A panel.' } }, { kind: 'array', itemsDoc: { summary: 'A panel.' } }] })
 			const named = document(extractInterfaces('{ properties: { rows: Rows }, events: { picked: [names: string[]] | [rows: Rows] } }', types), {}, { picked: [{ ...text('What was picked.'), items: text('One name.') }] }, { Row: row('A row.'), Rows: { ...text('Some rows.'), items: { ref: 'Row' } } }, { rows: { ...text('It.'), ref: 'Rows' } })
 			expect([named.problems, named.copy.types.Row!.doc.summary])
 				.toEqual([[], 'A row.'])
@@ -1557,6 +1560,31 @@ describe('types from elsewhere', () => {
 			}
 		}, 120_000)
 
+		it('with the name of the union of a type beside a value without a shape are meant for it', () => {
+			const types = ['interface Folder { value: Folder | Leaf }', 'interface Leaf { value: Date }', 'type Entry = Folder | Leaf']
+			const entry = { ...text('An entry.'), fields: { value: { ...text('What it holds.'), ref: 'Entry' } } }
+			const cell = { ...text('A cell.'), fields: { kind: text('Which.'), ...entry.fields } }
+			expect(document(extractInterfaces('{ properties: { it: Entry, cell: { kind: 1, value: Folder | Leaf } | { kind: 2, value: Date } } }', types), {}, {}, { Entry: entry }, { it: { ...text('It.'), ref: 'Entry' }, cell }).problems)
+				.toEqual([])
+		}, 120_000)
+
+		// With all of the docs compared again at each of the places, this took minutes.
+		it('of a union written out in each of its many types are compared once for each type', () => {
+			const names = Array.from({ length: 150 }, (_, index) => `Block${index}`)
+			const all = (): object => ({ kind: 'union', members: names.map(name => ({ kind: 'ref', name })) })
+			const doc = { summary: '', remarks: '' }
+			const property = (name: string, shape: object): object => ({ name, optional: false, shape, doc })
+			const ir: any = extractInterfaces('{ properties: { it: string } }')
+			ir.plugins[0].properties[0].shape = { kind: 'ref', name: 'Block' }
+			ir.types = Object.fromEntries(['Block', ...names].map(name => [name, { name, text: '', file: 'system.ts', doc, shape: name === 'Block'
+				? all()
+				: { kind: 'object', properties: [property('id', { kind: 'string' }), property('blocks', { kind: 'array', items: all() })] } }]))
+			const block = { ...text('A block.'), fields: { id: text('The id.'), blocks: { ...text('The blocks.'), items: { ref: 'Block' } } } }
+			const { copy, problems } = document(ir, {}, {}, { Block: block }, { it: { ...text('It.'), ref: 'Block' } })
+			expect([problems, new Set(names.map(name => (copy.types[name]!.shape as any).properties[1].doc.summary))])
+				.toEqual([[], new Set(['The blocks.'])])
+		}, 60_000)
+
 		it('of the items of one named type are its description, and no other docs of the list', () => {
 			const types = ['interface Row { id: string }', 'type Rows = Row[]', 'type Table = { kind: \'one\', rows: Row[] } | { kind: \'two\', rows: Row[] }']
 			for (const members of ['whole: Rows, more: Rows', 'more: Rows, whole: Rows']) {
@@ -1571,6 +1599,53 @@ describe('types from elsewhere', () => {
 				.toEqual([[], 'A row.'])
 		}, 120_000)
 
+		it('of items or values of several types stay on the list or dictionary, and those about one of them go to that type', () => {
+			const types = ['type Size = \'sm\' | \'lg\'', 'type Color = \'red\' | \'blue\'', 'interface Row { id: string }', 'interface Col { name: string }', 'type Rows = (Size | Color)[]', 'interface Holder { rows: Rows }']
+			const id = { id: text('The id.') }
+			const name = { name: text('The name.') }
+			const shown = (type: string, key: 'items' | 'values', docs: object, typeDocs: Record<string, any> = {}): unknown[] => {
+				const { copy, problems } = document(extractInterfaces(`{ properties: { it: { value: ${type} }, sizes: Size[], holder: Holder } }`, types), {}, {}, typeDocs, {
+					it: { ...text('It.'), fields: { value: { ...text('The value.'), [key]: { ...text('One of them.'), ...docs } } } },
+					sizes: { ...text('Sizes.'), items: text('A size.') },
+					holder: { ...text('A holder.'), fields: { rows: { ...text('The rows.'), items: text('A size or a color.') } } },
+				})
+				const value = (copy.plugins[0]!.properties[0]!.shape as any).properties[0].shape
+				const lists: any[] = value.kind === 'union' ? value.members : [value]
+				return [problems, lists.map(list => (list.itemsDoc ?? list.valuesDoc ?? list.additionalDoc)?.summary ?? null), Object.entries(copy.types)
+					.filter(([, { doc }]) => doc.summary === 'One of them.')
+					.map(([type]) => type), copy.types.Size!.doc.summary, (copy.types.Rows!.shape as any).itemsDoc.summary]
+			}
+			const kept = ['A size.', 'A size or a color.']
+			for (const type of ['(Size | Color)[]', '(Size | number)[]', '(Size | Color | null)[]', '[Size, Color]', '[Size, number]']) {
+				expect([type, ...shown(type, 'items', {})])
+					.toEqual([type, [], ['One of them.'], [], ...kept])
+			}
+			for (const type of ['Record<string, Size | Color>', '{ first: Size, [key: string]: Size | Color }']) {
+				expect([type, ...shown(type, 'values', {})])
+					.toEqual([type, [], ['One of them.'], [], ...kept])
+			}
+			// Each list alone has one type.
+			expect(shown('Size[] | string[]', 'items', {}))
+				.toEqual([[], ['One of them.', 'One of them.'], [], ...kept])
+			expect(shown('(Row | Col)[]', 'items', { fields: { ...id, ...name } }))
+				.toEqual([[], ['One of them.'], [], ...kept])
+			expect(shown('(Row | Size)[]', 'items', { fields: id }))
+				.toEqual([[], [null], ['Row'], ...kept])
+			expect(shown('(Row | Size)[]', 'items', { ref: 'Row' }, { Row: { ...text('One of them.'), fields: id } }))
+				.toEqual([[], [null], ['Row'], ...kept])
+			expect(shown('Row[] | string[]', 'items', { fields: id }))
+				.toEqual([[], [null, 'One of them.'], ['Row'], ...kept])
+		}, 120_000)
+
+		it('of the items of one type in a named list of several are its description, and no other docs of the list', () => {
+			const types = ['interface Row { id: string }', 'type Mixed = (Row | number)[]', 'type Holder = { mixed: (Row | number)[] } | { other: Mixed }']
+			const fields = { id: text('The id.') }
+			const holder = (items: object): object => ({ mixed: { ...text('The items.'), items }, other: { ...text('The others.'), items } })
+			const { copy, problems } = document(extractInterfaces('{ properties: { first: Holder, second: Holder } }', types), {}, {}, { Holder: { ...text('A holder.'), fields: holder({ fields }) } }, { first: { ...text('It.'), ref: 'Holder' }, second: { ...text('It.'), fields: holder({ ...text('A row.'), fields }) } })
+			expect([problems, copy.types.Row!.doc.summary])
+				.toEqual([[], 'A row.'])
+		}, 120_000)
+
 		it('that lack nothing are the entry also when they are found after some that can lack fields', () => {
 			const types = ['interface Full { value: { id: string } }', 'interface Raw { value: unknown }', 'interface Box { full: Full }']
 			const value = text('The value.')
@@ -1579,6 +1654,153 @@ describe('types from elsewhere', () => {
 				const { copy, problems } = document(extractInterfaces(`{ properties: { ${members} } }`, types), {}, {}, typeDocs, { either: { ...text('It.'), fields: { value } }, box: { ...text('It.'), ref: 'Box' } })
 				expect([members, problems, fieldTexts(copy), (copy.types.Box!.shape as any).properties[0].shape])
 					.toEqual([members, [], expect.arrayContaining(['The id.', 'The value.']), { kind: 'ref', name: 'Full' }])
+			}
+		}, 120_000)
+
+		describe('from several plugins', () => {
+			interface Part { name: string, interfaces: string, docs: { config?: object, events?: Record<string, object[]>, properties?: Record<string, object>, types?: Record<string, object> } }
+			/** The System of these plugins, in this order. */
+			const documentAll = (types: readonly string[], parts: readonly Part[]): { copy: SystemIr, problems: string[] } => {
+				const irs = parts.map(({ interfaces }) => extractInterfaces(interfaces, types))
+				const copy: SystemIr = { ...irs[0]!, plugins: irs.map((ir, index) => ({ ...ir.plugins[0]!, type: parts[index]!.name })), types: Object.assign({}, ...irs.map(ir => ir.types)) }
+				applyPluginDocs(copy, { plugins: parts.map(({ name, docs }) => ({
+					type: name,
+					docs: {
+						description: 'A plugin.',
+						config: null,
+						slots: null,
+						state: null,
+						properties: null,
+						methods: null,
+						watchers: null,
+						reasons: null,
+						types: {},
+						...docs,
+						events: docs.events === undefined
+							? null
+							: Object.fromEntries(Object.entries(docs.events)
+									.map(([name, payload]) => [name, { description: 'An Event.', payload }])),
+					},
+				})) } as never)
+				return { copy, problems: copy.docsIssues.map(({ kind, where }) => `${kind} ${where}`) }
+			}
+			const config = (fields: object): object => ({ description: 'A config.', raw: { fields }, resolved: { fields } })
+			const orders = <Value>([first, ...rest]: readonly Value[]): Value[][] => first === undefined
+				? [[]]
+				: orders(rest)
+						.flatMap(order => Array.from({ length: order.length + 1 }, (_, at) => [...order.slice(0, at), first, ...order.slice(at)]))
+
+			it('stay in a copy in a config, in any order, where the first docs of the type can lack fields', () => {
+				const types = ['interface Cell { text: string }', 'interface Row { cell: Cell }', 'interface Table { first: Row }']
+				const first = { ...text('The first row.'), fields: { cell: { ...text('The cell of the first row.'), fields: { text: text('Its text.') } } } }
+				const table = { name: 'Table', interfaces: '{ config: { raw: { table: Table }, resolved: { table: Table } } }', docs: { config: config({ table: { ...text('The table.'), fields: { first } } }) } }
+				for (const other of ['{ key: string, cell: unknown }', '{ cell: unknown }']) {
+					const fields = { cell: text('The cell, or what stands for it.'), ...(other.includes('key') ? { key: text('The key.') } : {}) }
+					const picker = { name: 'Picker', interfaces: `{ events: { picked: [target: Row | ${other}] } }`, docs: { events: { picked: [{ ...text('What was picked.'), fields }] } } }
+					for (const parts of orders([table, picker])) {
+						const { copy, problems } = documentAll(types, parts)
+						expect([parts.map(({ name }) => name), problems, fieldTexts(copy)])
+							.toEqual([parts.map(({ name }) => name), [], expect.arrayContaining(['The cell of the first row.', 'Its text.'])])
+					}
+				}
+			}, 120_000)
+
+			it('of the items of a list in one tuple are not those of a named list in another', () => {
+				const types = ['interface Row { id: string }', 'interface Column { width: string }', 'type Rows = Row[]', 'interface Table { rows: Rows }', 'interface Sheet { rows: Column[] }']
+				const width = { width: text('The width.') }
+				const rows = { ...text('The rows.'), items: row('A row.') }
+				const columns = { ...text('What was picked.'), items: { ...text('A column.'), fields: width } }
+				for (const [payload, docs] of [
+					['[rows: Rows] | [columns: Column[]]', columns],
+					['[table: Table] | [sheet: Sheet]', { ...text('What was picked.'), fields: { rows: { ...text('The rows.'), items: columns.items } } }],
+				] as const) {
+					const editor = { name: 'Editor', interfaces: `{ events: { picked: ${payload} } }`, docs: { events: { picked: [docs] } } }
+					for (const place of [
+						{ name: 'Shown', interfaces: '{ config: { raw: { rows: Rows, table: Table }, resolved: { rows: Rows, table: Table } } }', docs: { config: config({ rows, table: { ...text('The table.'), fields: { rows } } }) } },
+						{ name: 'Shown', interfaces: '{ properties: { rows: Rows, table: Table } }', docs: { properties: { rows, table: { ...text('The table.'), fields: { rows } } } } },
+					]) {
+						for (const parts of orders<Part>([place, editor])) {
+							const { copy, problems } = documentAll(types, parts)
+							expect([payload, problems, copy.types.Row!.doc.summary])
+								.toEqual([payload, [], 'A row.'])
+						}
+					}
+				}
+			}, 120_000)
+
+			it('agree with the entry where two of them together say all that they do', () => {
+				const types = ['interface Row { id: string, tags: string[] }']
+				const id = text('The id.')
+				const full = { fields: { id, tags: { ...text('The tags.'), items: text('One tag.') } } }
+				const table = { name: 'Table', interfaces: '{ config: { raw: { row: Row }, resolved: { row: Row } } }', docs: { config: config({ row: { ...text('The row.'), ...full } }) } }
+				const editor = { name: 'Editor', interfaces: '{ events: { picked: [row: Row] | [id: string] } }', docs: { events: { picked: [{ ...text('The row, or its id.'), ...full }] } } }
+				const view = { name: 'View', interfaces: '{ properties: { row: Row } }', docs: { properties: { row: { ...text('The row shown.'), fields: { id, tags: text('The tags.') } } } } }
+				for (const parts of orders<Part>([table, editor, view])) {
+					const { copy, problems } = documentAll(types, parts)
+					expect([parts.map(({ name }) => name), problems, (copy.types.Row!.shape as any).properties[1].shape.itemsDoc.summary])
+						.toEqual([parts.map(({ name }) => name), [], 'One tag.'])
+				}
+			}, 120_000)
+
+			it('of a part that is untyped in another member lack nothing in the copy for another plugin', () => {
+				const types = ['interface Late { of: Inner | { at: unknown, id: string } }', 'interface Inner { at: { deep: string }, id: string }']
+				const late = (words: string): object => ({ row: { ...text('The row.'), fields: { of: { ...text(`${words} of.`), fields: { id: text(`${words} id.`), at: text(`${words} at.`) } } } } })
+				const interfaces = '{ config: { raw: { row: Late }, resolved: { row: Late } } }'
+				const { copy, problems } = documentAll(types, ['One', 'Other'].map(name => ({ name, interfaces, docs: { config: config(late(name)) } })))
+				expect([problems, fieldTexts(copy)])
+					.toEqual([[], expect.arrayContaining(['One at.', 'Other at.'])])
+			}, 120_000)
+		})
+
+		it('with a ref to a type of another tuple are not about the type of this one', () => {
+			const types = ['interface Row { id: string }', 'interface Column { id: string, width: string }', 'interface RowBox { content: Row }', 'interface ColumnBox { content: Column }']
+			const typeDocs = { Row: row('A row.'), Column: { ...text('A column.'), fields: { id: text('The id of the column.'), width: text('The width.') } } }
+			const content = (ref: string): object => ({ ...text('The box.'), fields: { content: { ...text('What is in it.'), ref } } })
+			for (const ref of ['Row', 'Column']) {
+				const { copy, problems } = document(extractInterfaces('{ properties: { box: RowBox }, events: { moved: [box: RowBox] | [box: ColumnBox] } }', types), {}, { moved: [content(ref)] }, typeDocs, { box: content('Row') })
+				expect([ref, problems, copy.types.Row!.doc.summary, copy.types[ref]!.doc.summary])
+					.toEqual([ref, [], 'A row.', typeDocs[ref as 'Row'].description])
+			}
+		}, 120_000)
+
+		it('of a list whose items have parts in common are not those of one of them', () => {
+			const types = ['interface Row { id: string }', 'interface Panel { id: string, title: string }']
+			const items = { ...text('A row, or a panel.'), fields: { id: text('The id.'), title: text('The title.') } }
+			const panel = { ...text('A panel.'), fields: items.fields }
+			for (const payload of ['[items: (Row | Panel)[]]', '[items: (Row | Panel)[]] | [id: string]', '[items: Record<string, Row | Panel>] | [id: string]']) {
+				const docs = payload.includes('Record') ? { values: items } : { items }
+				const { copy, problems } = document(extractInterfaces(`{ properties: { panel: Panel }, events: { moved: ${payload} } }`, types), {}, { moved: [{ ...text('What was moved.'), ...docs }] }, { Panel: panel }, { panel: { ...text('It.'), ref: 'Panel' } })
+				const shape: any = copy.plugins[0]!.events[0]!.payload[0]!.shape
+				const list = shape.kind === 'union' ? shape.members.find((member: any) => member.kind !== 'string') : shape
+				expect([payload, problems, copy.types.Panel!.doc.summary, copy.types.Row!.doc.summary, (list.itemsDoc ?? list.valuesDoc).summary])
+					.toEqual([payload, [], 'A panel.', '', 'A row, or a panel.'])
+			}
+		}, 120_000)
+
+		it('of a type without a shape for its recursion can refer to themselves there', () => {
+			const types = ['type End = \'done\' | \'cancelled\'', 'type Step<T> = { kind: \'last\', value: T, next: End } | { kind: \'step\', value: T, next: Step<T> }', 'type Flow = Step<string>', 'interface Other { id: string }']
+			const flow = (ref: string): object => ({ ...text('A flow.'), fields: { kind: text('Which.'), value: text('The value.'), next: { ...text('The next step, or how it ended.'), ref } } })
+			const problems = (ref: string): string[] => document(extractInterfaces('{ properties: { flow: Flow, other: Other } }', types), {}, {}, { Flow: flow(ref), Other: { ...text('Another.'), fields: { id: text('The id.') } } }, { flow: { ...text('It.'), ref: 'Flow' }, other: { ...text('It.'), ref: 'Other' } }).problems
+			expect([problems('Flow'), problems('Other')])
+				.toEqual([[], ['name-mismatch types.Flow.fields.next.ref']])
+		}, 120_000)
+
+		it('of a rest parameter beside an untyped value can leave out fields', () => {
+			const { problems } = document(extractInterfaces('{ methods: { add: (first?: { cell: unknown }, ...more: Row[]) => void } }', ['interface Cell { id: string }', 'interface Row { cell: Cell }']), { add: { params: [{ ...text('One.'), fields: { cell: text('The cell.') } }], returns: { description: 'Nothing.' } } })
+			expect(problems.filter(problem => !problem.includes('returns')))
+				.toEqual([])
+		}, 120_000)
+
+		it('that leave out what the type has without a shape in one member lack nothing', () => {
+			const types = ['interface Full { value: { id: string }, more: { inner: { id: string } } | { inner: unknown } }', 'interface Raw { value: unknown }', 'interface Box { full: Full | { more: { inner: unknown } } }']
+			const value = text('The value.')
+			const more = { ...text('More.'), fields: { inner: text('What is in it.') } }
+			const typeDocs = { Box: { ...text('A box.'), fields: { full: { ...text('The full one.'), fields: { value: { ...value, fields: { id: text('The id.') } }, more } } } } }
+			for (const members of ['either: Full | Raw, box: Box', 'box: Box, either: Full | Raw']) {
+				const { copy, problems } = document(extractInterfaces(`{ properties: { ${members} } }`, types), {}, {}, typeDocs, { either: { ...text('It.'), fields: { value, more } }, box: { ...text('It.'), ref: 'Box' } })
+				expect([members, problems, (copy.types.Full!.shape as any).properties[0].shape.properties[0].doc.summary, (copy.types.Box!.shape as any).properties[0].shape.members.map((member: any) => member.kind)
+					.sort()])
+					.toEqual([members, [], 'The id.', ['object', 'ref']])
 			}
 		}, 120_000)
 
