@@ -1,4 +1,5 @@
 /** When watchers run, in which order, and what the host and its subscribers see. */
+import type { LoadStateOptions } from '../index'
 import type { AnyWidgetPlugin } from '../plugin'
 import type { WidgetChild, WidgetInterfaces } from '../types'
 import * as fc from 'fast-check'
@@ -908,7 +909,7 @@ describe('loadState()', () => {
 })
 
 describe('loadState() with `ignoreWatchers`', () => {
-	const ignoreWatchers = { ignoreWatchers: true }
+	const ignoreWatchers: LoadStateOptions = { ignoreWatchers: true }
 	const answers = (runtime: any): unknown[] => ['a', 'b', 'c'].map(id => answer(runtime, id)
 		.get())
 	/** Calls `listener` once, at the next write of this State, that is, in the middle of the operation that writes it. */

@@ -153,6 +153,7 @@ export type {
 	BlueprintWidgetNodeBase,
 	BlueprintWidgetNodeView,
 	InvalidWidgetSystemBlueprint,
+	LoadStateOptions,
 	ResolvedBlueprintWidgetNode,
 	ResolvedBlueprintWidgetNodeFor,
 	ResolvedBlueprintWidgetNodeView,
