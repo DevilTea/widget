@@ -2497,10 +2497,12 @@ notification:
   called again when anything reads that member later in the same outermost
   call: another subscriber of it, a subscribed Property that depends on it, or a
   plain `get()` from any other listener that runs in the flush of a write.
-  Inspection listeners and the isolated-error handler run after the last flush of that call: a read by
+  Property inspection listeners and the isolated-error handler run after the last flush of that call: a read by
   them counts as one after it. It is not called again when it read the member itself
-  after its write, which a second `set()` of a State it observes does too: then
-  only a later change of the member calls it. When the read comes after that call has
+  after its write, which a second `set()` of a State it observes does too, and so does a read by a watcher, an Event listener or a
+  State or Event inspection listener that runs during its own write or Method call: then
+  only a later change of the member calls it. The same goes for a listener that sets a
+  `signal` of the host which the member reads, when another subscriber reads the member after it. When the read comes after that call has
   returned (a `get()` by the host), the listener is called during a later call,
   on this Runtime or another: today a Method call, a `loadState()`, a `resetState()`, a write
   that notifies a subscriber, or a write that changes that member's diagnostics
@@ -2633,7 +2635,9 @@ that one is evaluated again there, it can overflow once more, and after a few ro
 Core keeps what the `compute` made of the overflow. When no
 State changed since a subscriber was last notified, evaluating again, in whichever
 Runtime, notifies it only of another value: if a signal of the host that a `compute`
-reads has changed meanwhile, but the result is the same, that is not notified then.
+reads has changed meanwhile, but the result is the same, that is not notified then. Nor is a change of such a signal that a listener
+makes while `subscribe()` is running, if an overflow was evaluated again in that call, too. In some rare graphs of many
+Properties that catch one another's overflows, a subscriber can hear of an equal value, also before `subscribe()` returns.
 
 ### Runtime Methods
 
