@@ -9,7 +9,7 @@ import { createRuntimeContext } from './context'
 
 describe('runtime context disposal', () => {
 	it('tears down every still-owned subscription once, in registration order', () => {
-		const context = createRuntimeContext(false)
+		const context = createRuntimeContext()
 		const log: string[] = []
 		const handles = ['a', 'b', 'c', 'd'].map(name => context.registerSubscription(() => log.push(name)))
 
@@ -29,7 +29,7 @@ describe('runtime context disposal', () => {
 	})
 
 	it('lets a disposal listener call the handles, delivering listeners after the teardown', () => {
-		const context = createRuntimeContext(false)
+		const context = createRuntimeContext()
 		const log: string[] = []
 		const handle = context.registerSubscription(() => log.push('torn down'))
 		context.subscribeDisposal(() => {
@@ -46,7 +46,7 @@ describe('runtime context disposal', () => {
 	})
 
 	it('does not tear down a subscription its own handle released before dispose a second time', () => {
-		const context = createRuntimeContext(false)
+		const context = createRuntimeContext()
 		let teardowns = 0
 		const handle = context.registerSubscription(() => ++teardowns)
 

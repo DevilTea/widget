@@ -22,9 +22,10 @@ import type { AnyWidgetPluginTuple } from '../plugin'
 import type { WidgetId, WidgetMemberKey } from '../types'
 import type { PrimitiveRegistryEntry } from './deps'
 import type { WatcherPrimitive } from './watchers'
+import { startBatch } from 'alien-signals'
 import { readCompiledBlueprint } from '../internal/contract'
 import { readWidgetPluginDefinition } from '../plugin'
-import { endInvocationBatch, hostCall, runRuntimeWrite, startInvocationBatch } from './adapter'
+import { endBatchDeferringFlush, runRuntimeWrite } from './adapter'
 import { createRuntimeAggregate } from './aggregate'
 import { buildBlueprintView } from './blueprint-view'
 import { callbackScope, createRuntimeContext } from './context'
@@ -32,7 +33,6 @@ import { createEventPrimitive } from './event'
 import { runtimeInternals } from './internals'
 import { resolveStateValues } from './load-state'
 import { createMethodPrimitive } from './method'
-import { writeStates } from './overflow'
 import { createPropertyPrimitive } from './property'
 import { attemptSetState, captureInitialState, createStateLedger, createStatePrimitive, restoreInitialState } from './state'
 import { assertSyncValue } from './sync'
@@ -55,7 +55,7 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 	blueprint: ValidWidgetSystemBlueprint<Plugins>,
 ): WidgetSystemRuntime<Plugins> {
 	const compiled: CompiledBlueprint<Plugins> = readCompiledBlueprint(blueprint)
-	const context = createRuntimeContext(hostCall.evaluating !== 0)
+	const context = createRuntimeContext()
 	// A real restricted facade, not the full Blueprint object: `compute`/`execute` must not be able to
 	// reach `createRuntime`/`recompile`/`diagnostics`/`system`/`source` through JS/`any`.
 	const blueprintView = buildBlueprintView(blueprint)
@@ -294,21 +294,21 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 		// Everything the caller passed is read before the first write.
 		const ignoreWatchers = options?.ignoreWatchers === true
 		const { candidates, diagnostics } = resolveStateValues(compiled, values)
-		const write = (): void => writeStates(context, () => {
+		const write = (): void => {
 			for (const { nodeId, key, value } of candidates) {
 				// As in every `set()`: the `validate` of an earlier value may have disposed the Runtime.
 				context.assertActive()
 				attemptSetState(registry.get(nodeId)!.state.get(key)!, value)
 			}
-		})
+		}
 		if (context.watchers === null) {
 			runRuntimeWrite(() => {
-				const isBatchOpen = startInvocationBatch()
+				startBatch()
 				try {
 					write()
 				}
 				finally {
-					endInvocationBatch(isBatchOpen)
+					endBatchDeferringFlush()
 				}
 			})
 		}

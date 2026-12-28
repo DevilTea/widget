@@ -17,12 +17,11 @@ import type { CompiledDependency, CompiledWatcherMember, InternalNodeId } from '
 import type { RuntimeContext } from './context'
 import type { PrimitiveRegistryEntry } from './deps'
 import type { BuildResultDiagnostic, ExecutionParams } from './execution'
-import { setActiveSub } from 'alien-signals'
-import { beginOverflowRound, endInvocationBatch, hostCall, isRuntimeIdle, reportIsolatedException, reportTrackedReadException, runRuntimeOperation, startInvocationBatch } from './adapter'
+import { setActiveSub, startBatch } from 'alien-signals'
+import { endBatchDeferringFlush, isRuntimeIdle, reportIsolatedException, reportTrackedReadException, runRuntimeOperation } from './adapter'
 import { callbackScope } from './context'
 import { buildWatcherResultDiagnostic } from './diagnostics'
 import { createExecution, execute } from './execution'
-import { markUnheardForWatcher } from './overflow'
 
 /**
  * How many passes one operation makes. One is enough unless host code writes State during a pass, which only a
@@ -125,7 +124,7 @@ export class WatcherScheduler {
 	 */
 	run<Result, Argument, Argument2 = undefined>(fn: (argument: Argument, argument2: Argument2) => Result, argument: Argument, argument2?: Argument2): Result {
 		return runRuntimeOperation(() => {
-			const isBatchOpen = startInvocationBatch()
+			startBatch()
 			if (this.operations === 0)
 				this.markedNow = false
 			++this.operations
@@ -143,7 +142,7 @@ export class WatcherScheduler {
 						this.settleAfter(completed)
 				}
 				finally {
-					endInvocationBatch(isBatchOpen)
+					endBatchDeferringFlush()
 				}
 			}
 		})
@@ -176,7 +175,7 @@ export class WatcherScheduler {
 	restore(restore: (writtenOnly: boolean) => void): void {
 		const writtenOnly = isRuntimeIdle()
 		runRuntimeOperation(() => {
-			const isBatchOpen = startInvocationBatch()
+			startBatch()
 			++this.operations
 			try {
 				restore(writtenOnly)
@@ -188,7 +187,7 @@ export class WatcherScheduler {
 			}
 			finally {
 				--this.operations
-				endInvocationBatch(isBatchOpen)
+				endBatchDeferringFlush()
 			}
 		})
 	}
@@ -200,7 +199,7 @@ export class WatcherScheduler {
 	 */
 	initialize(): void {
 		runRuntimeOperation(() => {
-			const isBatchOpen = startInvocationBatch()
+			startBatch()
 			this.settling = true
 			try {
 				this.detached(() => {
@@ -215,7 +214,7 @@ export class WatcherScheduler {
 				this.settling = false
 				this.queuedEvents = []
 				this.unmarkAll()
-				endInvocationBatch(isBatchOpen)
+				endBatchDeferringFlush()
 			}
 		})
 	}
@@ -303,8 +302,6 @@ export class WatcherScheduler {
 			events = this.queuedEvents
 			this.queuedEvents = []
 		}
-		if (events.length > 0)
-			beginOverflowRound()
 		for (const deliver of events) {
 			if (this.context.isDisposed())
 				return
@@ -378,10 +375,6 @@ export class WatcherScheduler {
 	}
 
 	private readTrigger(index: number, position: number): unknown {
-		// What an earlier watcher of the pass, or an earlier trigger, overflowed, too.
-		beginOverflowRound()
-		if (hostCall.hasNewUnheard)
-			markUnheardForWatcher(this.context)
 		const leaf: CompiledDependency = this.watchers[index]!.compiled.on[position]!
 		// An optional dependency without a target: `null`, as its read in `execute` gives.
 		if (leaf.status !== 'resolved')

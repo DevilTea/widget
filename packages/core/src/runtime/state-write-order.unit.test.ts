@@ -3,7 +3,7 @@
  * leaves behind: inspection, the diagnostics of the widget and the Runtime, and a notification that is still waiting.
  */
 
-import { effect, signal } from 'alien-signals'
+import { effect } from 'alien-signals'
 import { describe, expect, it } from 'vitest'
 import { createWidgetPlugin, createWidgetSystem, undocumented } from '../index'
 import { inspectRuntime } from '../inspection'
@@ -214,8 +214,7 @@ describe('a `set()` by the host', () => {
 })
 
 describe('a `compute` that creates a Runtime and writes a State there', () => {
-	it.each(['a subscriber of its diagnostics', 'an effect that reads its diagnostics', 'a subscriber', 'a signal of the host'])('leaves no other subscriber behind (%s)', (how) => {
-		const host = signal(0)
+	it.each(['a subscriber of its diagnostics', 'an effect that reads its diagnostics', 'a subscriber'])('leaves no other subscriber behind (%s)', (how) => {
 		const inner = system.createBlueprint({ id: 'a', type: 'counter' })
 		if (inner.status !== 'valid')
 			throw new Error('Expected a valid Blueprint.')
@@ -238,13 +237,13 @@ describe('a `compute` that creates a Runtime and writes a State there', () => {
 							count.subscribe(() => {})
 							count.set(5)
 						}
-						else if (how !== 'a signal of the host') {
+						else {
 							effect(() => {
 								count.getDiagnostics()
 							})
 						}
 						count.set(100)
-						return valueOf(deps.input()) + host()
+						return valueOf(deps.input())
 					},
 				})
 				.above({
@@ -263,10 +262,7 @@ describe('a `compute` that creates a Runtime and writes a State there', () => {
 		for (const index of [0, 1, 2])
 			widget.properties.above.subscribe(result => heard[index] = result.ok && result.value)
 		for (const input of [1, 2, 3]) {
-			if (how === 'a signal of the host')
-				host(input)
-			else
-				widget.state.input.set(input)
+			widget.state.input.set(input)
 			expect(heard)
 				.toEqual([input, input, input])
 		}

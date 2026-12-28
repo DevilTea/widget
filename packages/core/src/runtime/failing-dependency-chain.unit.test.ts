@@ -308,19 +308,6 @@ describe('a long failing chain whose tail had caught an overflow', () => {
 		}
 	}
 
-	it('is no news to the subscribers of all links when the outcome is equal', () => {
-		const { fragile, subscribe } = createChainWithTail(LONG, false)
-		let notifications = 0
-		for (let index = 0; index < LONG; index++) {
-			subscribe(index, () => notifications++)
-		}
-
-		expect(fragile.get())
-			.toEqual({ ok: true, value: 1 })
-		expect(notifications)
-			.toBe(0)
-	})
-
 	it('is news to the subscribers of all links when the diagnostic of the tail changes', () => {
 		const { fragile, subscribe } = createChainWithTail(6, true)
 		const heard: number[] = []

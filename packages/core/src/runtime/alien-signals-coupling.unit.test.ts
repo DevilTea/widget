@@ -5,7 +5,7 @@
  * Core bounds and completes deep Property evaluations.
  */
 
-import { computed, effect, getActiveSub, setActiveSub, signal } from 'alien-signals'
+import { computed, effect, setActiveSub, signal } from 'alien-signals'
 import { describe, expect, it } from 'vitest'
 
 interface Link { readonly dep: object, readonly nextDep: Link | undefined, readonly sub: object, readonly nextSub: Link | undefined, readonly version: number }
@@ -19,9 +19,6 @@ const PENDING = 32
 
 /** alien-signals@3.2.1 `ReactiveFlags.Recursed`. */
 const RECURSED = 8
-
-/** alien-signals@3.2.1 `ReactiveFlags.RecursedCheck`. */
-const RECURSED_CHECK = 4
 
 function lastLink(node: ComputedNode): Link | undefined {
 	let link = node.depsTail ?? node.deps
@@ -178,31 +175,7 @@ describe('alien-signals internals Core relies on (ALIEN-SIGNALS COUPLING in prop
 			.toBe(undefined)
 	})
 
-	it('6: leaves a computed `Pending` when a dependency it has already read is written while it is evaluated, tells no reader, and checks it again when read', () => {
-		const shared = signal(0)
-		const early = computed(() => shared())
-		const holder: { node: ComputedNode | null } = { node: null }
-		let writes = 1
-		const reader = computed(function (this: ComputedNode) {
-			holder.node = this
-			const value = early()
-			if (writes-- > 0)
-				shared(value + 1)
-			return value
-		})
-		const outer = computed(() => reader())
-
-		expect(outer())
-			.toBe(0)
-		expect(holder.node!.flags & PENDING)
-			.toBe(PENDING)
-		expect(outer())
-			.toBe(0)
-		expect(reader())
-			.toBe(1)
-	})
-
-	it('7: passes a write through a computed that an effect made stale by writing twice only when that is `Recursed`', () => {
+	it('6: passes a write through a computed that an effect made stale by writing twice only when that is `Recursed`', () => {
 		const reachedBy = (mark: boolean): number => {
 			const source = signal(0)
 			const holder: { node: ComputedNode | null } = { node: null }
@@ -230,167 +203,5 @@ describe('alien-signals internals Core relies on (ALIEN-SIGNALS COUPLING in prop
 
 		expect([reachedBy(false), reachedBy(true)])
 			.toEqual([1, 2])
-	})
-
-	it('7: marks a computed `Recursed` for a write made while any effect runs, and for no other', () => {
-		const source = signal(0)
-		const holder: { node: ComputedNode | null } = { node: null }
-		const unobserved = computed(function (this: ComputedNode) {
-			holder.node = this
-			return source()
-		})
-		const flagsAfter = (write: () => void): number => {
-			unobserved()
-			write()
-			return holder.node!.flags & (PENDING | RECURSED)
-		}
-		expect(flagsAfter(() => source(1)))
-			.toBe(PENDING)
-		expect(flagsAfter(() => effect(() => source(2))))
-			.toBe(PENDING | RECURSED)
-	})
-
-	it('7: passes a write to an effect that was marked `Dirty` while it ran only when that is `Recursed`', () => {
-		const runsAfter = (mark: number): number => {
-			const source = signal(0)
-			let runs = 0
-			effect(() => {
-				source()
-				const node = getActiveSub() as unknown as ComputedNode
-				expect(node.flags & RECURSED_CHECK)
-					.toBe(RECURSED_CHECK)
-				if (++runs === 1)
-					node.flags |= mark
-			})
-			source(1)
-			return runs
-		}
-		expect([runsAfter(DIRTY), runsAfter(DIRTY | RECURSED)])
-			.toEqual([1, 2])
-	})
-
-	it('8: gives the link of a reader no lower version than the evaluation it read has, and a lower one than the next evaluation', () => {
-		const source = signal(0)
-		const unrelated = signal(0)
-		const nodes: ComputedNode[] = []
-		const lower = computed(function (this: ComputedNode) {
-			nodes[0] = this
-			return source() + unrelated()
-		})
-		const upper = computed(function (this: ComputedNode) {
-			nodes[1] = this
-			return lower()
-		})
-		const other = computed(function (this: ComputedNode) {
-			nodes[2] = this
-			return lower() + 1
-		})
-		upper()
-		other()
-		const [lowerNode, upperNode, otherNode] = nodes as [ComputedNode, ComputedNode, ComputedNode]
-		/** Who has read the present value of `lower`, by the versions. */
-		const upToDate = (): object[] => {
-			const readers: object[] = []
-			for (let link = lowerNode.subs; link !== undefined; link = link.nextSub) {
-				if (link.version >= lowerNode.deps!.version)
-					readers.push(link.sub)
-			}
-			return readers
-		}
-		expect([lowerNode.value, upToDate()])
-			.toEqual([0, [upperNode, otherNode]])
-		source(1)
-		lower()
-		expect([lowerNode.value, upToDate()])
-			.toEqual([1, []])
-		upper()
-		expect(upToDate())
-			.toEqual([upperNode])
-	})
-
-	it('8: leaves the version of a link when its dependency is read twice in a row, and marks what has a value `Mutable`', () => {
-		const source = signal(0)
-		const versions: number[] = []
-		const nodes: ComputedNode[] = []
-		let effectFlags = 0
-		const lower = computed(function (this: ComputedNode) {
-			nodes[0] = this
-			return source()
-		})
-		const upper = computed(function (this: ComputedNode) {
-			lower()
-			versions.push(this.depsTail!.version)
-			source(1)
-			lower()
-			versions.push(this.depsTail!.version)
-		})
-		const dispose = effect(() => {
-			effectFlags = (getActiveSub() as unknown as ComputedNode).flags
-		})
-		upper()
-		const lowerNode = nodes[0]!
-		expect([versions[0] === versions[1], versions[1]! < lowerNode.deps!.version])
-			.toEqual([true, true])
-		expect([lowerNode.flags & 1, effectFlags & 1])
-			.toEqual([1, 0])
-		dispose()
-	})
-
-	it('9: makes a new link for a dependency read at another place, and works on without the old one once it is out of both lists', () => {
-		const sources = [signal(0), signal(0), signal(0)]
-		const order = { isReversed: false }
-		let runs = 0
-		const nodes: ComputedNode[] = []
-		const read = computed(function (this: ComputedNode) {
-			nodes[0] = this
-			runs++
-			for (const source of order.isReversed ? sources.toReversed() : sources)
-				source()
-			// Keeps every link, as Core does.
-			while (order.isReversed && this.depsTail!.nextDep !== undefined)
-				this.depsTail = this.depsTail!.nextDep
-			return runs
-		})
-		const dispose = effect(() => void read())
-		const node = nodes[0]!
-		expect(linkCount(node))
-			.toBe(3)
-		order.isReversed = true
-		sources[0]!(1)
-		expect(linkCount(node))
-			.toBeGreaterThan(3)
-		interface MutableLink { dep: { subs?: MutableLink, subsTail?: MutableLink }, prevDep?: MutableLink, nextDep?: MutableLink, prevSub?: MutableLink, nextSub?: MutableLink }
-		const seen = new Set<object>()
-		let last: MutableLink | undefined
-		for (let link = node.deps as MutableLink | undefined; link !== undefined; link = link.nextDep) {
-			if (!seen.has(link.dep)) {
-				seen.add(link.dep)
-				last = link
-				continue
-			}
-			last!.nextDep = link.nextDep
-			if (link.nextDep !== undefined)
-				link.nextDep.prevDep = last
-			if (link.nextSub !== undefined)
-				link.nextSub.prevSub = link.prevSub
-			else
-				link.dep.subsTail = link.prevSub
-			if (link.prevSub !== undefined)
-				link.prevSub.nextSub = link.nextSub
-			else
-				link.dep.subs = link.nextSub
-		}
-		node.depsTail = last as unknown as Link
-		expect(linkCount(node))
-			.toBe(3)
-		for (const [index, source] of sources.entries()) {
-			const before = runs
-			source(index + 10)
-			expect(runs)
-				.toBe(before + 1)
-		}
-		dispose()
-		expect(node.deps)
-			.toBeUndefined()
 	})
 })

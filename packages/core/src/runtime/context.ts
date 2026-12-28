@@ -10,7 +10,6 @@
  */
 
 import type { DedupeDescriptor } from './collector'
-import type { StaleRecord, ThrownProperty } from './overflow'
 import type { WatcherScheduler } from './watchers'
 import { WidgetSystemRuntimeDisposedError } from '../diagnostic'
 import { invokeListenerIsolated } from './adapter'
@@ -66,9 +65,6 @@ export interface CallbackOwner {
  */
 export const callbackScope: { owner: CallbackOwner | null } = { owner: null }
 
-/** Set right before a dependency callable invokes its Method, which takes it back: any other invocation is one by closure. */
-export const declaredInvocation = { isNext: false }
-
 /**
  * Runs `run` with no callback open (see {@link callbackScope}) and restores the previous owner afterwards,
  * also when `run` throws. For code that is not a callback owning dependency or `emit` callables; hot paths
@@ -107,39 +103,6 @@ export interface RuntimeContext {
 	/** `null` for a Runtime without watchers, whose operations then pay one null check each. */
 	watchers: WatcherScheduler | null
 	/**
-	 * The Properties whose evaluation threw since a State of this Runtime changed last (a list through `nextThrown`, so
-	 * that adding one takes assignments alone, on whatever stack is left; see `./overflow`).
-	 */
-	thrown: ThrownProperty | null
-	/**
-	 * Those of them whose evaluation threw since the overflowed ones were marked stale last (a list through `nextUpToDate`).
-	 */
-	upToDate: ThrownProperty | null
-	/**
-	 * `hostCall.number` when a State of this Runtime changed last (see `./overflow`). A call in which nothing was notified
-	 * and nothing threw shares its number with the next one, which may then evaluate an overflow once more for no reason.
-	 */
-	writtenIn: number
-	/** How often the overflowed Properties were evaluated again at the end of an operation since then. */
-	remarks: number
-	/** Whether `writeStates` is running, which marks them once for all it writes. */
-	isWritingMany: boolean
-	/** Whether a subscriber, an effect or a computed has ever read diagnostics of this Runtime (see `writeDiagnostics` in `./adapter`). */
-	areDiagnosticsObserved: boolean
-	/**
-	 * Whether code that ran during the evaluation of a Property has ever read a Property or invoked a Method of this Runtime
-	 * by closure, so that a Property can come to depend on one that is being evaluated (see `markAboveEvaluating` in
-	 * `./overflow`). The Blueprint sees to it that the declared dependencies cannot. `null`, for good, for a Runtime that
-	 * was created during an evaluation: a `compute` has no other way to use it.
-	 */
-	isUsedByClosure: boolean | null
-	/** The computeds that `keepAboveInReach` in `./overflow` found stale. */
-	stale: WeakMap<object, StaleRecord> | null
-	/** The signal that every commit of diagnostics changes (see `./aggregate`). */
-	diagnosticsRevision: (() => number) | null
-	/** The next Runtime of `hostCall.unheard` (see `./overflow`); `undefined` while this one is not in that list. */
-	nextUnheard: RuntimeContext | null | undefined
-	/**
 	 * Registers an alien-signals disposal handle created for a Runtime-owned public subscription.
 	 * Returns an idempotent unsubscribe function safe to call before or after Runtime disposal.
 	 */
@@ -156,7 +119,7 @@ export interface RuntimeContext {
 	dispose: () => void
 }
 
-export function createRuntimeContext(isInEvaluation: boolean): RuntimeContext {
+export function createRuntimeContext(): RuntimeContext {
 	let disposed = false
 	const owned = new Set<() => void>()
 	// Disposal listeners in subscription order. One entry per registration, so registering the same function
@@ -174,16 +137,6 @@ export function createRuntimeContext(isInEvaluation: boolean): RuntimeContext {
 		assertActive,
 		emitNesting: { depth: 0, unwinding: null },
 		watchers: null,
-		thrown: null,
-		upToDate: null,
-		writtenIn: 0,
-		remarks: 0,
-		isWritingMany: false,
-		areDiagnosticsObserved: false,
-		isUsedByClosure: isInEvaluation ? null : false,
-		stale: null,
-		diagnosticsRevision: null,
-		nextUnheard: undefined,
 
 		registerSubscription(rawDispose) {
 			let unsubscribed = false

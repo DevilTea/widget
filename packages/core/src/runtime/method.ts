@@ -12,8 +12,8 @@
  * Method, so `invoke` can run inside a Property evaluator — also one alien-signals' own flush started, at
  * batch depth `0` — and there the invocation's own batch must not be the one that flushes: doing so
  * re-enters alien-signals' propagation while the evaluating computed is uncommitted (`writeDeferringFlush`
- * documents the mechanism). An invocation in an evaluation therefore opens none (`startInvocationBatch`), one
- * enclosed by another Runtime operation leaves its level open (`endBatchDeferringFlush`), and the flush happens once the outermost enclosing read/write call is
+ * documents the mechanism). An invocation enclosed by another Runtime operation therefore leaves its level
+ * open (`endBatchDeferringFlush`), and the flush happens once the outermost enclosing read/write call is
  * leaving instead, whether or not the invocation committed a changed diagnostic snapshot.
  *
  * Normative contract: DevilTea/widget Discussion #12, Core composition architecture topic. Historical source (migrated): diagnostic #10 consolidated handoff §15, amendment "RuntimeMethod invocation as
@@ -26,9 +26,10 @@ import type { RuntimeMethod } from '../internal/contract'
 import type { ErasedWidgetMethodDefinition } from '../plugin'
 import type { RuntimeContext } from './context'
 import type { BuildResultDiagnostic, Execution, ExecutionParams } from './execution'
-import { createTrackedSubscription, endInvocationBatch, hostCall, noteDiagnosticsRead, runRuntimeOperation, startInvocationBatch } from './adapter'
+import { startBatch } from 'alien-signals'
+import { createTrackedSubscription, endBatchDeferringFlush, runRuntimeOperation } from './adapter'
 import { createOperationCollector } from './collector'
-import { callbackScope, declaredInvocation } from './context'
+import { callbackScope } from './context'
 import { buildDefaultMethodArgsDiagnostic, buildMethodArgsDiagnostic, buildMethodResultDiagnostic, freezeDiagnosticSnapshot } from './diagnostics'
 import { commitExecutionDiagnostics, createExecution, execute } from './execution'
 import { assertSyncValue } from './sync'
@@ -60,7 +61,7 @@ export function createMethodPrimitive(context: RuntimeContext, params: CreateMet
 /** The public callable of `m`. `m` is a parameter: no TDZ check in its functions. */
 function createPublicMethod(m: MethodCell): RuntimeMethod<(...args: readonly unknown[]) => unknown> {
 	function invokeWithinOperation(args: readonly unknown[]): ExecutionResult<unknown, RuntimeMethodDiagnostic> {
-		const isBatchOpen = startInvocationBatch()
+		startBatch()
 		try {
 			const argsCollector = createOperationCollector<RelativeValueDiagnosticInput, RuntimeMethodDiagnostic>(m.pluginType, 'Method', m.name, 'validateArgs')
 			const argsCtx = {
@@ -101,16 +102,12 @@ function createPublicMethod(m: MethodCell): RuntimeMethod<(...args: readonly unk
 			return execute(m, args)
 		}
 		finally {
-			endInvocationBatch(isBatchOpen)
+			endBatchDeferringFlush()
 		}
 	}
 
 	// The rest parameter is the one fresh `args` array of the invocation: it is handed on as is.
 	const callable = ((...args: readonly unknown[]) => {
-		if (declaredInvocation.isNext)
-			declaredInvocation.isNext = false
-		else if (hostCall.evaluating !== 0 && m.context.isUsedByClosure === false)
-			m.context.isUsedByClosure = true
 		m.context.assertActive()
 		return m.context.watchers === null
 			? runRuntimeOperation(invokeWithinOperation, args)
@@ -120,12 +117,10 @@ function createPublicMethod(m: MethodCell): RuntimeMethod<(...args: readonly unk
 	Object.assign(callable, {
 		getDiagnostics() {
 			m.context.assertActive()
-			noteDiagnosticsRead(m.context)
 			return m.diagnostics()
 		},
 		subscribeDiagnostics(listener: (diagnostics: readonly RuntimeMethodDiagnostic[]) => void) {
 			m.context.assertActive()
-			m.context.areDiagnosticsObserved = true
 			return createTrackedSubscription(m.context, m.diagnostics, listener, 'the diagnostics of Method', m)
 		},
 	})

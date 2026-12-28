@@ -20,23 +20,15 @@
  *    listener never runs while alien-signals is evaluating, checking or flushing (see {@link deliverWhenIdle});
  *    the isolated exceptions of 3. reach a host-supplied handler the same way (see {@link setIsolatedErrorHandler}).
  *
- * 6. keep the effect of a subscription in reach of later writes when its own listener wrote what it observes (see
- *    {@link keepInReach}).
- *
  * None of this is a parallel reactive engine: it is a pure call-order wrapper around `effect()`,
  * `startBatch()`/`endBatch()` and the exported active-subscriber seam. alien-signals still owns every
- * queue and every notification decision; Core touches its flags only as ALIEN-SIGNALS COUPLING in `./property` lists.
+ * queue, every dirty flag and every notification decision.
  */
 
-import type { ExecutionResult } from '../execution-result'
 import type { RuntimeContext } from './context'
-import type { ThrownProperty } from './overflow'
-import type { StatePrimitive } from './state'
 import { effect, endBatch, getActiveSub, getBatchDepth, setActiveSub, startBatch } from 'alien-signals'
 import { WidgetSystemRuntimeReentrancyError } from '../diagnostic'
-import { jsonEqual } from '../json'
 import { callbackScope } from './context'
-import { createMarked, isBelowEvaluating, keepAboveInReach, nodeOfSignal, retryUnheard, tellOfRecovered } from './overflow'
 
 /**
  * `queueMicrotask` is a host global (browser + Node), not part of the ECMAScript lib this
@@ -162,9 +154,6 @@ export function invokeListenerIsolated<Value>(listener: (value: Value) => void, 
 
 /** Runs `read` with no active alien subscriber, so whatever it reads is not tracked by the caller. */
 export function readUntracked<Value>(read: () => Value): Value {
-	// The common case of a write, which reads the value it replaces.
-	if (getActiveSub() === undefined)
-		return read()
 	const previous = setActiveSub(undefined)
 	try {
 		return read()
@@ -251,33 +240,6 @@ export function isRuntimeIdle(): boolean {
 let entryBatchDepth = 0
 
 /**
- * The batch depth that an outermost operation should have gone back to and did not: the host called with so little stack
- * left that nothing could be called to close the levels. Nothing in the realm would be notified again, so the next
- * outermost operation closes them, when it finds a batch open. `-1`: none.
- */
-let unclosedBatchDepth = -1
-/** Set by {@link closeBatches} when it throws what an effect threw, after it closed every level. */
-let closedBeforeThrow = false
-
-/** Closes the levels of {@link unclosedBatchDepth}. */
-function closeForgottenBatches(): void {
-	entryBatchDepth = unclosedBatchDepth
-	unclosedBatchDepth = -1
-	++operationDepth
-	try {
-		releaseBatches()
-	}
-	catch (error) {
-		// Of an effect that does not belong to a Runtime, about an earlier call: this one goes on.
-		reportIsolatedException(error)
-	}
-	finally {
-		--operationDepth
-	}
-	closedBeforeThrow = false
-}
-
-/**
  * Listener deliveries requested while a Runtime operation was in progress (Property inspection completions,
  * and the isolated exceptions queued for the handler, see {@link handOverIsolatedException}), in request
  * order, each with its generation (see {@link MAX_DELIVERY_GENERATIONS}).
@@ -334,14 +296,6 @@ export const MAX_CAUSED_DELIVERIES = 100_000
 export const MAX_WAITING_DELIVERIES = 300_000
 
 /**
- * How many nodes {@link keepAboveInReach} may go through for an effect that is still running: an effect that depends on
- * much above the States that it writes would otherwise go through all of that for each of them. Then it waits until the
- * effect has ended. Only a write of a signal of the host can come before that, with no operation in between, and be missed.
- */
-const MAX_WALK_CREDIT = 10_000
-const WALK_CREDIT_PER_WRITE = 100
-
-/**
  * `number` numbers the host's calls into the Runtime in which a subscription was notified. A subscription compares it with
  * the number it last counted in to restart its count of notifications (see {@link MAX_NOTIFICATIONS_PER_CALL}).
  * Realm-wide, like {@link operationDepth}.
@@ -364,84 +318,9 @@ const WALK_CREDIT_PER_WRITE = 100
  * engine stack). One flag for all, so that the check every outermost operation makes when it leaves is one load and one
  * test while there is none, the common case. Fields rather than functions, for a reader that has no stack left for a call.
  *
- * `round` numbers the stretches of all calls between which an engine stack overflow that a Property caches is evaluated
- * again (see {@link beginOverflowRound}), and `threw` says whether a Property's evaluation threw since the last one began.
- * `idleRounds` counts those that began in this call since a State changed.
- *
- * `changes` counts the changed States of all Runtimes, and `reevaluations` the overflows that were evaluated again, from
- * the start (see {@link createTrackedSubscription}).
- *
- * `unheard` lists the Runtimes that the call wrote and in which an evaluation overflowed since (a list through
- * `nextUnheard`, see {@link retryUnheard}), `hasNewUnheard` says whether that happened since the last marking, `evaluateAgain` is the function of `./property`
- * that {@link retryUnheard} uses, set with `unheard` (importing it there would be circular), `rounds` counts those of the {@link releaseLeftovers}
- * in progress (see `MAX_ROUNDS` in `./overflow`), `recovered` the Properties of {@link tellOfRecovered}, and `reread` those whose
- * overflow a read evaluated again, which marks what depends on them (see {@link keepAboveInReach}; `rereadInEffect`: while an effect ran), as do the States `written` by an effect or a computed of the host, `writer` last (when that is not known, `writerVersion` stands for it). `keptFor` is
- * the effect for which a write of another one called {@link keepInReach} last, and `keptVersion` in which run of it. `hasLeftover`
- * says whether one of them has something for {@link releaseLeftovers}: one flag for all, since every outermost operation
- * tests it. `isFlushEvaluation` and `isInHostComputed` say that a flush now could do harm (see {@link runFlushEvaluation} and
- * `isBelowEvaluating` in `./overflow`).
+ * `evaluating` counts the Property evaluations in progress, of all Runtimes.
  */
-export const hostCall = {
-	hasWork: false,
-	number: 1,
-	round: 0,
-	threw: false,
-	reevaluated: false,
-	idleRounds: 0,
-	evaluating: 0,
-	reader: undefined as object | undefined,
-	changes: 0,
-	overflows: 0,
-	recoveries: 0,
-	reevaluations: 0,
-	hasLeftover: false,
-	unheard: null as RuntimeContext | null,
-	hasNewUnheard: false,
-	rounds: 0,
-	evaluateAgain: null as ((p: ThrownProperty) => void) | null,
-	recovered: null as ThrownProperty[] | null,
-	reread: null as ThrownProperty[] | null,
-	rereadInEffect: false,
-	written: null as Set<StatePrimitive> | null,
-	writer: undefined as object | undefined,
-	writerVersion: 0,
-	keptFor: undefined as object | undefined,
-	keptVersion: 0,
-	walkCredit: MAX_WALK_CREDIT,
-	isFlushEvaluation: false,
-	isInHostComputed: false,
-}
-
-/**
- * How many rounds may begin in one host call while no State changes. Without a bound, Properties that overflow and
- * invoke Methods, or are read by the listener of a diagnostic such a Method commits, could evaluate one another again
- * for ever. More subscribers than this that each overflow a Property in their own recursion, and write nothing, are not
- * to be expected.
- */
-const MAX_IDLE_OVERFLOW_ROUNDS = 100
-
-/**
- * Called before watchers and subscribers see what an operation wrote, and between two of them. When a Property
- * overflowed the engine stack meanwhile, that may have been deep in a recursion (of the operation's Method, a State
- * inspection listener, the watcher or subscriber before), and the next one would miss the write if it were given the
- * overflow. So a read evaluates it again from here on (`isStaleOverflow` in `./property`).
- *
- * Not where a nested operation ends, which can be at the bottom of such a recursion: evaluating there again only
- * overflows alien-signals' own bookkeeping. Never while a Property is being evaluated, also when its `compute` creates or
- * drives another Runtime: that evaluation would evaluate what it reads again for as long as it overflows.
- */
-export function beginOverflowRound(): void {
-	if (!hostCall.threw || hostCall.evaluating !== 0)
-		return
-	if (hostCall.idleRounds >= MAX_IDLE_OVERFLOW_ROUNDS)
-		return
-	if (hostCall.reevaluated) {
-		++hostCall.idleRounds
-		hostCall.reevaluated = false
-	}
-	++hostCall.round
-	hostCall.threw = false
-}
+export const hostCall = { hasWork: false, number: 1, evaluating: 0 }
 
 /**
  * How many times one subscription's listener is notified within one host call into the Runtime, the deliveries
@@ -499,17 +378,6 @@ function describeSubscription(subject: SubscriptionSubject, owner: SubscriptionO
 	return `${subject} "${'key' in owner ? owner.key : owner.name}" of widget "${owner.widgetId}"`
 }
 
-/** Whether no Runtime operation is in progress, as when alien-signals flushes what a write of a host's signal reaches. */
-export function isOutsideOperation(): boolean {
-	return operationDepth === 0
-}
-
-/** alien-signals@3.2.1 `ReactiveFlags.Recursed`: a write is passed on although the node is stale already. */
-const ALIEN_RECURSED = 8
-
-/** alien-signals@3.2.1 `ReactiveFlags.Dirty | ReactiveFlags.Pending`. */
-const ALIEN_STALE = 16 | 32
-
 /**
  * Closes every batch level opened inside the outermost Runtime operation, letting alien-signals flush the
  * notifications it already queued.
@@ -529,121 +397,15 @@ const ALIEN_STALE = 16 | 32
  * but any other alien effect sharing the realm can; such a throw must not leave alien-signals permanently
  * batched (every later flush in the realm would be silently suspended), so the remaining levels are
  * closed before the throw is rethrown.
- *
- * Then the same once more for what {@link retryUnheard} and {@link tellOfRecovered} mark, if anything is listed.
  */
 function releaseBatches(): void {
-	if (getBatchDepth() > entryBatchDepth)
-		closeBatches()
-	if (hostCall.hasLeftover && !hostCall.isFlushEvaluation)	{
-		const { rounds } = hostCall
-		try {
-			releaseLeftovers()
-		}
-		finally {
-			hostCall.rounds = rounds
-		}
-	}
-}
-
-/**
- * Runs the evaluation of a Property that alien-signals starts outside every operation, in the flush for a changed signal
- * of the host, as an operation. It opens no batch, whose end would run the other effects of that flush now (see
- * {@link writeDiagnostics}): the effects that depend on an overflow from before that is evaluated again here hear of it at the end of a later operation.
- */
-export function runFlushEvaluation<Result>(evaluate: () => Result): Result {
-	hostCall.isFlushEvaluation = true
-	try {
-		return runRuntimeOperation(evaluate)
-	}
-	finally {
-		hostCall.isFlushEvaluation = false
-	}
-}
-
-/** What reads in the outermost operation: also what a Property's boundary read has set aside (`hostCall.reader`). */
-function runningReader(): AlienNode | undefined {
-	return (hostCall.reader ?? getActiveSub()) as AlienNode | undefined
-}
-
-function closeBatches(): void {
 	while (getBatchDepth() > entryBatchDepth) {
-		beginOverflowRound()
 		try {
 			endBatch()
 		}
 		catch (error) {
 			releaseBatches()
-			closedBeforeThrow = true
 			throw error
-		}
-	}
-}
-
-/** Apart from {@link releaseBatches}, which every read runs and which stays small enough for the engine to inline. */
-function releaseLeftovers(): void {
-	// A later operation does it then.
-	if (hostCall.isInHostComputed && isBelowEvaluating([...hostCall.recovered ?? [], ...hostCall.reread ?? []]))
-		return
-	const reader = runningReader()
-	let marked: Set<ThrownProperty> | null | undefined
-	while (hostCall.hasLeftover) {
-		++hostCall.rounds
-		hostCall.hasLeftover = false
-		// Only States that were written: nothing to evaluate or to tell, and a batch would run the other effects of a flush now.
-		if (hostCall.unheard === null && hostCall.recovered === null && hostCall.reread === null)
-			break
-		const { unheard } = hostCall
-		const remarks = unheard?.remarks
-		startBatch()
-		try {
-			if (marked === undefined) {
-				// Set already when there is no stack left to find out: what goes on must come to an end.
-				marked = new Set()
-				marked = createMarked(reader !== undefined || hostCall.written !== null)
-			}
-			// What it evaluates can catch another overflow of this call, which is not known to depend on it yet.
-			beginOverflowRound()
-			retryUnheard(marked)
-			tellOfRecovered(marked)
-			if (hostCall.rereadInEffect)
-				marked ??= new Set()
-			for (const p of hostCall.reread ?? [])
-				marked?.add(p)
-			hostCall.reread = null
-			hostCall.rereadInEffect = false
-		}
-		catch {
-			// The host left no stack for it: they stay unheard. The level just opened must be closed all the same.
-			hostCall.hasLeftover = hostCall.unheard !== null
-			hostCall.reread = null
-			hostCall.rereadInEffect = false
-			// Not even for the first of them: another round would fail in the same way, without end. They stay as they are until the next write, or until something reads them.
-			if (unheard !== null && hostCall.unheard === unheard && unheard.remarks === remarks) {
-				closeBatches()
-				return
-			}
-		}
-		closeBatches()
-	}
-	const { written } = hostCall
-	if (written !== null && !marked && reader !== undefined && reader === hostCall.writer) {
-		hostCall.walkCredit = Math.min(hostCall.walkCredit + WALK_CREDIT_PER_WRITE, MAX_WALK_CREDIT)
-		if (hostCall.walkCredit <= 0) {
-			// The next operation does it when another effect runs then, and the next write by another one does it first.
-			hostCall.hasLeftover = true
-			return
-		}
-	}
-	hostCall.written = null
-	hostCall.writer = undefined
-	hostCall.keptFor = undefined
-	if (marked || written !== null) {
-		try {
-			hostCall.walkCredit -= keepAboveInReach(marked ?? null, written)
-		}
-		catch {
-			// No stack left for that either.
 		}
 	}
 }
@@ -665,29 +427,18 @@ function releaseLeftovers(): void {
  * differs only on a nested entry, so that this one executes nothing for a feature only writes need.
  */
 export function runRuntimeOperation<Result, Argument = undefined>(fn: (argument: Argument) => Result, argument?: Argument): Result {
-	if (operationDepth === 0) {
+	if (operationDepth === 0)
 		entryBatchDepth = getBatchDepth()
-		if (entryBatchDepth !== 0 && unclosedBatchDepth !== -1)
-			closeForgottenBatches()
-	}
 	++operationDepth
 	try {
 		return fn(argument as Argument)
 	}
 	finally {
 		if (operationDepth === 1) {
-			let isReleased = false
 			try {
 				releaseBatches()
-				isReleased = true
 			}
 			finally {
-				// Plain statements: there may be no stack left for a call.
-				if (!isReleased) {
-					if (!closedBeforeThrow)
-						unclosedBatchDepth = entryBatchDepth
-					closedBeforeThrow = false
-				}
 				--operationDepth
 				// Only the outermost frame looks at what the host call has to finish, through a flag that is false
 				// while there is nothing (always, when no inspection listener is registered and nobody was notified).
@@ -721,29 +472,18 @@ export function runRuntimeOperation<Result, Argument = undefined>(fn: (argument:
  * identical apart from the second argument.
  */
 export function runRuntimeOperationWith<Result, Argument, Argument2>(fn: (argument: Argument, argument2: Argument2) => Result, argument: Argument, argument2: Argument2): Result {
-	if (operationDepth === 0) {
+	if (operationDepth === 0)
 		entryBatchDepth = getBatchDepth()
-		if (entryBatchDepth !== 0 && unclosedBatchDepth !== -1)
-			closeForgottenBatches()
-	}
 	++operationDepth
 	try {
 		return fn(argument, argument2)
 	}
 	finally {
 		if (operationDepth === 1) {
-			let isReleased = false
 			try {
 				releaseBatches()
-				isReleased = true
 			}
 			finally {
-				// Plain statements: there may be no stack left for a call.
-				if (!isReleased) {
-					if (!closedBeforeThrow)
-						unclosedBatchDepth = entryBatchDepth
-					closedBeforeThrow = false
-				}
 				--operationDepth
 				if (hostCall.hasWork && !delivering) {
 					try {
@@ -771,29 +511,22 @@ export function runRuntimeOperationWith<Result, Argument, Argument2>(fn: (argume
  * which the outermost frame's release closes: its writes never flush on their own, like a nested Method
  * invocation's (see {@link endBatchDeferringFlush}). Flushing them there would run the effects they queue inside
  * the flush that is running the listener's own effect, and alien-signals does not queue an effect again for a
- * write made while that effect runs, so a subscriber whose value the write changes could miss it. Not while a
- * `compute` runs, where `writeStateValue` opens the level only for a State that has subscribers.
+ * write made while that effect runs, so a subscriber whose value the write changes could miss it.
  *
  * A separate entry rather than a parameter of {@link runRuntimeOperation}, so that a read, outermost or nested,
  * executes nothing for this; and a copy of its body rather than a call to it, so that an outermost write executes
- * exactly what it did before. Keep the two bodies identical apart from the entries and the second argument,
- * which lets a State write pass its State and its candidate to a function that already exists. An outermost write
- * notifies when it writes, so its overflow round begins on entry: one that the listener of a queued delivery makes
- * belongs to a call in which Properties may have overflowed already.
+ * exactly what it did before. Keep the two bodies identical apart from the nested entry and the second argument,
+ * which lets a State write pass its State and its candidate to a function that already exists.
  */
 export function runRuntimeWrite<Result, Argument = undefined, Argument2 = undefined>(fn: (argument: Argument, argument2: Argument2) => Result, argument?: Argument, argument2?: Argument2): Result {
 	// The nested case first: then the outermost case executes the same bytecodes as `runRuntimeOperation`'s, with
 	// no jump over the other branch.
 	if (operationDepth !== 0) {
-		if (getBatchDepth() === 0 && hostCall.evaluating === 0)
+		if (getBatchDepth() === 0)
 			startBatch()
 	}
 	else {
 		entryBatchDepth = getBatchDepth()
-		if (entryBatchDepth !== 0 && unclosedBatchDepth !== -1)
-			closeForgottenBatches()
-		if (hostCall.threw)
-			beginOverflowRound()
 	}
 	++operationDepth
 	try {
@@ -801,18 +534,10 @@ export function runRuntimeWrite<Result, Argument = undefined, Argument2 = undefi
 	}
 	finally {
 		if (operationDepth === 1) {
-			let isReleased = false
 			try {
 				releaseBatches()
-				isReleased = true
 			}
 			finally {
-				// Plain statements: there may be no stack left for a call.
-				if (!isReleased) {
-					if (!closedBeforeThrow)
-						unclosedBatchDepth = entryBatchDepth
-					closedBeforeThrow = false
-				}
 				--operationDepth
 				if (hostCall.hasWork && !delivering) {
 					try {
@@ -858,9 +583,6 @@ function enqueueGeneration(generation: number, subject: object | null): void {
 	}
 }
 
-/** The effect of the subscription that {@link openSubscription} creates, until it is told something, or that returns or its call delivers what it queued. */
-let opening: object | null = null
-
 /**
  * Finishes the host call whose outermost operation is leaving: runs the deliveries it queued (see
  * {@link deliverQueued}), then advances {@link hostCall}, so the notifications of those deliveries count in this
@@ -868,20 +590,14 @@ let opening: object | null = null
  * happens even when the drain throws (only an exhausted engine stack can make it throw).
  */
 function finishHostCall(): void {
-	// No evaluation is in progress any more, but one that had no stack left at its end may still be counted.
-	hostCall.evaluating = 0
 	try {
-		if (queuedDeliveries.length > 0) {
-			// What a listener calls is an operation of its own.
-			hostCall.isFlushEvaluation = false
-			// What a listener changes is news for a subscription that this call created, too.
-			opening = null
+		// No evaluation is in progress any more, but one that had no stack left at its end may still be counted.
+		hostCall.evaluating = 0
+		if (queuedDeliveries.length > 0)
 			deliverQueued()
-		}
 	}
 	finally {
 		hostCall.hasWork = false
-		hostCall.idleRounds = 0
 		++hostCall.number
 	}
 }
@@ -1168,59 +884,6 @@ export function writeDeferringFlush(write: () => void): void {
 }
 
 /**
- * {@link writeDeferringFlush} for the diagnostics of a Property, a Method or a watcher, without a batch level while nothing
- * observes what is written, `diagnostics` and the Runtime's `diagnosticsRevision`: such a write flushes nothing. When a signal
- * of the host has changed, the outermost operation can be the evaluation of one Property in the middle of a flush. Closing a
- * level there runs the other effects of that flush, which take the Property above for unchanged and keep the old value for good.
- */
-export function writeDiagnostics(context: RuntimeContext, diagnostics: () => unknown, write: () => void): void {
-	if (context.areDiagnosticsObserved && (hasSubscriber(diagnostics) || (context.diagnosticsRevision !== null && hasSubscriber(context.diagnosticsRevision))))
-		writeDeferringFlush(write)
-	else
-		write()
-}
-
-/** The nodes of the signals that {@link hasSubscriber} was asked about. */
-const signalNodes = new WeakMap<() => unknown, AlienNode>()
-
-/** See {@link nodeOfSignal}, which reads the signal the first time. */
-export function knownNodeOf(signal: () => unknown): AlienNode {
-	let node = signalNodes.get(signal)
-	if (node === undefined) {
-		node = nodeOfSignal(signal) as AlienNode
-		signalNodes.set(signal, node)
-	}
-	return node
-}
-
-export function hasSubscriber(signal: () => unknown): boolean {
-	return knownNodeOf(signal).subs !== undefined
-}
-
-/** Called before diagnostics are read, for {@link writeDiagnostics}: until something has observed any, nothing does. */
-export function noteDiagnosticsRead(context: RuntimeContext): void {
-	if (getActiveSub() !== undefined)
-		context.areDiagnosticsObserved = true
-}
-
-/**
- * Opens the batch of a Method invocation, or of a call that writes several States, unless a `compute` makes it: such a call can
- * write only States of a Runtime that the `compute` created, and a level that it opened would be closed in the wrong place
- * (see {@link writeDiagnostics}). {@link endInvocationBatch} takes the answer.
- */
-export function startInvocationBatch(): boolean {
-	if (hostCall.evaluating !== 0)
-		return false
-	startBatch()
-	return true
-}
-
-export function endInvocationBatch(isOpen: boolean): void {
-	if (isOpen)
-		endBatchDeferringFlush()
-}
-
-/**
  * Closes a batch level its caller opened inside its own {@link runRuntimeOperation} frame (the
  * batch of a `RuntimeMethod` invocation or of `loadState`), unless another Runtime operation encloses that frame: the level is
  * then left open, and the outermost frame's release closes it (see {@link releaseBatches}), exactly as it
@@ -1240,9 +903,14 @@ export function endInvocationBatch(isOpen: boolean): void {
 export function endBatchDeferringFlush(): void {
 	if (operationDepth > 1)
 		return
-	beginOverflowRound()
 	endBatch()
 }
+
+/** alien-signals@3.2.1 `ReactiveFlags.Recursed`: a write is passed on although the node is stale already. */
+const ALIEN_RECURSED = 8
+
+/** alien-signals@3.2.1 `ReactiveFlags.Dirty | ReactiveFlags.Pending`. */
+const ALIEN_STALE = 16 | 32
 
 /** The fields of an alien-signals@3.2.1 node that {@link keepInReach} uses (see ALIEN-SIGNALS COUPLING in `./property`). */
 interface AlienNode {
@@ -1259,8 +927,7 @@ interface AlienLink {
 }
 
 /**
- * Called when the run of the effect `node` ends and a write made during it has made what the effect reads stale; for an
- * effect of the host, whose end Core does not see, when an operation in which it wrote ends.
+ * Called when the run of the effect `node` ends and a write made during it has made what the effect reads stale.
  * alien-signals does not queue the effect for that write, and passes a later one through a stale computed only when that
  * is marked `Recursed`. It is after a write that arrived there once, but not after two arrived: two writes, or one
  * through two dependencies. Then no later write would reach the effect until something else reads the computed. So every
@@ -1278,89 +945,6 @@ export function keepInReach(node: AlienNode): void {
 			dep.flags |= ALIEN_RECURSED
 			waiting.push(dep)
 		}
-	}
-}
-
-/** What a diagnostic holds of the plugin's own values, which are compared by identity, like the value of a result. */
-const PLUGIN_VALUES = new Set(['result', 'received', 'candidate', 'args'])
-
-interface DiagnosticRecord {
-	readonly cause?: DiagnosticRecord
-}
-
-/**
- * The diagnostics compared in the host call `number`, each with the one it was compared with and the answer. Every Property
- * of a failing chain can have a subscriber, and the causes of its diagnostic are those of the Properties below it.
- */
-const compared = { number: 0, answers: new WeakMap<DiagnosticRecord, { readonly last: DiagnosticRecord, readonly isSame: boolean }>() }
-
-/** Whether two diagnostics are equal. As long as the chain of their causes is, so in a loop (see `deepFreezeDiagnostic` in `./diagnostics`). */
-function isSameDiagnostic(diagnostic: DiagnosticRecord, last: DiagnosticRecord): boolean {
-	if (compared.number !== hostCall.number) {
-		compared.number = hostCall.number
-		compared.answers = new WeakMap()
-	}
-	const pairs: [DiagnosticRecord, DiagnosticRecord][] = []
-	let isSame = true
-	let current: DiagnosticRecord | undefined = diagnostic
-	let other: DiagnosticRecord | undefined = last
-	while (isSame && current !== other) {
-		if (current === undefined || other === undefined) {
-			isSame = false
-			break
-		}
-		const known = compared.answers.get(current)
-		if (known?.last === other) {
-			isSame = known.isSame
-			break
-		}
-		pairs.push([current, other])
-		isSame = hasSameFields(current, other)
-		current = current.cause
-		other = other.cause
-	}
-	for (const [compareWith, seen] of pairs)
-		compared.answers.set(compareWith, { last: seen, isSame })
-	return isSame
-}
-
-/** Whether two diagnostics are equal but for their causes. */
-function hasSameFields(diagnostic: object, last: object): boolean {
-	const entries = Object.entries(diagnostic)
-	return entries.length === Object.keys(last).length && entries.every(([key, value]) => {
-		const other = (last as Record<string, unknown>)[key]
-		return key === 'cause' || Object.is(value, other) || (!PLUGIN_VALUES.has(key) && jsonEqual(value, other))
-	})
-}
-
-/** Whether two results of a Property are the same one, or both completed with the same value or with equal diagnostics. */
-function isSameResult(value: unknown, seen: unknown): boolean {
-	if (value === seen)
-		return true
-	const result = value as ExecutionResult<unknown, object> | null | undefined
-	const last = seen as typeof result
-	if (result?.ok === true)
-		return last?.ok === true && Object.is(result.value, last.value)
-	if (result?.ok !== false || last?.ok !== false)
-		return false
-	const { diagnostics } = result.failure
-	const lastDiagnostics = last.failure.diagnostics
-	return diagnostics.length === lastDiagnostics.length && diagnostics.every((diagnostic, index) => isSameDiagnostic(diagnostic, lastDiagnostics[index]!))
-}
-
-/**
- * Runs `create`, which creates the subscription of `listener` to a Property, as an operation. When that evaluates an overflow
- * again at its end, the subscription takes the new value as the one it began with: it never notifies before it is returned
- * for a value that no write changed.
- */
-export function openSubscription<Value>(create: (listener: (value: Value) => void) => () => void, listener: (value: Value) => void): () => void {
-	const outer = opening
-	opening = null
-	try {
-		return runRuntimeOperation(create, listener)
-	}
-	finally {
-		opening = outer
 	}
 }
 
@@ -1400,47 +984,21 @@ export function createTrackedSubscription<Value>(
 ): () => void {
 	let countedIn = -1
 	let notifications = 0
-	let seen: Value | undefined
-	let seenChanges = 0
-	let seenReevaluations = 0
 
-	const begin = (): void => {
-		countedIn = 0
-		seenChanges = hostCall.changes
-		seenReevaluations = hostCall.reevaluations
-		if (subject === 'Property')
-			opening = getActiveSub()!
-	}
 	const notify = (): void => {
-		// Before it, an effect of the host may have read deep in a recursion.
-		if (countedIn !== -1)
-			beginOverflowRound()
 		let value: Value
 		try {
 			value = read()
 		}
 		catch (error) {
 			if (countedIn === -1)
-				begin()
+				countedIn = 0
 			reportTrackedReadException(error)
-			beginOverflowRound()
 			return
 		}
 
-		// The run may have no other cause than an overflow that was evaluated again, which is no news unless the value is.
-		// The very result of a Property that it has seen never is: every evaluation makes another.
-		const { changes, reevaluations } = hostCall
-		const isNews = (value !== seen || subject !== 'Property') && (reevaluations === seenReevaluations || changes !== seenChanges || !isSameResult(value, seen))
-		const isOnlyReevaluated = changes === seenChanges && reevaluations !== seenReevaluations
-		seen = value
-		seenChanges = changes
-		seenReevaluations = reevaluations
 		if (countedIn === -1) {
-			begin()
-			return
-		}
-		if (!isNews || (opening !== null && opening === getActiveSub() && isOnlyReevaluated)) {
-			beginOverflowRound()
+			countedIn = 0
 			return
 		}
 		// Every flush Core starts runs inside a Runtime operation; outside one there is no call to bound.
@@ -1457,22 +1015,13 @@ export function createTrackedSubscription<Value>(
 			}
 		}
 
-		// What it is told now can be what an overflow made: the right value after that is news, too.
-		if (opening !== null && opening === getActiveSub())
-			opening = null
 		invokeListenerIsolated(listener, value)
-		beginOverflowRound()
 	}
 	const rawDispose = effect(() => {
-		const node = getActiveSub() as AlienNode
 		notify()
-		if ((node.flags & ALIEN_STALE) === 0)
-			return
-		// Maybe not by a write: a read of the listener evaluated an overflow again that a Property below had caught. Once
-		// only, since a listener that causes this on every notification would never come to an end.
-		if (hostCall.reevaluations !== seenReevaluations)
-			notify()
-		keepInReach(node)
+		const node = getActiveSub() as AlienNode
+		if ((node.flags & ALIEN_STALE) !== 0)
+			keepInReach(node)
 	})
 
 	return context.registerSubscription(rawDispose)
@@ -1483,8 +1032,7 @@ export function createTrackedSubscription<Value>(
  * but whose value changes less often: a run whose value is the one last delivered (initially `initial`) neither
  * calls the listener nor counts towards the limit. A separate function with the same body, so that the other
  * subscriptions store and test nothing for this filter and the aggregate allocates no filter closure. Keep the two
- * bodies identical apart from the filter, and from what only a `read()` of a Property needs: the comparison of an
- * overflow that was evaluated again, and {@link keepInReach}. This one reads a plain signal.
+ * bodies identical apart from the filter.
  */
 export function createDistinctTrackedSubscription<Value>(
 	context: RuntimeContext,
@@ -1505,7 +1053,6 @@ export function createDistinctTrackedSubscription<Value>(
 			if (countedIn === -1)
 				countedIn = 0
 			reportTrackedReadException(error)
-			beginOverflowRound()
 			return
 		}
 
@@ -1530,7 +1077,6 @@ export function createDistinctTrackedSubscription<Value>(
 
 		delivered = value
 		invokeListenerIsolated(listener, value)
-		beginOverflowRound()
 	})
 
 	return context.registerSubscription(rawDispose)

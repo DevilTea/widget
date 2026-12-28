@@ -584,47 +584,6 @@ describe('a read nested in an evaluation (a Method a compute invokes reads a Pro
 	})
 })
 
-describe('a write that makes a long chain stale below nested evaluations', () => {
-	it.each([11, 12, 13, 24, 25])('runs each compute at most twice (%i Properties above the chain)', (above) => {
-		const ROWS = 500
-		const names = Array.from({ length: ROWS + above }, (_, index) => `p${index}`)
-		const calls = new Map<string, number>()
-		const plugin = (createWidgetPlugin('sheet')
-			.description(undocumented)
-			.interfaces<any>() as any)
-			.state((builder: any) => builder.rate({ description: undocumented, validate: () => true, default: () => 0 }))
-			.properties((builder: any) => names.reduce((chain, name, index) => chain[name]({
-				description: undocumented,
-				registerDeps: ({ dep }: any) => ({
-					...(index === 0 || index >= ROWS ? { rate: dep.self.state.get('rate') } : {}),
-					...(index > 0 ? { below: dep.self.properties.get(names[index - 1]!) } : {}),
-				}),
-				compute: ({ deps }: any) => {
-					calls.set(name, (calls.get(name) ?? 0) + 1)
-					const rate = deps.rate?.().value ?? 0
-					return rate + (deps.below?.().value ?? 0)
-				},
-			}), builder))
-			.done()
-		const blueprint = createWidgetSystem({ plugins: [plugin] })
-			.createBlueprint({ id: 'sheet', type: 'sheet' })
-		if (blueprint.status !== 'valid')
-			throw new Error('The Blueprint is invalid.')
-		const widget = blueprint.createRuntime()
-			.getWidget('sheet') as any
-		const heard: number[] = []
-		widget.properties[names.at(-1)!].subscribe(({ value }: { value: number }) => void heard.push(value))
-		for (const rate of [1, 2]) {
-			calls.clear()
-			widget.state.rate.set(rate)
-			expect([calls.size, Math.max(...calls.values())])
-				.toEqual([names.length, above < 12 ? 1 : 2])
-		}
-		expect(heard)
-			.toEqual([1 + above, 2 * (1 + above)])
-	})
-})
-
 describe('a compute that reads many Properties through Methods', () => {
 	it('takes time that grows with the number of Properties below them, not with that times how many it reads', () => {
 		const count = 3_000

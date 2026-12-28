@@ -2572,23 +2572,15 @@ notification:
     caused through a Method;
   - a State inspection listener writes it back during a write the first
     listener made;
-  - the first listener sets a `signal` of the host that an effect or a `computed` of the host, or any Property, subscribed or not,
-    has read, whether or not it has to do with the member: `alien-signals` then runs the subscribers that
-    are still waiting at once, inside that listener, and one of them writes it back;
   - the host holds its own `alien-signals` batch around the write, so the
     notifications run when the host ends that batch, outside any Runtime call.
 - A listener that writes the member it observes is not guaranteed to be called
   again for its own write, so its argument can be stale after it writes. It is
   called again when anything reads that member later in the same outermost
   call: another subscriber of it, a subscribed Property that depends on it, or a
-  plain `get()` from any other listener that runs in the flush of a write.
-  Property inspection listeners and the isolated-error handler run after the last flush of that call: a read by
-  them counts as one after it, and so does a read by a State inspection listener of a `set()` that the host calls, for a
-  listener that sets a `signal` of the host. It is not called again when it read the member itself
-  after its write, which a second `set()` of a State it observes does too, and so does a read by a watcher, an Event listener or a
-  State or Event inspection listener that runs during its own write or Method call: then
-  only a later change of the member calls it. The same goes for a listener that sets a
-  `signal` of the host which the member reads, when another subscriber reads the member after it. When the read comes after that call has
+  plain `get()` from any other subscriber. It is not called again when it read the
+  member itself after its write: then only a later change of the member calls it.
+  When the read comes after that call has
   returned (a `get()` by the host), the listener is called during a later call,
   on this Runtime or another: today a Method call, a `loadState()`, a `resetState()`, a write
   that notifies a subscriber, or a write that changes that member's diagnostics
@@ -2693,39 +2685,17 @@ read a `compute` may run more than once. See
 [Call-stack depth](#call-stack-depth) for the cost and for the limits that
 remain. An engine stack overflow can still happen, for example when the host
 itself calls from a deep stack. It is the one exception that is not kept as a
-cached outcome: it reflects how deep the read was, not the Property's inputs, and
-`compute` may not have read all of them yet. So each of these evaluates the
-Property again:
+cached outcome: it reflects how deep the read was, not the Property's inputs, so a
+read of a later call into the Runtime evaluates the Property again. Within the call
+it is the outcome, as any other exception is: a Method that catches it and reads the
+Property once more gets it again. When the Property overflows again, that is no
+change, and nobody is notified.
 
-- a read of a later call into the Runtime;
-- a read after a State of the same Runtime changed, whichever State that is;
-- a new subscription, and each watcher trigger and subscriber that is notified of a
-  write, when the Property overflowed before that, for example under the deep
-  recursion of a Method or of the subscriber before it (if Core itself still had
-  some stack there, see limit 4 of [Call-stack depth](#call-stack-depth)). Within
-  one call Core does so about 100 times while no State changes.
-
-Otherwise the overflow is the outcome within the call, as any other exception is: a
-Method that catches it and reads the Property once more gets it again. A Property
-whose `compute` caught the overflow keeps the value it made of it until the
-overflowed Property was evaluated again and did not overflow. One that overflows again
-is no change, also after a write of a State that it reads: nobody is notified, and the
-isolated-error handler does not hear of it a second time. In a call that changed
-a State, Core therefore makes the overflowed Properties of that Runtime stale once
-more before a watcher's triggers are read, and before the call returns it evaluates
-those again that a subscriber waits for, itself or through other Properties. The call
-has no more stack than there, so watchers and subscribers get what a shallower read
-gives, also when a listener or a watcher had read it deep in a recursion. A subscriber can
-hear of what the `compute` made of that overflow first, and of the right value right after. That can fail
-for a `compute` that itself reads another Property deep in a recursion: each time
-that one is evaluated again there, it can overflow once more, and after a few rounds
-Core keeps what the `compute` made of the overflow. The same goes for a `compute`, or an `effect` of the host, that
-writes a State or creates a Runtime and then overflows there each time it runs. When no
-State changed since a subscriber was last notified, evaluating again, in whichever
-Runtime, notifies it only of another value: if a signal of the host that a `compute`
-reads has changed meanwhile, but the result is the same, that is not notified then. Nor is a change of such a signal that a listener
-makes while `subscribe()` is running, if an overflow was evaluated again in that call, too. In some rare graphs of many
-Properties that catch one another's overflows, a subscriber can hear of an equal value, also before `subscribe()` returns.
+So a subscriber can miss a write when the Property overflowed in the same call, for
+example because a listener or a Method read it first, deep in its own recursion. A
+`get()` of a later call evaluates it again, but a Property whose `compute` caught the
+overflow can keep what it made of it. So bound the recursion of a `compute`, or make
+it iterative.
 
 ### Runtime Methods
 
@@ -3551,11 +3521,7 @@ and its subscribers are notified, even with an equal value (an unsubscribed one 
 evaluated on its next read); and once that other Runtime
 is disposed, the `compute` throws `WidgetSystemRuntimeDisposedError`, which the
 reading Property's `get()` rethrows (its subscriptions skip that recompute, see
-[Runtime Properties](#runtime-properties)). Each such read also goes through everything
-that is out of date below the Property it reads: many of them above many Properties take time
-that grows with the product of both numbers. And when the reading Property depends on one that
-overflows the stack, an `effect` that reads both through a `computed` of your own can miss
-a change. Declare the dependency instead when
+[Runtime Properties](#runtime-properties)). Declare the dependency instead when
 you can, and do the rest from a subscriber, from an inspection listener or
 later, for example in a microtask.
 
@@ -3568,44 +3534,16 @@ writes can make another subscriber miss its last value.
 A `compute` that reads a `signal` of your own, made with that copy, is evaluated again
 when the signal changes, and its subscribers are notified. But that write is not a call
 into the Runtime: `alien-signals` starts the evaluation itself, while it notifies, so
-Core cannot postpone what the evaluation causes until everything is settled. Other
-effects and subscribers can then keep an old value, and `get()` can return one, also
-after later writes of that `signal`, when:
+Core cannot postpone what the evaluation causes until everything is settled. When the
+evaluation does more than read and return a value (it changes diagnostics, calls a
+Method, uses a Runtime that it creates, or an inspection listener of the Property reads
+other Properties or writes), other effects and subscribers can keep an old value. Put
+the value in a State instead, and write that.
 
-- the evaluation changes the diagnostics of a Property, or of a Method that a `compute`
-  calls, while a listener is subscribed to them, or an effect or a `computed` of your own
-  has read them, alone or as part of the diagnostics of the widget or the Runtime;
-- an inspection listener of a Property that is evaluated there does more than read
-  States: it reads other Properties, calls a Method or writes;
-- a `compute` that is evaluated there creates a Runtime, subscribes to it or reads it, and writes it then;
-- a listener of a Property that is notified there writes a State or calls a Method, and
-  that comes back to the Property, for example through another listener that writes;
-- a `computed` of your own calls a Method, also one that only reads, `loadState()` or `resetState()`, or sets a State that
-  something observes, or with a value that is rejected or that clears the diagnostics of a rejected one;
-- a Property below overflowed the stack.
-
-A listener that runs there must not end another subscription either, or the write of the
-`signal` can throw an error of `alien-signals`; and the isolated-error handler can run
-between two subscribers.
-
-Put the value in a State instead, and write that: Core then settles what the evaluation causes before anyone is told.
-What stays is a limit of `computed`s of your own that you read outside every effect, or for the first time in one: reading one
-that is stale, `alien-signals` itself can start what is below it, too, such as the evaluation of a Property.
-
-- When that leads to a write of a State that a chain of `computed`s reads too (by an inspection listener of the Property, by an
-  effect that hears of its changed diagnostics, or by a `computed` that sets the State), a `computed` further up in the chain can
-  keep the old value until something below it changes again.
-- When the evaluation calls an inspection listener that reads another Property which depends on that one, the other Property can keep the old
-  value, and miss later changes in the same way.
-
-Before you read the `computed`, read on its own what is below it: the Property, or the `computed` that sets the State.
-
-Whatever is written, an `effect` of your own that both reads a value and writes a State
-or calls a Method can miss a value, or even hear of no later one. The write notifies the others at once, while the
-effect still runs, and `alien-signals` does not run an effect again for what one of them
-changes meanwhile. Give the write an effect of its own that reads only what it writes from. In the same way, an effect
-whose first run evaluates a Property does not hear of what an inspection listener of that Property writes then: read
-the Property once before you create the effect.
+An `effect` of your own that writes a State, also through a Method, depends on that
+State, since Core reads the value that it replaces: it runs again when anyone else
+writes the State, and can miss what others change while it runs. Give the write an
+effect of its own that reads only what it writes from.
 
 #### Event inspection: `getEvent(name)`
 

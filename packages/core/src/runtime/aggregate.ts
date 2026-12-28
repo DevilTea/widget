@@ -32,7 +32,7 @@ import type { RuntimeContext } from './context'
 import type { PrimitiveRegistryEntry } from './deps'
 import { signal } from 'alien-signals'
 import { EMPTY_DIAGNOSTICS } from '../diagnostic'
-import { createDistinctTrackedSubscription, createTrackedSubscription, knownNodeOf, noteDiagnosticsRead, readUntracked } from './adapter'
+import { createDistinctTrackedSubscription, createTrackedSubscription, readUntracked } from './adapter'
 import { toDiagnosticSnapshot } from './diagnostics'
 
 interface CachedWidgetSnapshot {
@@ -87,12 +87,10 @@ export function createRuntimeWidgetDiagnosticsAggregate(
 	return {
 		getDiagnostics() {
 			context.assertActive()
-			noteDiagnosticsRead(context)
 			return snapshot()
 		},
 		subscribeDiagnostics(listener) {
 			context.assertActive()
-			context.areDiagnosticsObserved = true
 			return createTrackedSubscription(context, snapshot, listener, 'the diagnostics of widget', widgetId)
 		},
 	}
@@ -152,9 +150,6 @@ export function createRuntimeAggregate(
 
 	let revision = 0
 	const revisionSignal = signal(revision)
-	// Now, since `writeDiagnostics` asks for it: finding the node of a signal that was written would read it, and take the change from its subscribers.
-	knownNodeOf(revisionSignal)
-	context.diagnosticsRevision = revisionSignal
 
 	function markDirty(position: number): void {
 		if (isDirty[position] === 1)
@@ -224,7 +219,6 @@ export function createRuntimeAggregate(
 	return {
 		getDiagnostics() {
 			context.assertActive()
-			noteDiagnosticsRead(context)
 			return snapshot()
 		},
 		subscribeDiagnostics(listener) {
@@ -232,7 +226,6 @@ export function createRuntimeAggregate(
 			// The revision signal changes on every commit, including commits a batch undoes before it
 			// flushes; notify only when the aggregate actually changed, as tracking each primitive did. A run
 			// that changes nothing is not a notification, so it does not count towards the subscription limit.
-			context.areDiagnosticsObserved = true
 			return createDistinctTrackedSubscription(context, snapshot, listener, readUntracked(snapshot))
 		},
 		commitHookFor(nodeId) {

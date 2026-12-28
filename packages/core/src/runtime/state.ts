@@ -12,14 +12,13 @@ import type { RuntimeState } from '../internal/contract'
 import type { ErasedWidgetStateMemberDefinition } from '../plugin'
 import type { WidgetId, WidgetMemberKey } from '../types'
 import type { RuntimeContext } from './context'
-import { signal } from 'alien-signals'
+import { endBatch, signal, startBatch } from 'alien-signals'
 import { EMPTY_DIAGNOSTICS } from '../diagnostic'
-import { createTrackedSubscription, endInvocationBatch, hostCall, invokeListenerIsolated, isRuntimeIdle, MAX_NOTIFICATIONS_PER_CALL, noteDiagnosticsRead, readUntracked, reportListenerLimit, runRuntimeWrite, startInvocationBatch, writeDeferringFlush, writeDiagnostics } from './adapter'
+import { createTrackedSubscription, hostCall, invokeListenerIsolated, isRuntimeIdle, MAX_NOTIFICATIONS_PER_CALL, readUntracked, reportListenerLimit, runRuntimeWrite, writeDeferringFlush } from './adapter'
 import { createOperationCollector } from './collector'
 import { callbackScope } from './context'
 import { buildDefaultStateValidationDiagnostic, buildStateValidationDiagnostic, freezeDiagnosticSnapshot } from './diagnostics'
 import { readStateInspection } from './member-inspection'
-import { writeStates, writeStateValue } from './overflow'
 import { assertSyncValue } from './sync'
 
 export interface CreateStatePrimitiveParams {
@@ -79,32 +78,30 @@ export function createStateLedger(stateCount: number): StateLedger {
 export function restoreInitialState(context: RuntimeContext, ledger: StateLedger, first: number, end: number, writtenOnly = isRuntimeIdle()): void {
 	context.assertActive()
 	runRuntimeWrite(() => {
-		const isBatchOpen = startInvocationBatch()
+		startBatch()
 		try {
 			const { dirty, states } = ledger
 			let ordinal = first
-			writeStates(context, () => {
-				if (!writtenOnly) {
-					for (; ordinal < end; ordinal++)
-						restoreInitial(states[ordinal]!, false)
-					return
+			if (!writtenOnly) {
+				for (; ordinal < end; ordinal++)
+					restoreInitial(states[ordinal]!, false)
+				return
+			}
+			while (ordinal < end) {
+				const remaining = dirty[ordinal >>> 5]! >>> (ordinal & 31)
+				if (remaining === 0) {
+					ordinal = (ordinal | 31) + 1
+					continue
 				}
-				while (ordinal < end) {
-					const remaining = dirty[ordinal >>> 5]! >>> (ordinal & 31)
-					if (remaining === 0) {
-						ordinal = (ordinal | 31) + 1
-						continue
-					}
-					ordinal += 31 - Math.clz32(remaining & -remaining)
-					if (ordinal >= end)
-						break
-					restoreInitial(states[ordinal]!, true)
-					++ordinal
-				}
-			})
+				ordinal += 31 - Math.clz32(remaining & -remaining)
+				if (ordinal >= end)
+					break
+				restoreInitial(states[ordinal]!, true)
+				++ordinal
+			}
 		}
 		finally {
-			endInvocationBatch(isBatchOpen)
+			endBatch()
 		}
 	})
 }
@@ -237,7 +234,7 @@ function restoreInitial(s: StateCell, clearMark: boolean): void {
 	if (clearMark)
 		markCleanUnlessNaN(s.dirty, s.ordinal, s.initialValue)
 	const previous = s.value()
-	writeStateValue(s, s.initialValue, previous)
+	s.value(s.initialValue)
 	keepDiagnostics(s)
 	commitDiagnostics(s, s.initialDiagnostics)
 	if (s.initialValue !== previous)
@@ -313,16 +310,11 @@ function publishChange(s: StateCell, value: unknown): void {
 function commitDiagnostics(s: StateCell, next: readonly RuntimeStateDiagnostic[]): void {
 	if (next === s.committedDiagnostics)
 		return
-	const write = (): void => {
-		s.committedDiagnostics = next
+	s.committedDiagnostics = next
+	writeDeferringFlush(() => {
 		s.diagnostics(next)
 		s.onDiagnosticsCommitted()
-	}
-	// Outside an evaluation the end of the batch also delivers what a listener has written before, observed or not.
-	if (hostCall.evaluating === 0)
-		writeDeferringFlush(write)
-	else
-		writeDiagnostics(s.context, s.diagnostics, write)
+	})
 }
 
 /**
@@ -399,11 +391,10 @@ function attemptSetUnmarked(s: StateCell, candidate: unknown): ExecutionResult<u
 	// `alien-signals`' own signal uses to decide whether a write actually changes anything (see the
 	// state conformance regressions: `NaN -> NaN` counts as changed, `+0 -> -0` does not). Publishing
 	// the inspection fact only on an authoritative change keeps inspection from becoming a second,
-	// looser change detector. Untracked: a `compute` or an effect that writes a State would depend on it, so that its own
-	// write makes it run again.
-	const previous = readUntracked(s.value)
+	// looser change detector. A `compute` that writes a State of a Runtime that it created does not depend on it: it would
+	// be stale as soon as it had completed, and with a subscriber be evaluated again without end.
+	const previous = hostCall.evaluating === 0 ? s.value() : readUntracked(s.value)
 	if (candidate === previous) {
-		writeStateValue(s, candidate, previous)
 		commitDiagnostics(s, EMPTY_DIAGNOSTICS)
 		return { ok: true, value: candidate }
 	}
@@ -415,7 +406,7 @@ function attemptSetUnmarked(s: StateCell, candidate: unknown): ExecutionResult<u
 			publishedMeanwhile.delete(s)
 		if (rejectedMeanwhile !== null)
 			rejectedMeanwhile.delete(s)
-		writeStateValue(s, candidate, previous)
+		s.value(candidate)
 		// Whoever heard of the value first may have tried another one, which was rejected.
 		if (rejectedMeanwhile === null || !rejectedMeanwhile.has(s))
 			commitDiagnostics(s, EMPTY_DIAGNOSTICS)
@@ -484,12 +475,10 @@ function createPublicState(s: StateCell): RuntimeState<unknown> {
 		},
 		getDiagnostics() {
 			s.context.assertActive()
-			noteDiagnosticsRead(s.context)
 			return s.diagnostics()
 		},
 		subscribeDiagnostics(listener) {
 			s.context.assertActive()
-			s.context.areDiagnosticsObserved = true
 			return createTrackedSubscription(s.context, s.diagnostics, listener, 'the diagnostics of State', s)
 		},
 	}

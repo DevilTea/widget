@@ -17,7 +17,7 @@ import type { PrimitiveRegistryEntry } from './deps'
 import type { EventPrimitive } from './event'
 import { signal } from 'alien-signals'
 import { EMPTY_DIAGNOSTICS } from '../diagnostic'
-import { writeDiagnostics } from './adapter'
+import { writeDeferringFlush } from './adapter'
 import { createOperationCollector } from './collector'
 import { callbackScope } from './context'
 import { materializeDependencyTree } from './deps'
@@ -129,8 +129,8 @@ export function createExecution<Diagnostic extends RuntimeMethodDiagnostic | Run
 export function commitExecutionDiagnostics<Diagnostic>(e: Execution<Diagnostic, unknown>, next: readonly Diagnostic[]): void {
 	if (next === e.committedDiagnostics)
 		return
-	writeDiagnostics(e.context, e.diagnostics, () => {
-		e.committedDiagnostics = next
+	e.committedDiagnostics = next
+	writeDeferringFlush(() => {
 		e.diagnostics(next)
 		e.onDiagnosticsCommitted()
 	})
