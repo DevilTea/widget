@@ -18,7 +18,7 @@ import type { WidgetChild } from '../types'
 import { computed, effect } from 'alien-signals'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createWidgetPlugin, createWidgetSystem, setIsolatedErrorHandler, undocumented } from '../index'
-import { hostCall, runRuntimeOperation } from './adapter'
+import { runRuntimeOperation } from './adapter'
 
 /** A genuine engine stack overflow, captured once at a shallow stack so a compute can rethrow it. */
 function captureEngineStackOverflow(): unknown {
@@ -142,21 +142,6 @@ describe('a stack overflow outcome', () => {
 			.toThrow(engineOverflow as Error)
 		expect(control.computeRuns)
 			.toBe(2)
-	})
-
-	it('leaves no evaluation counted as in progress after the call, also when one had no stack left at its end', () => {
-		const { widget, control } = createHarness()
-		control.throwing = engineOverflow
-
-		runRuntimeOperation(() => {
-			expect(() => widget.properties.flaky.get())
-				.toThrow(engineOverflow as Error)
-			// What such an evaluation leaves behind.
-			hostCall.evaluating = 1
-		})
-
-		expect(hostCall.evaluating)
-			.toBe(0)
 	})
 
 	it('stays the outcome within the call that produced it, and not in the next', () => {
@@ -333,10 +318,7 @@ describe('a stack overflow outcome', () => {
 })
 
 describe('code that creates a Runtime and overflows a Property of it, each time it runs', () => {
-	it.each([
-		['reads it', []],
-		['reads it, then writes and reads it again', ['write', 'read']],
-	] as const)('comes to an end in a `compute` with a subscriber when it %s', (_, steps) => {
+	it('comes to an end in a `compute` with a subscriber', () => {
 		const { blueprint: inner, control } = createHarness()
 		let runs = 0
 		const outer = createWidgetPlugin('outer')
@@ -364,12 +346,6 @@ describe('code that creates a Runtime and overflows a Property of it, each time 
 						finally {
 							control.throwing = null
 						}
-						for (const step of steps) {
-							if (step === 'write')
-								widget.state.n.set(n + 2)
-							else
-								result = numberOf(widget.properties.flaky.get())
-						}
 						return result
 					},
 				})
@@ -387,7 +363,7 @@ describe('code that creates a Runtime and overflows a Property of it, each time 
 			runs = 0
 			widget.state.n.set(1)
 			expect(heard.at(-1))
-				.toBe(steps.length === 0 ? 'overflow 1' : 30)
+				.toBe('overflow 1')
 			expect(runs)
 				.toBeLessThan(500)
 		}

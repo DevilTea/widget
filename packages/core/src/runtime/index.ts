@@ -22,7 +22,7 @@ import type { AnyWidgetPluginTuple } from '../plugin'
 import type { WidgetId, WidgetMemberKey } from '../types'
 import type { PrimitiveRegistryEntry } from './deps'
 import type { WatcherPrimitive } from './watchers'
-import { startBatch } from 'alien-signals'
+import { setActiveSub, startBatch } from 'alien-signals'
 import { readCompiledBlueprint } from '../internal/contract'
 import { readWidgetPluginDefinition } from '../plugin'
 import { endBatchDeferringFlush, runRuntimeWrite } from './adapter'
@@ -51,7 +51,27 @@ function defineOwnValue(record: Record<string, unknown>, key: string, value: unk
 		record[key] = value
 }
 
+/**
+ * Creates a Runtime of `blueprint`. Whoever creates it, an effect of the host or a `compute` for example, does not depend
+ * on the States that are initialized here, and initializing them is not a write of that `compute`.
+ */
 export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
+	blueprint: ValidWidgetSystemBlueprint<Plugins>,
+): WidgetSystemRuntime<Plugins> {
+	const { isComputing } = callbackScope
+	callbackScope.isComputing = false
+	const previous = setActiveSub(undefined)
+	try {
+		return buildRuntime(blueprint)
+	}
+	finally {
+		// The plain assignment first: it still runs when the stack is exhausted.
+		callbackScope.isComputing = isComputing
+		setActiveSub(previous)
+	}
+}
+
+function buildRuntime<Plugins extends AnyWidgetPluginTuple>(
 	blueprint: ValidWidgetSystemBlueprint<Plugins>,
 ): WidgetSystemRuntime<Plugins> {
 	const compiled: CompiledBlueprint<Plugins> = readCompiledBlueprint(blueprint)
@@ -104,7 +124,7 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 		const definition = readWidgetPluginDefinition(node.plugin)
 		if (definition.events !== null) {
 			for (const name of definition.events.keys())
-				entry.events.set(name, createEventPrimitive(context))
+				entry.events.set(name, createEventPrimitive(context, node.id, name))
 		}
 
 		// One frozen fragment per node: callers spread it into their own context objects.

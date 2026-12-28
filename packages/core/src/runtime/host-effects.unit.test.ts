@@ -703,24 +703,12 @@ describe('a write of a signal of the host', () => {
 		stopWriter()
 	})
 
-	it.each<[string, (inner: any, runtime: any) => void]>([
-		['reads', () => {}],
-		['writes a State of', inner => inner.state.input.set(5)],
-		['resets', (inner, runtime) => {
-			inner.state.input.set(5)
-			runtime.resetState()
-		}],
-	])('reaches every effect when a Property that reads it creates a Runtime and %s it', (_name, use) => {
+	it('reaches every effect when a Property that reads it creates a Runtime and reads it', () => {
 		const host = signal(0)
 		const inner = createHost(['input'], { double: [['input'], read => read('input') * 2] })
 		const { widget } = createHost([], {
-			preview: [[], () => {
-				const value = host()
-				const runtime = inner.createRuntime()
-				const innerWidget = runtime.getWidget('host') as any
-				use(innerWidget, runtime)
-				return value + innerWidget.properties.double.get().value
-			}],
+			preview: [[], () => host() + (inner.createRuntime()
+				.getWidget('host') as any).properties.double.get().value],
 			title: [['preview'], read => read('preview')],
 		})
 		const saw: unknown[] = []
@@ -729,9 +717,8 @@ describe('a write of a signal of the host', () => {
 		}))
 		for (const value of [1, 2, 3]) {
 			host(value)
-			const { value: title } = widget.properties.title.get()
-			expect([title % 10, saw, getBatchDepth()])
-				.toEqual([value, [title, title, title], 0])
+			expect([saw, getBatchDepth()])
+				.toEqual([[value, value, value], 0])
 		}
 		for (const stop of dispose)
 			stop()

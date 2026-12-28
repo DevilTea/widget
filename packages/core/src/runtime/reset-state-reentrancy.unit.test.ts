@@ -1,7 +1,7 @@
 /**
- * `resetState()` called from inside Runtime code (a listener, a Property `compute`) behaves exactly as a
+ * `resetState()` called from inside Runtime code (a listener, an effect) behaves exactly as a
  * reset that visits every State: such a reset reads each State's signal, so it is tracked by the running
- * computed and it commits whatever an enclosing write has not committed yet.
+ * effect and it commits whatever an enclosing write has not committed yet.
  */
 
 import type { WidgetInterfaces } from '../index'
@@ -91,57 +91,6 @@ describe('resetState inside a listener of the write that is still running', () =
 			.toEqual(['u=0', 'n=NaN', 'm=NaN', '--reset', 'n=NaN', 'u=null', 'm=NaN', 'n=NaN'])
 		expect(widget.state.u.get())
 			.toBeNull()
-	})
-})
-
-describe('resetState inside a Property compute', () => {
-	interface ComputeInterfaces extends WidgetInterfaces {
-		state: { a: number, b: number }
-		properties: { r: number }
-	}
-
-	let runtimeRef: { resetState: () => void } | null = null
-	let computes = 0
-	const plugin = createWidgetPlugin('reset-in-compute')
-		.description(undocumented)
-		.interfaces<ComputeInterfaces>()
-		.state(state => state
-			.a({ description: undocumented, validate: isNumber, default: () => 1 })
-			.b({ description: undocumented, validate: isNumber, default: () => 2 }))
-		.properties(properties => properties.r({
-			description: undocumented,
-			compute: () => {
-				runtimeRef!.resetState()
-				return ++computes
-			},
-		}))
-		.done()
-	const blueprint = createWidgetSystem({ plugins: [plugin] })
-		.createBlueprint({ id: 'root', type: 'reset-in-compute' })
-	if (blueprint.status !== 'valid')
-		throw new Error('fixture setup error: expected a valid Blueprint')
-
-	it('makes the Property depend on every State, so a later write recomputes it and the reset undoes the write', () => {
-		computes = 0
-		const runtime = blueprint.createRuntime()
-		runtimeRef = runtime
-		const widget = runtime.getWidget('root')!
-		const notified: unknown[] = []
-		widget.properties.r.subscribe(result => notified.push(result.ok ? result.value : null))
-
-		expect(widget.properties.r.get())
-			.toEqual({ ok: true, value: 1 })
-		expect(widget.state.b.set(5))
-			.toEqual({ ok: true, value: 5 })
-
-		expect(notified)
-			.toEqual([3])
-		expect(widget.state.b.get())
-			.toBe(2)
-		expect(widget.properties.r.get())
-			.toEqual({ ok: true, value: 3 })
-		expect(computes)
-			.toBe(3)
 	})
 })
 

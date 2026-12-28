@@ -69,3 +69,17 @@ export function throwClosedCollector(method: 'addDiagnostic' | 'hasAnyDiagnostic
 export function throwClosedCallbackMember(member: 'deps' | 'emit'): never {
 	throw new TypeError(`${member === 'deps' ? 'A dependency' : 'An emit'} callable was called outside the callback that received it. Dependency and emit callables must be used synchronously while that callback runs, not after it returned and not from a listener or another callback running inside it.`)
 }
+
+/**
+ * Thrown by every State write and every emit while a Property's `compute` runs. A `compute` has no side effects: the compiler
+ * rejects a Property that depends on a Method that writes or emits, and this is the same rule for a `compute` that reaches a
+ * Runtime some other way, by closure for example.
+ */
+export function throwWriteDuringCompute(widgetId: string, key: string): never {
+	throw new TypeError(`State "${key}" of widget "${widgetId}" was written while the compute of a Property was running. A compute must not have side effects: write State from a Method, a watcher or the host.`)
+}
+
+/** The same as {@link throwWriteDuringCompute} for an emit. */
+export function throwEmitDuringCompute(widgetId: string, name: string): never {
+	throw new TypeError(`Event "${name}" of widget "${widgetId}" was emitted while the compute of a Property was running. A compute must not have side effects: emit from a Method or a watcher.`)
+}

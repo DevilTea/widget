@@ -21,7 +21,7 @@ import type { CallbackOwner, RuntimeContext } from './context'
 import { WidgetSystemRuntimeReentrancyError } from '../diagnostic'
 import { invokeEventListenerIsolated, invokeListenerIsolated } from './adapter'
 import { callbackScope } from './context'
-import { throwClosedCallbackMember } from './sync'
+import { throwClosedCallbackMember, throwEmitDuringCompute } from './sync'
 
 /**
  * How deeply one Runtime's event emits may nest. Generous for legitimate re-entrancy: an event bubbled up
@@ -41,7 +41,7 @@ export interface EventPrimitive {
 	readonly inspection: EventInspectionChannel
 }
 
-export function createEventPrimitive(context: RuntimeContext): EventPrimitive {
+export function createEventPrimitive(context: RuntimeContext, widgetId: string, name: WidgetMemberKey): EventPrimitive {
 	const listeners = new Set<{ readonly listener: (...args: readonly unknown[]) => void }>()
 	interface InspectionListenerEntry { readonly listener: (args: readonly unknown[]) => void }
 	let inspectionListeners: InspectionListenerEntry[] | null = null
@@ -67,6 +67,8 @@ export function createEventPrimitive(context: RuntimeContext): EventPrimitive {
 		public: publicEvent,
 		emit(...args) {
 			context.assertActive()
+			if (callbackScope.isComputing)
+				throwEmitDuringCompute(widgetId, name)
 			if (context.watchers !== null && context.watchers.settling) {
 				context.watchers.queueEvent(() => this.emit(...args))
 				return

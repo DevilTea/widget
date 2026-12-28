@@ -829,8 +829,6 @@ function bindPropertyFunctions(p: PropertyCell): void {
 		}
 		++segment.nesting
 		++p.inProgress
-		const { evaluating } = hostCall
-		hostCall.evaluating = evaluating + 1
 		let abandoned = false
 
 		// Everything below is caught: this getter can run inside any effect's dirty check during a flush, and
@@ -862,9 +860,10 @@ function bindPropertyFunctions(p: PropertyCell): void {
 			// This Property becomes the innermost running callback for the duration of `compute` (see
 			// `callbackScope`): only its own dependency callables are usable, and they report into `sink`.
 			// Saved and restored with plain assignments, so the restore survives an exhausted stack.
-			const previousOwner = callbackScope.owner
+			const { owner: previousOwner, isComputing } = callbackScope
 			const previousSink = p.sink
 			callbackScope.owner = p
+			callbackScope.isComputing = true
 			p.sink = sink
 			let value: unknown
 			try {
@@ -872,6 +871,7 @@ function bindPropertyFunctions(p: PropertyCell): void {
 			}
 			finally {
 				callbackScope.owner = previousOwner
+				callbackScope.isComputing = isComputing
 				p.sink = previousSink
 				collector.close()
 			}
@@ -936,8 +936,6 @@ function bindPropertyFunctions(p: PropertyCell): void {
 			// The outermost evaluation of the segment ends the unwinding, so evaluations that start later on this
 			// segment (the next effect of a flush, say) are not abandoned, and hands the target to the segment's
 			// driver. Plain expressions, so they still run when the stack is exhausted.
-			// Not one less: a deeper evaluation may have had no stack left to do this.
-			hostCall.evaluating = evaluating
 			if (--segment.nesting === 0 && segment.abandonedAt !== null) {
 				segment.recordedTarget = segment.abandonedAt
 				segment.abandonedAt = null
