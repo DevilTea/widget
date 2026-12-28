@@ -1525,7 +1525,7 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 			// One that is about types of another member of a union says nothing here.
 			const isOfOther = (theirs: DocsNode | null | undefined, part: Shape | null, wholePart: Shape | null): boolean =>
 				theirs !== null && theirs !== undefined && part !== null && wholePart !== null
-				&& (elementDoc(theirs, part, wholePart).elementOf !== null || (candidate.partial === true && (theirs.isOfContainer === true || !isDescribedIn(theirs, part, wholePart))))
+				&& (elementDoc(theirs, part, wholePart).elementOf !== null || (candidate.partial === true && !isDescribedIn(theirs, part, wholePart)))
 			const isSaid = (own: DocsNode | null | undefined, theirs: DocsNode | null | undefined, part: Shape | null, wholePart: Shape | null, isElement = false): boolean =>
 				(textOf(theirs?.description) === '' || textOf(own?.description) === textOf(theirs?.description) || (isElement && isOfOther(theirs, part, wholePart))) && says(own, theirs, part, wholePart)
 			const parts = shape === null ? null : partsAt(shape)

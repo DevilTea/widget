@@ -1529,6 +1529,16 @@ describe('types from elsewhere', () => {
 				.toEqual([[], 'A row.'])
 		}, 120_000)
 
+		it('of a recursive type say nothing about the one like it in another tuple', () => {
+			const types = ['interface Branch { nodes: Branch[] }', 'interface Tree { id: string, nodes: Tree[] }']
+			const [id, nodes] = [text('The id.'), text('The nodes.')]
+			const tree = { ...text('A tree.'), fields: { id, nodes: { ...nodes, items: { ...text('A tree.'), fields: { id, nodes: { ...nodes, items: { ref: 'Tree' } } } } } } }
+			const trees = { ...text('Trees.'), items: { fields: { nodes: { ...nodes, items: { ref: 'Tree' } } } } }
+			const { copy, problems } = document(extractInterfaces('{ events: { picked: [branches: Branch[]] | [trees: Tree[]] } }', types), {}, { picked: [trees] }, { Tree: tree })
+			expect([problems, copy.types.Tree!.doc.summary, copy.types.Branch!.doc.summary])
+				.toEqual([[], 'A tree.', ''])
+		}, 120_000)
+
 		it('of a union that the types do not name are found behind each of the entries of a rest parameter', () => {
 			const types = ['interface Row { id: string }', 'interface Column { width: string }', 'interface Cell { holds: Row | Column }', 'interface Table { cells: Cell[] }']
 			const holds = { ...text('What it holds.'), ref: 'Content' }
@@ -1810,6 +1820,12 @@ describe('types from elsewhere', () => {
 			const problems = (ref: string): string[] => document(extractInterfaces('{ properties: { flow: Flow, other: Other } }', types), {}, {}, { Flow: flow(ref), Other: { ...text('Another.'), fields: { id: text('The id.') } } }, { flow: { ...text('It.'), ref: 'Flow' }, other: { ...text('It.'), ref: 'Other' } }).problems
 			expect([problems('Flow'), problems('Other')])
 				.toEqual([[], ['name-mismatch types.Flow.fields.next.ref']])
+			// Also beside a named type with fields, which the type docs are not about, and from a list as well.
+			for (const end of ['{ why: string }', '{ kind: \'end\', value: string }']) {
+				const { problems } = document(extractInterfaces('{ properties: { flow: Flow, flows: Flow[] } }', [`interface End ${end}`, types[1]!, types[2]!]), {}, {}, { Flow: flow('Flow') }, { flow: { ...text('It.'), ref: 'Flow' }, flows: { ...text('Them.'), items: { ref: 'Flow' } } })
+				expect([end, problems.filter(problem => !problem.startsWith('missing-doc'))])
+					.toEqual([end, []])
+			}
 		}, 120_000)
 
 		it('of a rest parameter beside an untyped value can leave out fields', () => {
