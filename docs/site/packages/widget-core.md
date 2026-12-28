@@ -2572,8 +2572,8 @@ notification:
     caused through a Method;
   - a State inspection listener writes it back during a write the first
     listener made;
-  - the first listener sets a `signal` of the host that an effect of the host or a subscribed Property
-    reads, whether or not it has to do with the member: `alien-signals` then runs the subscribers that
+  - the first listener sets a `signal` of the host that an effect or a `computed` of the host, or any Property, subscribed or not,
+    has read, whether or not it has to do with the member: `alien-signals` then runs the subscribers that
     are still waiting at once, inside that listener, and one of them writes it back;
   - the host holds its own `alien-signals` batch around the write, so the
     notifications run when the host ends that batch, outside any Runtime call.
@@ -2719,7 +2719,8 @@ gives, also when a listener or a watcher had read it deep in a recursion. A subs
 hear of what the `compute` made of that overflow first, and of the right value right after. That can fail
 for a `compute` that itself reads another Property deep in a recursion: each time
 that one is evaluated again there, it can overflow once more, and after a few rounds
-Core keeps what the `compute` made of the overflow. When no
+Core keeps what the `compute` made of the overflow. The same goes for a `compute`, or an `effect` of the host, that
+writes a State or creates a Runtime and then overflows there each time it runs. When no
 State changed since a subscriber was last notified, evaluating again, in whichever
 Runtime, notifies it only of another value: if a signal of the host that a `compute`
 reads has changed meanwhile, but the result is the same, that is not notified then. Nor is a change of such a signal that a listener
