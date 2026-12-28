@@ -1627,6 +1627,76 @@ describe('types from elsewhere', () => {
 				.toEqual([[], { Table: '', Names: 'A name.', Row: 'A row.' }])
 		}, 120_000)
 
+		it('of the items in several types and of those in one do not conflict, whichever is read first', () => {
+			const types = ['interface Row { id: string }', 'interface Panel { title: string }', 'interface Table { cells: Row[] }', 'interface Board { cells: Panel[] }']
+			const [id, title] = [text('The id.'), text('The title.')]
+			const cells = (docs: object): object => ({ fields: { cells: { ...text('The cells.'), items: docs } } })
+			const table = { ...text('A table.'), ...cells({ ...text('A row.'), fields: { id } }) }
+			const either = { ...text('One of them.'), ...cells({ ...text('A row, or a panel.'), fields: { id, title } }) }
+			const members = ['table: Table', 'first: Table | Board']
+			for (const properties of [members, [...members].reverse()]) {
+				const ir = extractInterfaces(`{ properties: { ${properties.join(', ')} }, events: { alone: [Table], moved: [Table | Board] | [string], opened: [Table | Board] | [number] } }`, types)
+				const { copy, problems } = document(ir, {}, { alone: [table], moved: [either], opened: [either] }, {}, { table, first: either })
+				expect([properties, problems, copy.types.Row!.doc.summary])
+					.toEqual([properties, [], 'A row.'])
+			}
+			for (const [first, second] of [[table, either], [either, table]] as const) {
+				const name = (docs: object): string => docs === table ? 'Table' : 'Table | Board'
+				const { copy, problems } = document(extractInterfaces(`{ events: { a: [${name(first)}] | [string], b: [${name(second)}] | [string] } }`, types), {}, { a: [first], b: [second] })
+				expect([name(first), problems, copy.types.Row!.doc.summary])
+					.toEqual([name(first), [], 'A row.'])
+			}
+		}, 120_000)
+
+		it('of a type in a union do not conflict with those of the union in a field that both have', () => {
+			const types = ['interface Folder { children: Folder[] }', 'interface Shelf { children: Entry[] }', 'type Entry = Folder | Shelf']
+			const typeDocs = (name: string, described: boolean): object => ({ ...text(`A ${name}.`), fields: { children: { ...text('What is in it.'), items: { ...(described ? text(`A ${name}.`) : {}), ref: name } } } })
+			for (const properties of ['folder: Folder, entry: Entry', 'entry: Entry, folder: Folder']) {
+				const { problems } = document(extractInterfaces(`{ properties: { ${properties} } }`, types), {}, {}, { Folder: typeDocs('Folder', true), Entry: typeDocs('Entry', true) }, { folder: { ...text('The folder.'), ref: 'Folder' }, entry: { ...text('The entry.'), ref: 'Entry' } })
+				expect([properties, problems])
+					.toEqual([properties, []])
+			}
+		}, 120_000)
+
+		it('of the items of one list are not those of a list beside it that they are not about', () => {
+			const types = ['interface Row { id: string }']
+			const rows = { ...text('The rows, or their ids.'), items: { ...text('A row.'), fields: { id: text('The id.') } } }
+			for (const type of ['Row[] | string[]', 'string[] | Row[]']) {
+				const { copy, problems } = document(extractInterfaces(`{ properties: { rows: ${type} } }`, types), {}, {}, {}, { rows })
+				expect([type, problems, copy.types.Row!.doc.summary, JSON.stringify(copy.plugins[0]!.properties)
+					.includes('A row.')])
+					.toEqual([type, [], 'A row.', false])
+			}
+		}, 120_000)
+
+		it('of the items of a type that also holds itself do not become its description', () => {
+			const types = ['interface Part { tags: string[], name: string }', 'interface Box { tags: (Part | string)[], name: string, open: boolean }']
+			const name = text('The name.')
+			const fields = { tags: { ...text('The tags.'), items: text('One tag.') }, name }
+			const box = { ...text('The box.'), fields: { tags: { ...text('The tags.'), items: { fields } }, name, open: text('Whether it is open.') } }
+			for (const properties of ['box: Box, parts: Part[]', 'parts: Part[], box: Box']) {
+				const { copy, problems } = document(extractInterfaces(`{ properties: { ${properties} }, events: { picked: [Box] | [Part] } }`, types), {}, { picked: [{ ...text('The box or the part.'), fields }] }, {}, { box, parts: { ...text('The parts.'), items: { fields } } })
+				expect([properties, problems, copy.types.Part!.doc.summary])
+					.toEqual([properties, [], ''])
+			}
+		}, 120_000)
+
+		it('beside a reference in items or values have to be the description of that type', () => {
+			const types = ['interface Item { id: string }', 'interface Inner { list: Item[] }', 'interface Keyed { list: Record<string, Item> }']
+			const item = { ...text('An item.'), fields: { id: text('The id.') } }
+			for (const [holder, key] of [['Inner', 'items'], ['Keyed', 'values']] as const) {
+				for (const said of ['An item.', 'Something else.']) {
+					const list = (docs: object): object => ({ ...text('It.'), fields: { list: { ...text('The list.'), [key]: docs } } })
+					const docs = { one: list({ ref: 'Item' }), other: list({ ...text(said), ref: 'Item' }) }
+					for (const properties of [`one: ${holder}, other: ${holder}`, `other: ${holder}, one: ${holder}`]) {
+						const { copy, problems } = document(extractInterfaces(`{ properties: { ${properties} } }`, types), {}, {}, { Item: item }, docs)
+						expect([properties, said, problems, copy.types.Item!.doc.summary])
+							.toEqual([properties, said, said === 'An item.' ? [] : [`docs-conflict properties.other.fields.list.${key}`], 'An item.'])
+					}
+				}
+			}
+		}, 120_000)
+
 		it('of the items in several types stay there beside a value without a shape', () => {
 			for (const panel of ['string[]', 'number[]']) {
 				const types = ['interface Row { tags: string[] }', `interface Panel { tags: ${panel}, title: string }`, 'type Cell = { kind: \'item\', content: Row | Panel } | { kind: \'other\', content: unknown }']
@@ -1671,7 +1741,7 @@ describe('types from elsewhere', () => {
 			expect(shown('(Row | Size)[]', 'items', { ref: 'Row' }, { Row: { ...text('One of them.'), fields: id } }))
 				.toEqual([[], [null], ['Row'], ...kept])
 			expect(shown('Row[] | string[]', 'items', { fields: id }))
-				.toEqual([[], [null, 'One of them.'], ['Row'], ...kept])
+				.toEqual([[], [null, null], ['Row'], ...kept])
 		}, 120_000)
 
 		it('of the items of one type in a named list of several are its description, and no other docs of the list', () => {

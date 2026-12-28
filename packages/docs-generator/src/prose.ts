@@ -34,8 +34,11 @@ interface DocsNode {
 	items?: DocsNode | null
 	values?: DocsNode | null
 	ref?: string
-	/** Set by `projected`: the description of items or values is not about one named type alone, so it is that of the list or dictionary. */
-	isOfContainer?: true
+	/**
+	 * Set by `projected`: the description of items or values is not about one named type alone, so it is that of the list or
+	 * dictionary, of this one (`own`) or also of those of other members of a union (`shared`).
+	 */
+	container?: 'own' | 'shared'
 }
 
 /** A value of a named type. */
@@ -652,7 +655,7 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 	 * the keys of every member). `done`: what was projected already, by the docs and the shape, since joined documentations
 	 * hold one node in many places (see `idOf`). `whole`: all that a value can be there. The description of items or values
 	 * is left out where it is about a type that only the other members have, and otherwise kept as what it is there
-	 * (`isOfContainer`), since the rest of the docs no longer shows what else it is about. `partial`: the docs may lack
+	 * (`container`), since the rest of the docs no longer shows what else it is about. `partial`: the docs may lack
 	 * fields, so a `ref` to a type that only the other members have is left out, too.
 	 */
 	const projected = (node: DocsNode, shape: Shape, whole?: Shape, partial = false, done: Map<string, DocsNode> = new Map()): DocsNode => {
@@ -695,13 +698,13 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 
 	/** The docs of the items or values `shape` of one member, which are `whole` in all members of a union, with the description that they have there. */
 	function describedAt(node: DocsNode, shape: Shape, whole: Shape): DocsNode {
-		if (typeof node.description !== 'string' || node.isOfContainer === true || shapeKeyOf(shape) === shapeKeyOf(whole))
+		if (typeof node.description !== 'string' || node.container === 'shared')
 			return node
 		const here = new Set(membersOf(shape)
 			.map(shapeKeyOf))
 		const about = aboutIn(node, membersOf(whole))
 		if (about.some(member => here.has(shapeKeyOf(member))))
-			return describedBy(node, membersOf(whole)) === null ? { ...node, isOfContainer: true } : node
+			return describedBy(node, membersOf(whole)) === null ? { ...node, container: about.every(member => here.has(shapeKeyOf(member))) ? 'own' : 'shared' } : node
 		const { description: _description, ...rest } = node
 		return rest
 	}
@@ -769,7 +772,7 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 
 	/** Of the named types in `members`, the only one that docs with a description are about: that is its description. */
 	function describedBy(node: DocsNode, members: readonly Shape[]): string | null {
-		if (node.isOfContainer === true)
+		if (node.container !== undefined)
 			return null
 		const about = aboutIn(node, members)
 		const [first] = about
@@ -955,8 +958,8 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 		if (description === undefined)
 			delete node.description
 		// Of the text that is left.
-		if ((textOf(first.description) === '' || (textOf(second.description) !== '' && keepsBoth && second.isOfContainer === true) ? second : first).isOfContainer !== true)
-			delete node.isOfContainer
+		if ((textOf(first.description) === '' || (textOf(second.description) !== '' && keepsBoth && second.container !== undefined) ? second : first).container === undefined)
+			delete node.container
 		if (first.fields !== undefined && second.fields !== undefined)
 			node.fields = Object.fromEntries([...new Set([...Object.keys(first.fields), ...Object.keys(second.fields)])].map(key => [key, together(first.fields![key], second.fields![key], keepsBoth, plugin, joined)]))
 		for (const key of ['items', 'values'] as const) {
@@ -1065,16 +1068,15 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 
 	/**
 	 * The description of an array's items or a dictionary's values: that of the one named type it is about (`elementOf`), else kept
-	 * on the container (`doc`). `whole`: all that an element can be there.
+	 * on the container (`doc`), unless that type is only in the lists of other members. `whole`: all that an element can be there.
 	 */
 	const elementDoc = (node: DocsNode | null | undefined, element: Shape, whole: Shape | undefined): { doc?: Doc, elementOf: string | null } => {
 		if (node === null || node === undefined || typeof node.description !== 'string')
 			return { elementOf: null }
 		const name = describedBy(node, membersOf(whole ?? element))
-		return name !== null && membersOf(element)
-			.some(member => member.kind === 'ref' && member.name === name)
-			? { elementOf: name }
-			: { doc: docOfDescription(node.description), elementOf: null }
+		if (name === null)
+			return { doc: docOfDescription(node.description), elementOf: null }
+		return { elementOf: hasNamed(element, name) ? name : null }
 	}
 
 	function applyInline(node: DocsNode, shape: Shape, site: Site, options: { waived: boolean, partial?: boolean, whole?: Shape, plugin: PluginDocsData }): void {
@@ -1183,9 +1185,14 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 		seen.add(key)
 		const members = membersOf(shape)
 		if (node.ref !== undefined) {
-			// Those of a type of their name are applied to it whole.
-			if (!members.some(member => member.kind === 'ref' && member.name === node.ref))
+			// Those of a type of their name are applied to it whole. A description beside the `ref` has to be that of the type, too.
+			if (members.some(member => member.kind === 'ref' && member.name === node.ref)) {
+				if (isElement && typeof node.description === 'string')
+					referred.push([node.ref, { description: node.description, node: {}, site, docs: plugin, waived: false, checkKeys: false, typeDocs: null }])
+			}
+			else {
 				describeElements(plugin.types[node.ref], shape, { plugin: site.plugin, path: `types.${node.ref}` }, plugin, false, seen)
+			}
 			return
 		}
 		const described = isElement && typeof node.description === 'string' ? describedBy(node, members) : null
@@ -1525,7 +1532,7 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 			// One that is about types of another member of a union says nothing here.
 			const isOfOther = (theirs: DocsNode | null | undefined, part: Shape | null, wholePart: Shape | null): boolean =>
 				theirs !== null && theirs !== undefined && part !== null && wholePart !== null
-				&& (elementDoc(theirs, part, wholePart).elementOf !== null || (candidate.partial === true && !isDescribedIn(theirs, part, wholePart)))
+				&& (describedBy(theirs, membersOf(wholePart)) !== null || (candidate.partial === true && (theirs.container === 'shared' || !isDescribedIn(theirs, part, wholePart))))
 			const isSaid = (own: DocsNode | null | undefined, theirs: DocsNode | null | undefined, part: Shape | null, wholePart: Shape | null, isElement = false): boolean =>
 				(textOf(theirs?.description) === '' || textOf(own?.description) === textOf(theirs?.description) || (isElement && isOfOther(theirs, part, wholePart))) && says(own, theirs, part, wholePart)
 			const parts = shape === null ? null : partsAt(shape)
