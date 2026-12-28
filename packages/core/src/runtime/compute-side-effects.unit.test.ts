@@ -162,7 +162,7 @@ describe('a State write inside a `compute`', () => {
 describe('an emit inside a `compute`', () => {
 	it.each<[string, (runtime: TargetRuntime) => unknown]>([
 		['of a Method', runtime => runtime.getWidget('target')!.methods.announce()],
-		['of the emitter of a renderer', runtime => getWidgetEventEmitter(runtime, runtime.getWidget('target')!)!.announced()],
+		['of the emitter of a renderer', runtime => getWidgetEventEmitter(runtime, runtime.getWidget('target')!)!.announced!()],
 	])('throws and delivers nothing: %s', (_name, emit) => {
 		const runtime = validBlueprint()
 			.createRuntime()
