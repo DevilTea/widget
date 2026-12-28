@@ -2466,6 +2466,8 @@ console.log(prefilled.getWidget('order')!.state.carrier.get()) // post
   that this one triggers runs, too. A State or Property subscriber is called after the watchers, so a load from there
   leaves none to run.
 - What a State inspection listener writes while the values are set counts as part of the load.
+- The load reads what the watchers compare with where it is called. Deep in a recursion, where a Property that `on` picks
+  overflows the stack, that is not possible, and the watcher can run after all. So it is with `runtime.resetState()`.
 
 #### Reusing a Runtime: `resetState()`
 
@@ -2570,6 +2572,9 @@ notification:
     caused through a Method;
   - a State inspection listener writes it back during a write the first
     listener made;
+  - the first listener sets a `signal` of the host that an effect of the host or a subscribed Property
+    reads, whether or not it has to do with the member: `alien-signals` then runs the subscribers that
+    are still waiting at once, inside that listener, and one of them writes it back;
   - the host holds its own `alien-signals` batch around the write, so the
     notifications run when the host ends that batch, outside any Runtime call.
 - A listener that writes the member it observes is not guaranteed to be called
@@ -2589,7 +2594,8 @@ notification:
   that notifies a subscriber, or a write that changes that member's diagnostics
   (a rejected `set()`, or a valid `set()` that clears earlier diagnostics, even
   when nothing observes the member) delivers it, while a `get()`, a write that
-  changes nothing, or a plain write that nothing observes does not. Read the current value with `get()`
+  changes nothing, or a plain write that nothing observes does not (in a Runtime with
+  [watchers](#watchers) every write does). Read the current value with `get()`
   when it matters, or defer the write (for example to a microtask) so the write
   is an ordinary top-level operation.
 - If a listener writes and then disposes the Runtime in the same call, the
