@@ -445,6 +445,16 @@ export type WidgetSystemBlueprint<Plugins extends AnyWidgetPluginTuple = AnyWidg
 // Public Runtime
 // -------------------------------------------------------------------------------------------------
 
+export interface LoadStateOptions {
+	/**
+	 * Run no watcher because of the load, and compare with the loaded values from then on. For values that are already
+	 * the outcome (a complete saved session, a submission to judge), not for a part from which the rest should follow.
+	 * Watchers that an operation in progress had triggered before the load still run when that operation ends.
+	 * Default: `false`.
+	 */
+	readonly ignoreWatchers?: boolean
+}
+
 export interface SnapshotStateOptions {
 	/** Also list the State members whose value is `null`. Default: `false`. */
 	readonly includeNull?: boolean
@@ -577,8 +587,9 @@ export interface WidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple = AnyW
 	 * other. A widget or key this Runtime does not have is skipped and returned as a diagnostic, so an empty
 	 * result means that every listed State was attempted, not that every value was accepted. The values
 	 * themselves are passed by reference, not cloned. `resetState()` still goes back to the creation outcome.
+	 * Watchers run after the writes and can replace a listed value, unless `ignoreWatchers` is `true`.
 	 */
-	loadState: (values: Readonly<Record<WidgetId, Readonly<Record<WidgetMemberKey, unknown>>>>) => readonly LoadStateDiagnostic[]
+	loadState: (values: Readonly<Record<WidgetId, Readonly<Record<WidgetMemberKey, unknown>>>>, options?: LoadStateOptions) => readonly LoadStateDiagnostic[]
 	/**
 	 * The current value of every State member, keyed by widget id and then member key, in exactly the
 	 * shape `loadState()` accepts. Members whose value is `null` are omitted, and so are widgets left with no

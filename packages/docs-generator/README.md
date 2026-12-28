@@ -1,6 +1,6 @@
 # @deviltea/widget-docs-generator
 
-> ESM-only build-time tooling for [`@deviltea/widget-core`](https://www.npmjs.com/package/@deviltea/widget-core) 0.4.
+> ESM-only build-time tooling for [`@deviltea/widget-core`](https://www.npmjs.com/package/@deviltea/widget-core).
 > Released together with Core under one version. Documentation:
 > [deviltea.github.io/widget/packages/widget-docs-generator](https://deviltea.github.io/widget/packages/widget-docs-generator).
 

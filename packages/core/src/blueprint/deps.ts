@@ -24,7 +24,7 @@ import { compiledDependencyBrand, isCompiledDependency } from '../internal/contr
 import { readWidgetPluginDefinition } from '../plugin'
 import { assertSyncValue } from '../runtime/sync'
 import { dependencyDiagnostic, sharedWidgetLocation, widgetLocation } from './diagnostics'
-import { factsHold, indexNodesBySource, isPlainResult } from './reuse'
+import { configsHold, factsHold, indexNodesBySource } from './reuse'
 
 /** What {@link resolveDependencies}'s `earlierResult` returns when no earlier result holds. */
 const NOT_REUSED: unique symbol = Symbol('not reused')
@@ -122,12 +122,28 @@ function registerDepsContext(node: WorkingNode, hasConfig: boolean, widget: unkn
 		: { widget, blueprint, dep, slot }
 }
 
+/**
+ * Set by {@link walkDeps} when a container listed its keys in an order that the tree cannot have (a Proxy may answer
+ * `b` before `1`): a result that is resolved again from its tree would report its diagnostics in another order.
+ */
+let reordered = false
+
 function walkDeps(value: unknown, resolveLeaf: (leaf: AnyDepExpression) => CompiledDependency, source = 'registerDeps()'): CompiledDependencyTree {
 	if (isDepExpression(value))
 		return resolveLeaf(value)
 
-	if (Array.isArray(value))
-		return Object.freeze(value.map(item => walkDeps(item, resolveLeaf, source))) as CompiledDependencyTree
+	if (Array.isArray(value)) {
+		// Not `value.map`: a subclass may override it, or make it build an instance of its own, and the tree is mapped again
+		// by every reuse and by each Runtime. A hole stays a hole.
+		const { length } = value
+		const result: CompiledDependencyTree[] = []
+		for (let index = 0; index < length; index++) {
+			if (index in value)
+				result[index] = walkDeps(value[index], resolveLeaf, source)
+		}
+		result.length = length
+		return Object.freeze(result) as CompiledDependencyTree
+	}
 
 	if (typeof value === 'object' && value !== null) {
 		// A `registerDeps` container's keys are arbitrary plugin-authored strings, including special
@@ -137,8 +153,16 @@ function walkDeps(value: unknown, resolveLeaf: (leaf: AnyDepExpression) => Compi
 		// other key via `isCompiledDependency`. `Object.create(null)` keeps every key an own,
 		// prototype-safe data property (COMMENT amendment: builder/member-key special-name safety).
 		const result: Record<string, CompiledDependencyTree> = Object.create(null)
-		for (const key of Object.keys(value))
+		const keys = Object.keys(value)
+		let numeric = false
+		for (const key of keys) {
 			result[key] = walkDeps((value as Record<string, unknown>)[key], resolveLeaf, source)
+			numeric ||= key >= '0' && key < ':'
+		}
+		if (numeric && Object.keys(result)
+			.some((key, index) => key !== keys[index])) {
+			reordered = true
+		}
 		return Object.freeze(result)
 	}
 
@@ -154,8 +178,17 @@ function walkDeps(value: unknown, resolveLeaf: (leaf: AnyDepExpression) => Compi
 function rewalkDeps(tree: CompiledDependencyTree, resolveReference: (leaf: CompiledDependency) => CompiledDependency): CompiledDependencyTree {
 	if (isCompiledDependency(tree))
 		return resolveReference(tree)
-	if (Array.isArray(tree))
-		return Object.freeze(tree.map(item => rewalkDeps(item, resolveReference))) as CompiledDependencyTree
+	if (Array.isArray(tree)) {
+		// A loop, as in `walkDeps`: `map` takes more stack per level, and a result that compiled once must compile again.
+		const { length } = tree
+		const result: CompiledDependencyTree[] = []
+		for (let index = 0; index < length; index++) {
+			if (index in tree)
+				result[index] = rewalkDeps(tree[index]!, resolveReference)
+		}
+		result.length = length
+		return Object.freeze(result) as CompiledDependencyTree
+	}
 	const result: Record<string, CompiledDependencyTree> = Object.create(null)
 	for (const key of Object.keys(tree))
 		result[key] = rewalkDeps((tree as Record<string, CompiledDependencyTree>)[key]!, resolveReference)
@@ -332,10 +365,10 @@ function resolveLeaf(
  * widget's own slot, in Blueprint order. An unresolved child has no widget to depend on and is left out. A
  * name the plugin does not declare is a contract violation.
  */
-function slotChildTargets(nodes: readonly WorkingNode[], node: WorkingNode, scope: string, slotName: unknown): readonly unknown[] {
+function slotChildTargets(nodes: readonly WorkingNode[], node: WorkingNode, owner: 'Property' | 'Method' | 'Watcher', name: string, slotName: unknown): readonly unknown[] {
 	const children = typeof slotName === 'string' ? node.semanticSlots.get(slotName) : undefined
 	if (children === undefined)
-		throw new TypeError(`${scope}: slot(${typeof slotName === 'string' ? JSON.stringify(slotName) : typeof slotName}) names a slot that plugin "${node.type}" does not declare. This is a plugin implementation bug.`)
+		throw new TypeError(`${owner} "${name}"'s registerDeps: slot(${typeof slotName === 'string' ? JSON.stringify(slotName) : typeof slotName}) names a slot that plugin "${node.type}" does not declare. This is a plugin implementation bug.`)
 
 	const targets: unknown[] = []
 	for (const childNodeId of children) {
@@ -344,6 +377,14 @@ function slotChildTargets(nodes: readonly WorkingNode[], node: WorkingNode, scop
 			targets.push(createWidgetDependencyTarget(child.id))
 	}
 	return Object.freeze(targets)
+}
+
+/**
+ * The `slot` of a `registerDeps` context. Made here, not inside `resolveDependencies`: a refinement may keep it as long as
+ * the Blueprint lives, and with it the scope it was made in, which holds the previous compile's records.
+ */
+function slotReader(nodes: readonly WorkingNode[], node: WorkingNode, owner: 'Property' | 'Method' | 'Watcher', name: string): (slotName: unknown) => readonly unknown[] {
+	return slotName => slotChildTargets(nodes, node, owner, name, slotName)
 }
 
 export function resolveDependencies(
@@ -359,14 +400,15 @@ export function resolveDependencies(
 
 	// Reuse of earlier `registerDeps` results (`reuse.ts`): `next` is `null` when this compile neither records nor reuses.
 	const next: ReuseRecords | null = reuse === undefined ? null : indexNodesBySource(nodes)
-	const previous = next === null ? null : reuse!.previous
+	const earlierRecords = next === null ? null : reuse!.previous
+	const previous = earlierRecords !== null && configsHold(earlierRecords, next!, nodes) ? earlierRecords : null
 	if (reuse !== undefined)
 		reuse.next = next
 	const recorder = compileFacade.recorder
 
 	/**
 	 * The earlier result of member `slot` (see `NodeRecord` in `reuse.ts`) when all its facts hold, kept with them for the next
-	 * compile (a Property or Method then replaces it with the tree it resolves from it); otherwise `NOT_REUSED`, and the
+	 * compile (the member then replaces it with the tree it resolves from it); otherwise `NOT_REUSED`, and the
 	 * call that follows is recorded.
 	 */
 	function earlierResult(node: WorkingNode, slot: number): unknown {
@@ -448,14 +490,15 @@ export function resolveDependencies(
 						compileFacade.facadeForNodeId(nodeId),
 						compileFacade.view,
 						createDependencyBuilder<never, 'property'>(),
-						(slotName: unknown) => slotChildTargets(nodes, node, `Property "${name}"'s registerDeps`, slotName),
+						slotReader(nodes, node, 'Property', name),
 					))
 					assertSyncValue(rawDeps, `Property "${name}"'s registerDeps`)
 				}
 				refined = false
+				reordered = false
 				deps = walkDeps(rawDeps, leaf => resolve(nodeId, ownerMemberId, member, leaf))
 				if (recorded)
-					keep(node, index, deps, !refined)
+					keep(node, index, deps, !refined && !reordered)
 			}
 			node.properties.set(name, { name, definition: propertyDefinition, deps })
 		}
@@ -493,14 +536,15 @@ export function resolveDependencies(
 						compileFacade.facadeForNodeId(nodeId),
 						compileFacade.view,
 						createDependencyBuilder<never, 'method'>(),
-						(slotName: unknown) => slotChildTargets(nodes, node, `Method "${name}"'s registerDeps`, slotName),
+						slotReader(nodes, node, 'Method', name),
 					))
 					assertSyncValue(rawDeps, `Method "${name}"'s registerDeps`)
 				}
 				refined = false
+				reordered = false
 				deps = walkDeps(rawDeps, leaf => resolve(nodeId, ownerMemberId, member, leaf))
 				if (recorded)
-					keep(node, slot, deps, !refined)
+					keep(node, slot, deps, !refined && !reordered)
 			}
 			node.methods.set(name, { name, definition: methodDefinition, deps, transitivelyWrites: false, transitivelyEmits: false })
 			if (methodDefinition.emits !== undefined && methodDefinition.emits.length > 0)
@@ -519,23 +563,18 @@ export function resolveDependencies(
 			continue
 
 		const hasConfig = definition.config !== null
-		let index = -1
 		for (const [name, watcherDefinition] of definition.watchers) {
-			index++
-			const slot = (definition.properties?.size ?? 0) + (definition.methods?.size ?? 0) + index
-			let rawDeps: unknown = next === null ? NOT_REUSED : earlierResult(node, slot)
-			const called = rawDeps === NOT_REUSED
-			if (called) {
-				rawDeps = watcherDefinition.registerDeps(registerDepsContext(
-					node,
-					hasConfig,
-					compileFacade.facadeForNodeId(nodeId),
-					compileFacade.view,
-					createDependencyBuilder<never, 'method'>(),
-					(slotName: unknown) => slotChildTargets(nodes, node, `Watcher "${name}"'s registerDeps`, slotName),
-				))
-				assertSyncValue(rawDeps, `Watcher "${name}"'s registerDeps`)
-			}
+			// Called for every Blueprint: `on` picks from the very expressions it returned, and it may edit their containers, so
+			// that a reuse would have to copy them, which takes longer than the call.
+			const rawDeps: unknown = watcherDefinition.registerDeps(registerDepsContext(
+				node,
+				hasConfig,
+				compileFacade.facadeForNodeId(nodeId),
+				compileFacade.view,
+				createDependencyBuilder<never, 'method'>(),
+				slotReader(nodes, node, 'Watcher', name),
+			))
+			assertSyncValue(rawDeps, `Watcher "${name}"'s registerDeps`)
 
 			const member: BlueprintDependencyMember = { type: 'watcher', name }
 			const leafByExpression = new Map<AnyDepExpression, CompiledDependency>()
@@ -549,9 +588,6 @@ export function resolveDependencies(
 				return leaf
 			})
 			const on = pickTriggers(name, watcherDefinition.on({ deps: rawDeps }), leafByExpression)
-			// Recorded up to here: `walkDeps` and `on` read the result, whose getters may still read the context.
-			if (called && next !== null)
-				keep(node, slot, rawDeps, isPlainResult(rawDeps))
 			node.watchers.set(name, { nodeId, name, definition: watcherDefinition, deps, on })
 		}
 	}

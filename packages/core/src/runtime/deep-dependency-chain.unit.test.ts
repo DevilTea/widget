@@ -895,3 +895,54 @@ describe('a host that calls from an already deep stack', () => {
 			.toEqual({ ok: true, value: LONG })
 	})
 })
+
+describe('a compute that invokes a Method in its handler', () => {
+	it('does not run it for an abandoned read, at any length of the chain', () => {
+		let runs = 0
+		const top = createWidgetPlugin('top')
+			.description(undocumented)
+			.interfaces<{ slots: { items: WidgetChild }, config: { raw: { last: string }, resolved: { last: string } }, properties: { total: number }, methods: { fallback: () => number } }>()
+			.config({ description: undocumented, validate: (input): input is { last: string } => typeof input === 'object' && input !== null, resolve: raw => raw! })
+			.slots({ items: { description: undocumented } })
+			.properties(properties => properties.total({
+				description: undocumented,
+				registerDeps: ({ dep, config }) => ({ last: dep.widget(config.last).properties.get('total'), fallback: dep.self.methods.invoke('fallback') }),
+				compute: ({ deps }) => {
+					try {
+						return numberOf(deps.last())
+					}
+					catch {
+						deps.fallback()
+						return -1
+					}
+				},
+			}))
+			.methods(methods => methods.fallback({
+				description: undocumented,
+				validateArgs: (args): args is [] => args.length === 0,
+				execute: ({ addDiagnostic }) => {
+					runs++
+					addDiagnostic({ message: 'the chain failed' })
+					return 0
+				},
+			}))
+			.done()
+		const system = createWidgetSystem({ plugins: [top, linkPlugin] })
+		for (const length of [11, 12, 13, 40, 300]) {
+			const items = Array.from({ length }, (_, index) => ({ id: `l${index}`, type: 'link' as const, config: { index, prev: index === 0 ? null : `l${index - 1}` } as LinkConfig }))
+			const blueprint = system.createBlueprint({ id: 'top', type: 'top', config: { last: `l${length - 1}` }, slots: { items } })
+			if (blueprint.status !== 'valid')
+				throw new Error('expected a valid Blueprint')
+			const runtime = blueprint.createRuntime()
+			const widget = runtime.getWidget('top')
+			if (widget?.type !== 'top')
+				throw new Error('expected the top widget')
+			const notified: unknown[] = []
+			widget.methods.fallback.subscribeDiagnostics(diagnostics => notified.push(diagnostics))
+			expect(widget.properties.total.get())
+				.toEqual({ ok: true, value: length })
+			expect([runs, notified, runtime.getDiagnostics()])
+				.toEqual([0, [], []])
+		}
+	})
+})

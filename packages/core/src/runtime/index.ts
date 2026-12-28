@@ -13,6 +13,7 @@ import type { LoadStateDiagnostic } from '../diagnostic'
 import type {
 	CompiledBlueprint,
 	InternalNodeId,
+	LoadStateOptions,
 	SnapshotStateOptions,
 	ValidWidgetSystemBlueprint,
 	WidgetSystemRuntime,
@@ -288,9 +289,10 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 			context.watchers.restore(restore)
 	}
 
-	function loadState(values: Readonly<Record<WidgetId, Readonly<Record<WidgetMemberKey, unknown>>>>): readonly LoadStateDiagnostic[] {
+	function loadState(values: Readonly<Record<WidgetId, Readonly<Record<WidgetMemberKey, unknown>>>>, options?: LoadStateOptions): readonly LoadStateDiagnostic[] {
 		context.assertActive()
 		// Everything the caller passed is read before the first write.
+		const ignoreWatchers = options?.ignoreWatchers === true
 		const { candidates, diagnostics } = resolveStateValues(compiled, values)
 		const write = (): void => {
 			for (const { nodeId, key, value } of candidates) {
@@ -309,6 +311,9 @@ export function createWidgetSystemRuntime<Plugins extends AnyWidgetPluginTuple>(
 					endBatchDeferringFlush()
 				}
 			})
+		}
+		else if (ignoreWatchers) {
+			context.watchers.runIgnored(write)
 		}
 		else {
 			context.watchers.run(write, undefined)

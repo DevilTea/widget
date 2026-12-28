@@ -1,4 +1,5 @@
 /** When watchers run, in which order, and what the host and its subscribers see. */
+import type { LoadStateOptions } from '../index'
 import type { AnyWidgetPlugin } from '../plugin'
 import type { WidgetChild, WidgetInterfaces } from '../types'
 import * as fc from 'fast-check'
@@ -479,10 +480,12 @@ describe('one pass at the end of an operation', () => {
 			throw new Error('invalid')
 		const outer = createWidgetPlugin('outer')
 			.description(undocumented)
-			.interfaces<{ properties: { seen: unknown } }>()
+			.interfaces<{ state: { own: number }, properties: { seen: unknown } }>()
+			.state(state => state.own({ description, validate: accept, default: () => 1 }))
 			.properties(properties => properties.seen({
 				description,
-				compute: () => {
+				registerDeps: ({ dep }) => ({ own: dep.self.state.get('own') }),
+				compute: ({ deps }) => {
 					const runtime = scratch.createRuntime()
 					const { state, methods } = runtime.getWidget('inner')!
 					const seen = [state.to.get()]
@@ -493,6 +496,9 @@ describe('one pass at the end of an operation', () => {
 					runtime.loadState({ inner: { from: 7 } })
 					seen.push(state.to.get())
 					runtime.dispose()
+					// Its own dependencies are usable, and tracked, after the passes of the other Runtime.
+					const own = deps.own()
+					seen.push(own.ok ? own.value! : -1)
 					return seen
 				},
 			}))
@@ -501,9 +507,13 @@ describe('one pass at the end of an operation', () => {
 			.createBlueprint({ id: 'outer', type: 'outer' })
 		if (blueprint.status !== 'valid')
 			throw new Error('invalid')
-		expect(blueprint.createRuntime()
-			.getWidget('outer')!.properties.seen.get())
-			.toEqual({ ok: true, value: [2, 10, 12, 14] })
+		const widget = blueprint.createRuntime()
+			.getWidget('outer')!
+		expect(widget.properties.seen.get())
+			.toEqual({ ok: true, value: [2, 10, 12, 14, 1] })
+		widget.state.own.set(2)
+		expect(widget.properties.seen.get())
+			.toEqual({ ok: true, value: [2, 10, 12, 14, 2] })
 	})
 
 	it('disposing in the middle ends the pass', () => {
@@ -895,6 +905,282 @@ describe('loadState()', () => {
 		}
 		expect([0, 1, 2, 3, 10].map(loadsNeeded))
 			.toEqual([1, 2, 3, 4, 11])
+	})
+})
+
+describe('loadState() with `ignoreWatchers`', () => {
+	const ignoreWatchers: LoadStateOptions = { ignoreWatchers: true }
+	const answers = (runtime: any): unknown[] => ['a', 'b', 'c'].map(id => answer(runtime, id)
+		.get())
+	/** Calls `listener` once, at the next write of this State, that is, in the middle of the operation that writes it. */
+	const onNextWrite = (runtime: any, id: string, key: string, listener: () => void): void => {
+		const inspection = inspectRuntime(runtime)
+		const { nodeId } = inspection.blueprint.nodes.find(({ node }: any) => node.id === id)!
+		let armed = true
+		inspection.getWidget(nodeId)!.getState(key)!.subscribe(() => {
+			if (armed) {
+				armed = false
+				listener()
+			}
+		})
+	}
+
+	it('restores a chain of edited answers with one load, `null` included, in any key order', () => {
+		const saved = { a: { answer: 'TW' }, b: { answer: null }, c: { answer: 'Overnight' } }
+		for (const keys of [['a', 'b', 'c'], ['c', 'b', 'a'], ['b', 'a', 'c']] as const) {
+			const runtime = createForm(chain())
+			const heard: unknown[] = []
+			answer(runtime, 'c')
+				.subscribe(() => heard.push(answers(runtime)))
+			runtime.getWidget('b').properties.matchedRule.subscribe((result: any) => heard.push(result.value))
+			for (const id of keys)
+				runtime.getWidget(id).events.autoFilled.subscribe(() => heard.push('an Event'))
+			expect(runtime.loadState(Object.fromEntries(keys.map(id => [id, saved[id]])), ignoreWatchers))
+				.toEqual([])
+			expect(answers(runtime))
+				.toEqual(['TW', null, 'Overnight'])
+			expect(heard)
+				.toHaveLength(2)
+			expect(heard)
+				.toEqual(expect.arrayContaining(['rule:TW', ['TW', null, 'Overnight']]))
+			answer(runtime, 'a')
+				.set('TW')
+			expect([runs, answers(runtime)])
+				.toEqual([[], ['TW', null, 'Overnight']])
+			answer(runtime, 'a')
+				.set('JP')
+			expect([runs, answers(runtime)])
+				.toEqual([['b', 'c'], ['JP', 'rule:JP', 'rule:rule:JP']])
+		}
+	})
+
+	it('runs watchers with the option `false`, and does the same as without it where there are none', () => {
+		for (const options of [undefined, {}, { ignoreWatchers: false }]) {
+			const runtime = createForm(chain())
+			runtime.loadState({ a: { answer: '1' } }, options)
+			expect(runs)
+				.toEqual(['b', 'c'])
+		}
+		const plain = createWidgetPlugin('plain')
+			.description(undocumented)
+			.interfaces<{ state: { value: string } }>()
+			.state(state => state.value({ description, validate: isText }))
+			.done()
+		const runtime = (createWidgetSystem({ plugins: [plain] })
+			.createBlueprint({ id: 'x', type: 'plain' }) as any).createRuntime()
+		const heard: unknown[] = []
+		runtime.getWidget('x').state.value.subscribe((value: unknown) => heard.push(value))
+		expect(runtime.loadState({ x: { value: 'loaded', other: 1 } }, ignoreWatchers)
+			.map(({ code }: any) => code))
+			.toEqual(['unknown-state-member'])
+		expect(heard)
+			.toEqual(['loaded'])
+	})
+
+	it('leaves alone what is not listed, rejected or unknown, and compares with what is there', () => {
+		const runtime = createForm(chain())
+		answer(runtime, 'a')
+			.set('1')
+		runs = []
+		expect(runtime.loadState({ a: { answer: 5, other: 1 }, b: { answer: 'mine' }, x: { answer: '1' } }, ignoreWatchers)
+			.map(({ code }: any) => code))
+			.toEqual(['unknown-state-member', 'unknown-state-widget'])
+		expect([runs, answers(runtime)])
+			.toEqual([[], ['1', 'mine', 'rule:rule:1']])
+		expect(runtime.getDiagnostics()
+			.map(({ code }: any) => code))
+			.toEqual(['invalid-state-value'])
+		answer(runtime, 'b')
+			.set('other')
+		expect([runs, answers(runtime)])
+			.toEqual([['c'], ['1', 'other', 'rule:other']])
+	})
+
+	it('runs no watcher for the values set before a `validate` that throws', () => {
+		const ran: string[] = []
+		const thrower = createWidgetPlugin('thrower')
+			.description(undocumented)
+			.interfaces<{ state: { value: string }, watchers: { follow: void } }>()
+			.state(state => state.value({
+				description,
+				validate: (input): input is string => {
+					if (input === 'throw')
+						throw new Error('half way')
+					return true
+				},
+			}))
+			.watchers(watchers => watchers.follow({
+				description,
+				registerDeps: ({ dep }) => ({ value: dep.self.state.get('value') }),
+				on: ({ deps }) => [deps.value],
+				execute: ({ widget }) => {
+					ran.push(widget.id)
+				},
+			}))
+			.done()
+		const runtime = (createWidgetSystem({ plugins: [group, thrower] as never })
+			.createBlueprint({ id: 'root', type: 'group', slots: { items: ['x', 'y', 'z'].map(id => ({ id, type: 'thrower' })) } } as never) as any).createRuntime()
+		expect(() => runtime.loadState({ x: { value: '1' }, y: { value: 'throw' }, z: { value: '1' } }, ignoreWatchers))
+			.toThrow('half way')
+		expect([ran, runtime.snapshotState()])
+			.toEqual([[], { x: { value: '1' } }])
+		runtime.getWidget('x').state.value.set('1')
+		expect(ran)
+			.toEqual([])
+		runtime.getWidget('x').state.value.set('2')
+		expect(ran)
+			.toEqual(['x'])
+	})
+
+	it('leaves what resetState() goes back to as creation left it, `immediate` watchers included', () => {
+		const runtime = createForm(chain('field-now', { default: 'x' }))
+		const fresh = runtime.snapshotState({ includeNull: true })
+		runs = []
+		runtime.loadState({ a: { answer: 'TW' }, b: { answer: null } }, ignoreWatchers)
+		expect(runs)
+			.toEqual([])
+		runtime.resetState()
+		expect([runs, runtime.snapshotState({ includeNull: true })])
+			.toEqual([[], fresh])
+		answer(runtime, 'a')
+			.set('TW')
+		expect(runs)
+			.toEqual(['b', 'c'])
+	})
+
+	it('records a trigger that fails as failed', () => {
+		const { runtime, widget } = createBench()
+		const failure = new Error('bad input')
+		compute = (input) => {
+			if (typeof input === 'string')
+				throw failure
+			return input
+		}
+		const ran = vi.fn()
+		first = ran
+		second = () => {}
+		runtime.loadState({ bench: { input: 'bad' } }, ignoreWatchers)
+		widget.state.input.set('worse')
+		expect(ran)
+			.not
+			.toHaveBeenCalled()
+		widget.state.input.set(1)
+		expect(ran)
+			.toHaveBeenCalledTimes(1)
+	})
+
+	it('inside another operation leaves the watchers alone that it had triggered', () => {
+		const runtime = createForm(chain())
+		onNextWrite(runtime, 'a', 'answer', () => runtime.loadState({ c: { answer: 'loaded' }, a: { note: 'n' } }, ignoreWatchers))
+		answer(runtime, 'a')
+			.set('TW')
+		expect([runs, answers(runtime), reported])
+			.toEqual([['b', 'c'], ['TW', 'rule:TW', 'rule:rule:TW'], []])
+	})
+
+	it('inside another operation that had changed the same trigger leaves it to compare what is there at its end', () => {
+		for (const [loaded, expected] of [['JP', [['b', 'c'], ['JP', 'rule:JP', 'rule:rule:JP']]], [null, [[], [null, null, null]]]]) {
+			const runtime = createForm(chain())
+			onNextWrite(runtime, 'a', 'answer', () => runtime.loadState({ a: { answer: loaded } }, ignoreWatchers))
+			answer(runtime, 'a')
+				.set('TW')
+			expect([runs, answers(runtime)])
+				.toEqual(expected)
+		}
+	})
+
+	it('inside another operation keeps only the triggers that it had changed, not the others of the same watcher', () => {
+		const runtime = createForm(chain())
+		// `hidden` is written back after the load: only the load has changed a trigger of `b` then.
+		onNextWrite(runtime, 'b', 'hidden', () => runtime.loadState({ a: { answer: 'TW' } }, ignoreWatchers))
+		runtime.getWidget('b').methods.hideAndShow()
+		expect([runs, answers(runtime)])
+			.toEqual([[], ['TW', null, null]])
+	})
+
+	it('inside another operation keeps every trigger that it had changed, also several of one watcher', () => {
+		// `hidden` is written back after the load; the `a` that the Method's listener had set before the load is not.
+		const runtime = createForm(chain())
+		onNextWrite(runtime, 'b', 'hidden', () => {
+			answer(runtime, 'a')
+				.set('TW')
+			runtime.loadState({ c: { note: 'n' }, b: { answer: 'loaded' } }, ignoreWatchers)
+		})
+		runtime.getWidget('b').methods.hideAndShow()
+		expect([runs, answers(runtime)])
+			.toEqual([['b', 'c'], ['TW', 'rule:TW', 'rule:rule:TW']])
+	})
+
+	it('inside another operation counts a trigger that was and is NaN as unchanged by that operation', () => {
+		const { runtime, widget } = createBench()
+		const body = vi.fn()
+		first = body
+		compute = input => typeof input === 'number' ? input : Number.NaN
+		widget.state.input.set('no number')
+		body.mockClear()
+		onNextWrite(runtime, 'bench', 'input', () => runtime.loadState({ bench: { input: 3 } }, ignoreWatchers))
+		widget.state.input.set('none either')
+		expect([body.mock.calls, widget.properties.derived.get().value])
+			.toEqual([[], 3])
+	})
+
+	it('that disposes the Runtime reports nothing', () => {
+		const runtime = createForm(chain())
+		onNextWrite(runtime, 'a', 'answer', () => runtime.dispose())
+		runtime.loadState({ a: { answer: 'TW' } }, ignoreWatchers)
+		expect([runs, reported, runtime.isDisposed])
+			.toEqual([[], [], true])
+	})
+
+	it('from an Event listener and from a State subscriber', () => {
+		const { runtime, widget } = createBench()
+		let armed = true
+		widget.events.ran.subscribe(() => {
+			if (armed) {
+				armed = false
+				runtime.loadState({ bench: { a: 'loaded', b: 'loaded' } }, ignoreWatchers)
+			}
+		})
+		// The Method had written `input`, which triggers both.
+		widget.methods.writeAndEmit()
+		expect([widget.state.a.get(), widget.state.b.get()])
+			.toEqual([['a', 'from the Method'], ['b', ['a', 'from the Method']]])
+		widget.state.unrelated.subscribe(() => runtime.loadState({ bench: { input: 1, a: 'loaded', b: 'loaded' } }, ignoreWatchers))
+		widget.state.unrelated.set(1)
+		expect([widget.state.input.get(), widget.state.a.get(), widget.state.b.get()])
+			.toEqual([1, 'loaded', 'loaded'])
+	})
+
+	it('from a State inspection listener in the middle of a pass', () => {
+		const { runtime, widget, onWriteOfA } = createBench()
+		const names: string[] = []
+		widget.events.ran.subscribe((name: string) => names.push(name))
+		let armed = true
+		onWriteOfA(() => {
+			if (armed) {
+				armed = false
+				runtime.loadState({ bench: { input: 5, b: 'loaded' } }, ignoreWatchers)
+			}
+		})
+		// `first` writes `a`: it has run, and `second` is still to.
+		widget.state.input.set(1)
+		expect([names, widget.state.a.get(), widget.state.b.get()])
+			.toEqual([['first', 'second'], ['a', 1], ['b', ['a', 1]]])
+		widget.state.input.set(5)
+		expect(names)
+			.toEqual(['first', 'second'])
+		widget.state.input.set(6)
+		expect(names)
+			.toEqual(['first', 'second', 'first', 'second'])
+	})
+
+	it('counts what an inspection listener writes during the load as the load', () => {
+		const runtime = createForm(chain())
+		onNextWrite(runtime, 'c', 'answer', () => answer(runtime, 'a')
+			.set('TW'))
+		runtime.loadState({ c: { answer: 'loaded' } }, ignoreWatchers)
+		expect([runs, answers(runtime)])
+			.toEqual([[], ['TW', null, 'loaded']])
 	})
 })
 

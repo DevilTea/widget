@@ -51,8 +51,8 @@ instead of the repository that contains the harness: `packages/core/dist`, `pack
 instance is the one that checkout's built adapter imports, and Core is the one it resolves). `size.bytes` and `load.cold` read
 that checkout too. The packages must be built there (`pnpm install` and `pnpm --filter "./packages/*" build` inside the checkout).
 This lets one copy of the harness, the same for every commit, measure several commits checked out side by side.
-The scenarios use the Core 0.3 builder (no `.description()`, `.events([...names])`), so only checkouts from 0.3 on
-(`4496428`, #252, and later) can be measured; a 0.2 checkout fails when a scenario builds its plugins:
+The scenarios use the Core 0.4 builder (`.description()`, docs in the builder), so only checkouts from 0.4 on
+(`9168f3a`, #271, and later) can be measured; a 0.3 checkout fails when a scenario builds its plugins:
 
 ```bash
 git worktree add ../widget-base <commit>
@@ -162,7 +162,7 @@ slower, and it also buffers the devtools events of every component, each holding
 so the whole vnode/DOM tree and Runtime, in a module-level array that only a `setTimeout` clears. The
 measurement loop never yields to timers, so with the development build every mounted tree stays reachable and
 the process runs out of memory. Inspector numbers include the in-process transport's
-JSON clone of every message; the `port.*` variants of `inspector.snapshot` use a native MessageChannel instead
+JSON clone of every message; `port.structuredClone` of `inspector.snapshot` and `inspector.snapshot.json-text` (0.6 and later) use a native MessageChannel instead
 (Node's structured clone, which is not a browser's).
 
 ### Comparing runs
@@ -271,8 +271,8 @@ Some rows deserve a note on what they are:
 
 * `document.patch / noop` replaces a config value with an equal one: the patch is applied but nothing is recompiled.
   It is the proxy for the cost of applying a patch. The public API does not allow separating patch application from
-  the recompile in the other variants, and the difference of `replace-config` and `baseline.compile` is far below
-  the noise, so it is not a measurement of the patch-only share.
+  the recompile in the other variants. Their recompile reuses the `registerDeps` results that the patch did not reach,
+  so `baseline.compile` (a compile from scratch) is not a part of it: `replace-config` is normally the faster of the two.
 * `inspection.runtime / walk` reads the `s0` snapshot of every `unit` (groups are not visited). The first, cold call
   creates the State facades, which the Inspection keeps in Maps; the samples are a repeated walk over cached
   facades and are memory-bound at large N. The `/unit` column divides by the widget count.

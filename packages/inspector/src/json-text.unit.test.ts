@@ -211,6 +211,39 @@ describe.each(LINKS)('the messagePort %s', (_name, link) => {
 	})
 })
 
+describe('a message that equals the close envelope of the MessagePort transport', () => {
+	const message = { type: '@deviltea/widget-inspector/message-port-inspector-transport', version: 1, kind: 'close' }
+
+	it('is delivered with json-text', async () => {
+		const connection = transportLink('json-text', 'json-text')
+		try {
+			expect(await deliver(connection, message))
+				.toEqual(message)
+			expect(connection.receiver.closed)
+				.toBe(false)
+		}
+		finally {
+			connection.close()
+		}
+	})
+
+	it('closes the peer with structured-clone', async () => {
+		const connection = transportLink('structured-clone', 'json-text')
+		try {
+			const received: unknown[] = []
+			connection.receiver.subscribe(value => received.push(value))
+			const closed = new Promise<void>(resolve => connection.receiver.subscribeClose(resolve))
+			connection.sender.send(message)
+			await closed
+			expect(received)
+				.toEqual([])
+		}
+		finally {
+			connection.close()
+		}
+	})
+})
+
 describe('a JSON text that does not parse', () => {
 	it('is dropped by the transport, which goes on delivering', async () => {
 		const channel = new MessageChannel()
@@ -253,4 +286,33 @@ describe('a JSON text that does not parse', () => {
 			native.port1.close()
 		}
 	})
+})
+
+it.each([
+	[{ text: 'plain' }],
+	[{ version: 1, text: '{"x":1}' }],
+	[{ type: '@deviltea/widget-inspector/json-text', version: 2, text: '{"x":1}' }],
+	[{ type: '@deviltea/widget-inspector/json-text', version: 1, text: 5 }],
+	[null],
+	['text'],
+])('%j is an ordinary message, not a JSON text envelope', async (message) => {
+	const { port1, port2 } = new MessageChannel()
+	const [sender, receiver] = [createMessagePortInspectorTransport(port1), createMessagePortInspectorTransport(port2)]
+	try {
+		const received: unknown[] = []
+		const done = new Promise<void>(resolve => receiver.subscribe((value) => {
+			received.push(value)
+			if (value === 'end')
+				resolve()
+		}))
+		sender.send(message)
+		sender.send('end')
+		await done
+		expect(received)
+			.toEqual([message, 'end'])
+	}
+	finally {
+		sender.close()
+		receiver.close()
+	}
 })

@@ -306,3 +306,54 @@ describe('a Method invoked from a listener during another operation', () => {
 			.toBe(2)
 	})
 })
+
+describe('a Property that reads a State after invoking a Method that reads another Property', () => {
+	interface Interfaces {
+		state: { a: number, b: number }
+		properties: { base: number, top: string }
+		methods: { read: () => number }
+	}
+
+	const plugin = createWidgetPlugin('reader')
+		.description(undocumented)
+		.interfaces<Interfaces>()
+		.state(state => state
+			.a({ description: undocumented, validate: isNumber, default: () => 1 })
+			.b({ description: undocumented, validate: isNumber, default: () => 1 }))
+		.properties(properties => properties
+			.base({
+				description: undocumented,
+				registerDeps: ({ dep }) => ({ a: dep.self.state.get('a') }),
+				compute: ({ deps }) => numberOf(deps.a()),
+			})
+			.top({
+				description: undocumented,
+				registerDeps: ({ dep }) => ({ read: dep.self.methods.invoke('read'), b: dep.self.state.get('b') }),
+				compute: ({ deps }) => `${numberOf(deps.read())}/${numberOf(deps.b())}`,
+			}))
+		.methods(methods => methods.read({
+			description: undocumented,
+			returns: undocumented,
+			validateArgs: (args): args is [] => args.length === 0,
+			registerDeps: ({ dep }) => ({ base: dep.self.properties.get('base') }),
+			execute: ({ deps }) => numberOf(deps.base()),
+		}))
+		.done()
+
+	it('still depends on that State: the Method\'s read gives the tracking back', () => {
+		const blueprint = createWidgetSystem({ plugins: [plugin] })
+			.createBlueprint({ id: 'x', type: 'reader' })
+		if (blueprint.status !== 'valid')
+			throw new Error('expected a valid Blueprint')
+		const widget = blueprint.createRuntime()
+			.getWidget('x')!
+		expect(widget.properties.top.get())
+			.toEqual({ ok: true, value: '1/1' })
+		widget.state.b.set(2)
+		expect(widget.properties.top.get())
+			.toEqual({ ok: true, value: '1/2' })
+		widget.state.a.set(3)
+		expect(widget.properties.top.get())
+			.toEqual({ ok: true, value: '3/2' })
+	})
+})

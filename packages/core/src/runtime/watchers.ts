@@ -30,6 +30,11 @@ import { createExecution, execute } from './execution'
  */
 const MAX_PASSES = 100
 
+/** Whether a trigger has not changed: `===`, except that NaN equals itself: it would otherwise trigger at every operation. */
+function isSameTrigger(value: unknown, previous: unknown): boolean {
+	return value === previous || (Number.isNaN(value) && Number.isNaN(previous))
+}
+
 /** What a trigger that has no value compares as: a Property whose result is a failure, or whose `compute` throws. */
 const FAILED = Symbol('failed')
 
@@ -144,6 +149,26 @@ export class WatcherScheduler {
 	}
 
 	/**
+	 * Runs one operation like `run`, except that what it changes triggers no watcher (`loadState()` with
+	 * `ignoreWatchers`): what inspection listeners write meanwhile belongs to it. A trigger that had changed before
+	 * it, by an operation that is still in progress, keeps the value recorded last, so that the end of that operation
+	 * compares it as usual. All others are recorded again, also when `fn` throws half way.
+	 */
+	runIgnored(fn: () => void): void {
+		this.run(() => {
+			const changedBefore = this.changedTriggers()
+			let completed = false
+			try {
+				fn()
+				completed = true
+			}
+			finally {
+				this.finish(completed, () => this.detached(() => this.recordExcept(changedBefore)))
+			}
+		}, undefined)
+	}
+
+	/**
 	 * Runs `runtime.resetState()`: no watcher runs, whatever `restore` and the inspection listeners it reaches
 	 * write, and the triggers are recorded again.
 	 */
@@ -208,10 +233,55 @@ export class WatcherScheduler {
 		this.hasMarked = false
 	}
 
-	/** Settles an operation. When its own exception is on the way to the host, none of this may replace it. */
+	/** For each marked watcher, the positions of the triggers that differ from the value recorded last. */
+	private changedTriggers(): ReadonlyMap<number, ReadonlySet<number>> {
+		const changed = new Map<number, ReadonlySet<number>>()
+		if (!this.hasMarked)
+			return changed
+		this.detached(() => {
+			for (let index = 0; index < this.marked.length && !this.context.isDisposed(); index++) {
+				if (this.marked[index] === 0)
+					continue
+				const recorded = this.recorded[index]!
+				const positions = new Set<number>()
+				for (let position = 0; position < recorded.length; position++) {
+					if (!isSameTrigger(this.readTrigger(index, position), recorded[position]))
+						positions.add(position)
+				}
+				if (positions.size > 0)
+					changed.set(index, positions)
+			}
+		})
+		return changed
+	}
+
+	/** Records the triggers of every marked watcher again except those in `kept`, and unmarks the watchers without one. */
+	private recordExcept(kept: ReadonlyMap<number, ReadonlySet<number>>): void {
+		for (let index = 0; index < this.marked.length && !this.context.isDisposed(); index++) {
+			if (this.marked[index] === 0)
+				continue
+			const positions = kept.get(index)
+			// Before the read, like a pass: what a listener writes during it marks the watcher again.
+			if (positions === undefined) {
+				this.marked[index] = 0
+				this.markedCount--
+			}
+			this.recordTriggers(index, positions)
+		}
+		// Otherwise the range can be wider than the marks, which only costs a longer scan.
+		if (this.markedCount === 0)
+			this.unmarkAll()
+	}
+
+	/** Settles an operation. */
 	private settleAfter(completed: boolean): void {
+		this.finish(completed, () => this.settle())
+	}
+
+	/** Runs what ends an operation. When its own exception is on the way to the host, none of this may replace it. */
+	private finish(completed: boolean, fn: () => void): void {
 		try {
-			this.settle()
+			fn()
 		}
 		catch (error) {
 			if (completed)
@@ -285,16 +355,18 @@ export class WatcherScheduler {
 		}
 	}
 
-	/** Reads the triggers of a watcher, records them, and says whether one differs from the value recorded last. */
-	private recordTriggers(index: number): boolean {
-		const { on } = this.watchers[index]!.compiled
+	/**
+	 * Reads the triggers of a watcher, records them (except those at the positions in `kept`), and says whether one
+	 * of these differs from the value recorded last.
+	 */
+	private recordTriggers(index: number, kept?: ReadonlySet<number>): boolean {
 		const recorded = this.recorded[index]!
 		let changed = false
-		for (let position = 0; position < on.length; position++) {
-			const value = this.readTrigger(index, position, on[position]!)
-			const previous = recorded[position]
-			// `===`, except that NaN equals itself: it would otherwise trigger at every operation.
-			if (value !== previous && !(Number.isNaN(value) && Number.isNaN(previous))) {
+		for (let position = 0; position < recorded.length; position++) {
+			if (kept !== undefined && kept.has(position))
+				continue
+			const value = this.readTrigger(index, position)
+			if (!isSameTrigger(value, recorded[position])) {
 				recorded[position] = value
 				changed = true
 			}
@@ -302,7 +374,8 @@ export class WatcherScheduler {
 		return changed
 	}
 
-	private readTrigger(index: number, position: number, leaf: CompiledDependency): unknown {
+	private readTrigger(index: number, position: number): unknown {
+		const leaf: CompiledDependency = this.watchers[index]!.compiled.on[position]!
 		// An optional dependency without a target: `null`, as its read in `execute` gives.
 		if (leaf.status !== 'resolved')
 			return null

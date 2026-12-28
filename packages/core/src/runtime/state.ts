@@ -14,7 +14,7 @@ import type { WidgetId, WidgetMemberKey } from '../types'
 import type { RuntimeContext } from './context'
 import { endBatch, signal, startBatch } from 'alien-signals'
 import { EMPTY_DIAGNOSTICS } from '../diagnostic'
-import { createTrackedSubscription, invokeListenerIsolated, isRuntimeIdle, runRuntimeWrite, writeDeferringFlush } from './adapter'
+import { createTrackedSubscription, hostCall, invokeListenerIsolated, isRuntimeIdle, MAX_NOTIFICATIONS_PER_CALL, readUntracked, reportListenerLimit, runRuntimeWrite, writeDeferringFlush } from './adapter'
 import { createOperationCollector } from './collector'
 import { callbackScope } from './context'
 import { buildDefaultStateValidationDiagnostic, buildStateValidationDiagnostic, freezeDiagnosticSnapshot } from './diagnostics'
@@ -125,7 +125,46 @@ function markCleanUnlessNaN(dirty: Uint32Array, ordinal: number, initialValue: u
  * `subscribe(sameFn)` calls must stay two independent registrations, exactly like the alien-signals-effect-backed
  * `createTrackedSubscription` never dedupes by listener identity either.
  */
-interface ListenerEntry { readonly listener: (snapshot: Readonly<{ value: unknown }>) => void }
+interface ListenerEntry {
+	readonly listener: (snapshot: Readonly<{ value: unknown }>) => void
+	/** The host call {@link notifications} belongs to (see {@link mayNotifyAgain}). */
+	countedIn?: number
+	notifications?: number
+	/** Set when the listener reached the limit, until that is reported: its State, and the next such listener. */
+	limitedAt?: StateCell
+	nextLimited?: ListenerEntry | null
+}
+
+/** Whether a State inspection listener is running: what is published now was caused by one. */
+let notifyingInspection = false
+/** The listeners that reached the limit since the outermost publication began, the last one first. */
+let limitedListeners: ListenerEntry | null = null
+
+/**
+ * Counts a notification that a State inspection listener caused, and returns whether `entry` may have it: at most
+ * {@link MAX_NOTIFICATIONS_PER_CALL} within one host call, like a subscription's. These listeners run synchronously at
+ * the write, so two of them that write what they observe nest until the engine's stack overflows, which is isolated at
+ * every level before the next listener is called: without a limit the calls double with every level. A write that no
+ * inspection listener made is not counted, however often a Method writes in one call. The limit is reached at the bottom of
+ * an exhausted stack, where a report would overflow too, so the outermost publication reports it (and the listeners are
+ * linked by assignments alone).
+ */
+function mayNotifyAgain(s: StateCell, entry: ListenerEntry): boolean {
+	hostCall.hasWork = true
+	const call = hostCall.number
+	if (entry.countedIn !== call) {
+		entry.countedIn = call
+		entry.notifications = 0
+	}
+	if (entry.notifications! > MAX_NOTIFICATIONS_PER_CALL)
+		return false
+	if (++entry.notifications! <= MAX_NOTIFICATIONS_PER_CALL)
+		return true
+	entry.limitedAt = s
+	entry.nextLimited = limitedListeners
+	limitedListeners = entry
+	return false
+}
 
 /**
  * Everything a Runtime keeps of one State, in one object (see {@link createStatePrimitive}): what it was created with
@@ -180,7 +219,7 @@ type StateCell = StatePrimitive
 
 /** Records the current value and diagnostic snapshot of `s` as its initialization outcome. */
 export function captureInitialState(s: StateCell): void {
-	s.initialValue = s.value()
+	s.initialValue = readUntracked(s.value)
 	s.initialDiagnostics = s.committedDiagnostics
 	markCleanUnlessNaN(s.dirty, s.ordinal, s.initialValue)
 }
@@ -196,9 +235,21 @@ function restoreInitial(s: StateCell, clearMark: boolean): void {
 		markCleanUnlessNaN(s.dirty, s.ordinal, s.initialValue)
 	const previous = s.value()
 	s.value(s.initialValue)
+	keepDiagnostics(s)
 	commitDiagnostics(s, s.initialDiagnostics)
 	if (s.initialValue !== previous)
 		publishChange(s, s.initialValue)
+}
+
+function reportLimitedListeners(): void {
+	while (limitedListeners !== null) {
+		const entry = limitedListeners
+		const limited = entry.limitedAt!
+		limitedListeners = entry.nextLimited!
+		entry.limitedAt = undefined
+		entry.nextLimited = null
+		reportListenerLimit('the inspection of State', limited)
+	}
 }
 
 function publishInspectionSnapshot(s: StateCell, value: unknown): void {
@@ -212,12 +263,45 @@ function publishInspectionSnapshot(s: StateCell, value: unknown): void {
 	const listenersSnapshot = s.inspectionListeners.slice()
 	// Each listener is handed the envelope that is current when it is called: an earlier listener may
 	// have changed the State again.
-	for (const entry of listenersSnapshot)
-		invokeListenerIsolated(entry.listener, readStateInspection(s))
+	const caused = notifyingInspection
+	try {
+		for (const entry of listenersSnapshot) {
+			if (caused && !mayNotifyAgain(s, entry))
+				continue
+			notifyingInspection = true
+			invokeListenerIsolated(entry.listener, readStateInspection(s))
+		}
+	}
+	finally {
+		notifyingInspection = caused
+	}
+	if (!caused)
+		reportLimitedListeners()
+}
+
+/** How many writes of a State are in progress, each until its change is published. */
+let writesInProgress = 0
+
+/** The States that were published during the outermost of them; a write that starts takes its own State out. */
+let publishedMeanwhile: Set<StateCell> | null = null
+
+/** The States that rejected a value during the outermost of them, or were reset, handled alike: they keep the diagnostics of that. */
+let rejectedMeanwhile: Set<StateCell> | null = null
+
+/** The `set()` that is in progress further out is not to take away the diagnostics that are committed for `s` now. */
+function keepDiagnostics(s: StateCell): void {
+	if (writesInProgress !== 0) {
+		rejectedMeanwhile ??= new Set()
+		rejectedMeanwhile.add(s)
+	}
 }
 
 /** What follows a changed value, once its diagnostic snapshot is committed too. */
 function publishChange(s: StateCell, value: unknown): void {
+	if (writesInProgress !== 0) {
+		publishedMeanwhile ??= new Set()
+		publishedMeanwhile.add(s)
+	}
 	if (s.triggers !== null && s.context.watchers !== null)
 		s.context.watchers.mark(s.triggers)
 	publishInspectionSnapshot(s, value)
@@ -293,6 +377,7 @@ function attemptSetUnmarked(s: StateCell, candidate: unknown): ExecutionResult<u
 		// fresh array here and needs the same immutable-snapshot treatment (diagnostic #10 diagnostic-snapshot
 		// contract).
 		const diagnostics = finalized.length > 0 ? finalized : freezeDiagnosticSnapshot([buildDefaultStateValidationDiagnostic(s.widgetId, s.key, candidate)])
+		keepDiagnostics(s)
 		commitDiagnostics(s, diagnostics)
 		return { ok: false, failure: { diagnostics: diagnostics as readonly [RuntimeStateDiagnostic, ...RuntimeStateDiagnostic[]] } }
 	}
@@ -306,11 +391,35 @@ function attemptSetUnmarked(s: StateCell, candidate: unknown): ExecutionResult<u
 	// `alien-signals`' own signal uses to decide whether a write actually changes anything (see the
 	// state conformance regressions: `NaN -> NaN` counts as changed, `+0 -> -0` does not). Publishing
 	// the inspection fact only on an authoritative change keeps inspection from becoming a second,
-	// looser change detector.
-	const previous = s.value()
-	s.value(candidate)
-	commitDiagnostics(s, EMPTY_DIAGNOSTICS)
-	if (candidate !== previous)
+	// looser change detector. A `compute` that writes a State of a Runtime that it created does not depend on it: it would
+	// be stale as soon as it had completed, and with a subscriber be evaluated again without end.
+	const previous = hostCall.evaluating === 0 ? s.value() : readUntracked(s.value)
+	if (candidate === previous) {
+		commitDiagnostics(s, EMPTY_DIAGNOSTICS)
+		return { ok: true, value: candidate }
+	}
+	let isSuperseded = false
+	const outer = writesInProgress
+	writesInProgress = outer + 1
+	try {
+		if (publishedMeanwhile !== null)
+			publishedMeanwhile.delete(s)
+		if (rejectedMeanwhile !== null)
+			rejectedMeanwhile.delete(s)
+		s.value(candidate)
+		// Whoever heard of the value first may have tried another one, which was rejected.
+		if (rejectedMeanwhile === null || !rejectedMeanwhile.has(s))
+			commitDiagnostics(s, EMPTY_DIAGNOSTICS)
+		// Or written another one, which is published already.
+		if (publishedMeanwhile !== null)
+			isSuperseded = publishedMeanwhile.has(s)
+	}
+	finally {
+		writesInProgress = outer
+		if (outer === 0)
+			publishedMeanwhile = rejectedMeanwhile = null
+	}
+	if (!isSuperseded)
 		publishChange(s, candidate)
 	return { ok: true, value: candidate }
 }

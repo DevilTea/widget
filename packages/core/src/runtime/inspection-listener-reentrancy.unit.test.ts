@@ -15,6 +15,7 @@ import { effect as alienEffect } from 'alien-signals'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createWidgetPlugin, createWidgetSystem, undocumented } from '../index'
 import { inspectRuntime } from '../inspection'
+import { deliverWhenIdle, MAX_CAUSED_DELIVERIES, MAX_NOTIFICATIONS_PER_CALL, MAX_WAITING_DELIVERIES, runRuntimeOperation } from './adapter'
 
 interface LinkConfig { readonly me: string, readonly prev: string | null }
 
@@ -351,6 +352,92 @@ describe('a feedback loop', () => {
 			.toBeInstanceOf(RangeError)
 	})
 
+	it('of a listener that causes two completions for each one it receives ends too, and is reported', async () => {
+		const chain = createChain(1)
+		// The subscription makes every write evaluate l0 again.
+		chain.link(0).properties.total.subscribe(() => {})
+		let calls = 0
+		let stop = false
+		chain.inspect(0)
+			.subscribe(() => {
+				if (stop)
+					return
+				if (++calls > 2 * MAX_CAUSED_DELIVERIES)
+					throw new Error('expected the call to have ended')
+				chain.link(0).state.n.set(2 * calls)
+				chain.link(0).state.n.set(2 * calls + 1)
+			})
+		chain.link(0).state.n.set(100)
+		stop = true
+		await new Promise<void>(resolve => setTimeout(resolve, 0))
+
+		// The first delivery is the host's own.
+		expect(calls)
+			.toBe(MAX_CAUSED_DELIVERIES + 1)
+		// The subscriber has a limit of its own, which these writes reach first.
+		expect(reported.map(error => String(error)))
+			.toEqual([expect.stringContaining('was notified'), expect.stringContaining(`caused more than ${MAX_CAUSED_DELIVERIES} further notifications within one Runtime call`)])
+
+		let later = 0
+		chain.inspect(0)
+			.subscribe(() => later++)
+		chain.link(0).state.n.set(-1)
+		expect(later)
+			.toBe(1)
+	})
+
+	it('is no loop when one notification causes more notifications than the limit, each about another Property', () => {
+		// On the delivery queue itself: a Runtime with that many subscribed Properties takes seconds to build.
+		const count = MAX_CAUSED_DELIVERIES + 200
+		let delivered = 0
+		const cause = (subjectOf: (index: number) => object): void => runRuntimeOperation(() => deliverWhenIdle(() => {
+			runRuntimeOperation(() => {
+				for (let index = 0; index < count; index++)
+					deliverWhenIdle(() => delivered++, subjectOf(index))
+			})
+		}, {}))
+		cause(() => ({}))
+		expect(delivered)
+			.toBe(count)
+
+		delivered = 0
+		const one = {}
+		cause(() => one)
+		expect(delivered)
+			.toBe(MAX_CAUSED_DELIVERIES)
+	})
+
+	it('in which each notification causes many more ends before the waiting ones fill the memory', async () => {
+		const queueMany = (subjectOf: (index: number) => object, cause: (index: number) => void): void => runRuntimeOperation(() => {
+			for (let index = 0; index < 1000; index++)
+				deliverWhenIdle(() => cause(index), subjectOf(index))
+		})
+		const subjects = Array.from({ length: 1000 }, () => ({}))
+		let calls = 0
+		const loop = (): void => {
+			// Ends the test if nothing else does.
+			if (++calls < 5000)
+				queueMany(index => subjects[index % 10]!, loop)
+		}
+		queueMany(index => subjects[index % 10]!, loop)
+		await new Promise<void>(resolve => setTimeout(resolve, 0))
+		// The first thousand are the host's own; each of them causes a thousand.
+		expect(calls)
+			.toBe(1000)
+		expect(reported.map(error => String(error)))
+			.toEqual([expect.stringContaining(`until more than ${MAX_WAITING_DELIVERIES} notifications were waiting within one Runtime call`)])
+
+		// As many are no loop when they are about so many Properties that each has a hundred or fewer.
+		let delivered = 0
+		const wide = Array.from({ length: 10_000 }, () => ({}))
+		runRuntimeOperation(() => deliverWhenIdle(() => runRuntimeOperation(() => {
+			for (let index = 0; index < MAX_WAITING_DELIVERIES + 1000; index++)
+				deliverWhenIdle(() => delivered++, wide[index % wide.length]!)
+		}), {}))
+		expect(delivered)
+			.toBe(MAX_WAITING_DELIVERIES + 1000)
+	})
+
 	it('drops the other listeners\' notifications of that call too, keeps facts, State and subscribers consistent, and later calls deliver as usual', async () => {
 		const chain = createChain(3)
 		const subscriber: number[] = []
@@ -486,5 +573,81 @@ describe('an exception thrown out of the outermost operation\'s release', () => 
 		finally {
 			stop()
 		}
+	})
+})
+
+describe('state inspection listeners that write the State they observe', () => {
+	it.each([1, 2, 3])('are stopped, however many observe it (%i)', async (listeners) => {
+		const chain = createChain(1)
+		const n = chain.link(0).state.n
+		const observed = chain.inspectState(0)
+		let next = 1
+		let calls = 0
+		let looping = true
+		const later: unknown[] = []
+		for (let index = 0; index < listeners; index++) {
+			observed.subscribe((snapshot) => {
+				calls++
+				if (looping)
+					n.set(++next)
+				else
+					later.push(snapshot.value)
+			})
+		}
+
+		expect(n.set(-1).ok)
+			.toBe(true)
+		// One notification of the host's own write each, and at most the limit of those that listeners caused.
+		expect(calls)
+			.toBeLessThanOrEqual(listeners * (MAX_NOTIFICATIONS_PER_CALL + 1))
+		await new Promise(resolve => setTimeout(resolve))
+		// One listener nests until the stack ends, which ends it; several go on until the limit does, and that is reported.
+		const limits = reported.filter(error => String(error)
+			.includes('the inspection of State "n" of widget "l0"'))
+		expect(limits.length)
+			.toBe(listeners === 1 ? 0 : listeners)
+		// The last write of all may be the one that ran out of stack.
+		expect([next, next - 1])
+			.toContain(n.get())
+
+		looping = false
+		n.set(-2)
+		expect(later)
+			.toEqual(Array.from({ length: listeners })
+				.fill(-2))
+	})
+
+	it('may cause as many notifications in every host call as in the first', async () => {
+		const chain = createChain(1)
+		const n = chain.link(0).state.n
+		let calls = 0
+		chain.inspectState(0)
+			.subscribe((snapshot) => {
+				calls++
+				// Settles: two notifications of its own for each write of the host.
+				if ((snapshot.value as number) % 3 !== 0)
+					n.set((snapshot.value as number) + 1)
+			})
+		for (let index = 0; index < MAX_NOTIFICATIONS_PER_CALL; index++)
+			n.set(index * 3 + 4)
+		expect(calls)
+			.toBe(MAX_NOTIFICATIONS_PER_CALL * 3)
+		await new Promise(resolve => setTimeout(resolve))
+		expect(reported)
+			.toEqual([])
+	})
+
+	it('are called for every write of one host call that no listener made', () => {
+		const chain = createChain(1)
+		let calls = 0
+		chain.inspectState(0)
+			.subscribe(() => calls++)
+		const writes = MAX_NOTIFICATIONS_PER_CALL + 5
+		runRuntimeOperation(() => {
+			for (let index = 0; index < writes; index++)
+				chain.link(0).state.n.set(index + 10)
+		})
+		expect(calls)
+			.toBe(writes)
 	})
 })

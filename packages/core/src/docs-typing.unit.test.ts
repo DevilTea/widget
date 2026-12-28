@@ -608,6 +608,9 @@ describe('edge cases', () => {
 			readonly bytes: Uint8Array
 			readonly floats: Float64Array
 			readonly bigints: BigInt64Array
+			// eslint-disable-next-line ts/no-unsafe-function-type
+			readonly callback: Function
+			readonly create: new () => Date
 		}
 		const builtIns = defineFieldDocs<Values>()({
 			fields: {
@@ -626,6 +629,8 @@ describe('edge cases', () => {
 				bytes: { description: 'Bytes.' },
 				floats: { description: 'Floats.' },
 				bigints: { description: 'Big integers.' },
+				callback: { description: 'A function.' },
+				create: { description: 'A class.' },
 			},
 		})
 		class Point {
@@ -635,6 +640,7 @@ describe('edge cases', () => {
 			}
 		}
 		const point: FieldDoc<Point> = { description: 'A point.', fields: { x: { description: 'x' }, y: { description: 'y' }, length: { description: 'Its length.' } } }
+		const statics: FieldDoc<{ new (): Date, readonly label: string }> = { description: 'A class.', fields: { label: { description: 'Its label.' } } }
 		const typeOnly = () => {
 			// @ts-expect-error a class of your own is an ordinary object type: its members need docs
 			const bare: FieldDoc<Point> = { description: 'A point.' }
@@ -643,8 +649,8 @@ describe('edge cases', () => {
 			return [bare, message]
 		}
 
-		expect([builtIns, point, typeOnly])
-			.toHaveLength(3)
+		expect([builtIns, point, statics, typeOnly])
+			.toHaveLength(4)
 	})
 
 	it('needs at least one entry for a rest parameter, after the fixed positions', () => {

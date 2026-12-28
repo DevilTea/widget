@@ -250,7 +250,7 @@ const SEEDS = Array.from({ length: 15 }, (_, index) => index + 1)
 /** Per-test timeout of the deepest graphs: CPU-bound, so their time grows with the machine's load. */
 const HEAVY_TEST_TIMEOUT = 30_000
 
-describe('deep dependency graphs read cold from their heads', () => {
+describe('deep dependency graphs read cold from their heads', { shuffle: false }, () => {
 	it('cover depths both below and far above the internal nesting limit', () => {
 		const depths = SEEDS.map(seed => generateGraph(seed, SIZES[seed % SIZES.length]!).coldDepth)
 
@@ -381,7 +381,7 @@ describe('deep dependency graphs read cold from their heads', () => {
 		}
 	}, HEAVY_TEST_TIMEOUT)
 
-	// Runs after every seed above: the failing chains compared there include ones far longer than V8 nests.
+	// Runs after every seed above, which is why the suite is not shuffled: the failing chains compared there include ones far longer than V8 nests.
 	it('include failing chains far longer than the engine could nest', () => {
 		expect(longestCauseChain)
 			.toBeGreaterThan(1_000)

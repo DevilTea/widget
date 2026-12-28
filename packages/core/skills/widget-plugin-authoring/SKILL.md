@@ -204,7 +204,8 @@ runtime.dispose()
   member and field docs for every field, so nothing is left undocumented by accident.
 - `.config({ description, raw, resolved, validate, resolve })`: `validate` always runs and reports problems with
   `ctx.addDiagnostic({ message, path, reason, details })`; `resolve` turns the raw config into the resolved one (and is
-  called with `null` when validation failed). Validation fails when `validate` returns `false` or reports any
+  called with `null` when validation failed). `resolve` must depend only on the raw config: a compile takes an unchanged
+  raw config to have the same resolved one. Validation fails when `validate` returns `false` or reports any
   diagnostic, even if it then returns `true`: a diagnostic is never a warning. A rejected config is the Blueprint
   diagnostic `invalid-widget-config`.
 - `.slots({ name: { description, validateStructure? } })`: one complete map, every declared slot present.
@@ -321,7 +322,9 @@ console.log(JSON.stringify(state.answer.get())) // ""
 - Two values that update each other are a cycle. Write one Method per edit that sets both.
 - An exception in `execute` is isolated: the host's call returns normally, and what the watcher had written stays.
 - `runtime.loadState(values)` runs watchers too. When the load triggers a watcher that writes a listed State, the
-  watcher's value stays; loading the same values again keeps them. With *n* such watchers in a chain, load *n* + 1 times.
+  watcher's value stays. To restore values that are complete (a saved session, a submission to judge), pass
+  `{ ignoreWatchers: true }`: no watcher runs because of the load, and later changes trigger as usual. Leave it out when
+  the values are only a part and the rest should follow from them.
 
 ## 9. Source rules worth knowing
 

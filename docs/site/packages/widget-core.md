@@ -565,8 +565,8 @@ your own is documented field by field). `null` and `undefined` are ignored, so
 required description: one field, parameter, payload position or return value.
 A Method's `params` needs one entry per parameter (by position, because the
 labels of a parameter tuple are not visible to the type system) and at least
-one for a rest parameter; it may be left out when the Method takes no
-parameter. `returns` is left out when the Method returns no value (`void`,
+one for a rest parameter, unless its type is a union of tuples with an empty one;
+it may be left out when the Method takes no parameter. `returns` is left out when the Method returns no value (`void`,
 `undefined`, `never`) and required otherwise. An Event's `payload` may be left
 out for an empty payload. A reason's `details` is required when its payload is
 not `void` and a type error when it is.
@@ -818,7 +818,9 @@ console.log(blueprint.root.resolved ? blueprint.root.config : null) // { label: 
   descriptor read that throws) gets a config diagnostic and resolves through
   `resolve(null)` without calling `validate`.
 - `resolve` is required and has no Blueprint/topology access — it is pure
-  normalization from raw to resolved config.
+  normalization from raw to resolved config. Its result must depend only on the
+  raw config: a `WidgetDocument` relies on it when it
+  [reuses `registerDeps` results](#when-registerdeps-runs).
 - `validate` is an authoritative predicate (`input is RawConfig`), not a
   coercion step. To derive it from a Zod, Valibot or ArkType schema, see
   [Using a schema library](#using-a-schema-library-zod-valibot-arktype).
@@ -1296,7 +1298,8 @@ createWidgetPlugin('counter')
   entry per parameter, by position (the labels of a parameter tuple are not
   visible to the type system), each a description plus the field docs of the
   parameter's type; it may be left out when the Method takes no parameter, and
-  a rest parameter needs at least one entry. `returns` documents the result the
+  a rest parameter needs at least one entry (none when its type is a union of
+  tuples that has an empty one). `returns` documents the result the
   same way; it is required unless the Method returns no value (`void`,
   `undefined`, `void | undefined`, `never`), where it is not written. A method
   declared as `add: (step: number) => number` takes
@@ -1517,8 +1520,8 @@ for (const diagnostic of blueprint.diagnostics) {
 Two values that update each other, as here, cannot be two watchers. Write one Method per edit (`setNet`, `setGross`)
 that sets both States: only the caller knows which of the two the user edited.
 
-**When they run.** Core looks at the watchers when the outermost host operation (`set()`, a Method, `loadState()`,
-`widget.resetState()`) has done its writes. It goes through them once, in the order of their dependencies, and runs
+**When they run.** Core looks at the watchers when the outermost host operation (`set()`, a Method, `loadState()`
+without [`ignoreWatchers`](#loading-complete-values-ignorewatchers), `widget.resetState()`) has done its writes. It goes through them once, in the order of their dependencies, and runs
 each one whose `on` differs from the values it had last. State and Property subscribers are notified after that, so
 neither they nor a `get()` after the operation see a Runtime that is partly settled.
 
@@ -1548,7 +1551,9 @@ the host receives that exception; an endless Event loop that the watchers start 
 `registerDeps` receives a `dep` builder. Its return value (`RegisteredDeps`)
 may be an arbitrary readonly object/array/tuple whose leaves are dependency
 expressions — the container shape is free organization, not a static data
-transport.
+transport. `compute` or `execute` receives the same shape in plain objects and
+arrays, whatever classes the returned containers were instances of. It is the
+same object in every run, so do not edit it.
 
 | Target | Existence | Typing | `.optional()` |
 |---|---|---|---|
@@ -1601,30 +1606,37 @@ during a runtime evaluation. It must be a deterministic function of what it
 reads through its context (`widget`, `blueprint`, `slot`, `config` and `dep`),
 and it must have no side effects.
 
-- When Core compiles a Blueprint from an earlier one, it may reuse a member's
-  earlier result instead of calling `registerDeps` again. It does so only when
+- When Core compiles a Blueprint from an earlier one, it may reuse a Property's or
+  a Method's earlier result instead of calling `registerDeps` again. It does so only when
   the member's plugin, the node's resolved config and every fact the call read
-  through `widget`, `blueprint` and `slot` are unchanged since that call.
+  through `widget`, `blueprint` and `slot` are unchanged since that call. The
+  config's `resolve` is pure, so an unchanged raw config that `validate` still
+  accepts (or still rejects) counts as an unchanged resolved config; Core does
+  not compare the resolved values.
 - So do not count the calls, and do not keep state from one call to the next.
   `registerDeps` is called at least once for every member of a Blueprint that is
   compiled without an earlier one, such as the first compile of a source.
 - When a fact that a call read changes, the new Blueprint may register a
   different dependency graph.
-- A watcher's `on` still runs once per Blueprint, over that Blueprint's result
-  of `registerDeps`.
+- A watcher's `registerDeps` and `on` run once per Blueprint.
 - A [`WidgetDocument`](#widgetdocument-and-sourcepatch) reuses results. After
-  a patch it skips the call of a member when the patch changed neither its
+  a patch it skips the call of a Property or Method when the patch changed neither its
   node's source subtree nor anything the call read through `blueprint`
   (`getWidget`, `getParent`, `getLocation`). A patch changes the source of
   every widget on the path to what it edits, so the root's members always run
-  again. These run again on every patch:
+  again, and it makes new objects for a widget that it moves or copies. These run
+  again on every patch:
   - a call that read `blueprint.root`, or named a widget by something other
-    than its source object (an id that is no string, a child that is no object);
-  - a call whose result holds a refinement (`validate`), and a watcher whose
-    result holds a getter or a container that is no plain object or array: that
-    code can read the context after the call;
+    than its source object (an id that is no string, a child that is no object),
+    or read more than about 50 locations, or 100 widgets or parents;
+  - a call whose result holds a refinement (`validate`), which can read the
+    context after the call;
   - every call, while one object stands for two widgets in the source, or a
-    widget sits deeper than the JSON depth limit, and on the patch after.
+    widget sits deeper than the JSON depth limit, and on the patch after;
+  - every call, when `validate` accepts a config that the patch did not touch and
+    that it rejected before, or the reverse, or when the source of a widget that
+    the patch did not touch answers new objects for its children, as some Proxies
+    do.
 
   `system.createBlueprint`, `createBlueprintFromJson` and
   `blueprint.recompile` always call it.
@@ -1943,11 +1955,13 @@ inside `blueprint.source` (`[]` for the root, `['slots', 'content', 0]` for the
 first child in `content`), or `null` for a node that does not belong to this
 Blueprint. The path is usable verbatim as a `SourcePatch` path against the same
 source, which is how a diagnostic's `location.node` becomes an edit (see
-[Persisted documents](#persisted-documents)). That holds for every node the
-Blueprint materializes, including the one recovery stops at for depth: a node
+[Persisted documents](#persisted-documents)). That holds for every node that the
+Blueprint materializes from JSON data, including the one recovery stops at for depth: a node
 is recovered further only while it is nested inside fewer than `MAX_JSON_DEPTH`
 containers, so no node's path has more than `MAX_JSON_DEPTH + 2` segments,
-which is exactly the longest path a `SourcePatch` accepts. Blueprint inspection
+which is exactly the longest path a `SourcePatch` accepts. In a source built in
+memory, a patch can only `add` at the path of a hole in a slot array, and does not
+enter a class instance: replace a node above it instead. Blueprint inspection
 nodes carry the same value as `sourcePath`.
 
 ### Diagnostics
@@ -2187,7 +2201,7 @@ JSON-domain equality (numbers by SameValueZero), independent of object
 prototypes. A changing patch compiles the next Blueprint once after all
 operations succeed, commits it at `revision + 1`, then notifies subscribers.
 
-That compile reuses the `registerDeps` results of the previous revision that
+That compile reuses the `registerDeps` results of the Properties and Methods that
 the patch did not reach (see [When `registerDeps` runs](#when-registerdeps-runs)),
 so a patch to one widget costs less than compiling the whole source. It needs a
 System from `createWidgetSystem`, and a source in which every widget is its own
@@ -2350,7 +2364,8 @@ returns. It follows the rules of `RuntimeState.set()` and adds none of its own:
 - [Watchers](#watchers) run after the writes, as after any other operation. A listed value does not win over a
   watcher: when the load changes the `on` of a watcher that writes a listed State, the watcher's value stays. Loading
   the same values again keeps them, because `on` no longer changes. With a chain of *n* watchers whose results the
-  user had all edited, the saved values are in place after *n* + 1 loads.
+  user had all edited, the saved values are in place after *n* + 1 loads. For values that are complete, let one load
+  [ignore the watchers](#loading-complete-values-ignorewatchers) instead.
 - `resetState()` still goes back to the values of `createRuntime()`. To go back to your
   own starting values, call `resetState()` and then `loadState(values)` again.
 
@@ -2372,6 +2387,87 @@ accepted: read `runtime.getDiagnostics()` for the rejected ones.
 `loadState()` does not consult `authorWritable`: any declared State member can be set
 (see [Member declaration facts](#member-declaration-facts-and-value-contracts)).
 After `dispose()` it throws `WidgetSystemRuntimeDisposedError`.
+
+#### Loading complete values: `ignoreWatchers`
+
+```ts
+runtime.loadState(values, { ignoreWatchers: true })
+```
+
+With `ignoreWatchers: true` no [watcher](#watchers) runs because of the load, so no Event of one is delivered, and
+every listed value that `validate` accepts is in place after one load. Everything else is as described above. From then
+on the watchers compare with what the load left: to set the same value again triggers nothing, and a later change
+triggers as usual. Without watchers the option changes nothing.
+
+Use it for values that are already the outcome, where a watcher could only replace something the user chose: a
+complete saved session, or a complete submission that a server judges.
+
+<!-- sample: load-complete-values run -->
+```ts
+import { createWidgetPlugin, createWidgetSystem } from '@deviltea/widget-core'
+
+interface OrderInterfaces {
+	state: { country: string, carrier: string | null }
+	watchers: { suggestCarrier: void }
+}
+
+const orderPlugin = createWidgetPlugin('order')
+	.description('Where an order goes, and who takes it there.')
+	.interfaces<OrderInterfaces>()
+	.state(state => state
+		.country({ description: 'The country code.', validate: (input): input is string => typeof input === 'string' })
+		.carrier({
+			description: 'The carrier. The user may choose another one, or none.',
+			validate: (input): input is string | null => input === null || typeof input === 'string',
+		}))
+	.watchers(watchers => watchers.suggestCarrier({
+		description: 'Fills in the usual carrier for the country.',
+		registerDeps: ({ dep }) => ({
+			country: dep.self.state.get('country'),
+			setCarrier: dep.self.state.set('carrier'),
+		}),
+		on: ({ deps }) => [deps.country],
+		execute: ({ deps }) => {
+			const country = deps.country()
+			if (country.ok)
+				deps.setCarrier(country.value === 'TW' ? 'post' : 'courier')
+		},
+	}))
+	.done()
+
+const blueprint = createWidgetSystem({ plugins: [orderPlugin] })
+	.createBlueprint({ id: 'order', type: 'order' })
+if (blueprint.status !== 'valid')
+	throw new Error('invalid')
+
+// The user removed the carrier that was filled in. The submission leaves out what has no answer.
+const submission = { order: { country: 'TW' } }
+
+const judged = blueprint.createRuntime()
+judged.loadState(submission, { ignoreWatchers: true })
+const { state } = judged.getWidget('order')!
+console.log(state.carrier.get()) // null
+state.country.set('JP')
+console.log(state.carrier.get()) // courier
+
+// These values are only a part, and the carrier should follow: no option.
+const prefilled = blueprint.createRuntime()
+prefilled.loadState({ order: { country: 'TW' } })
+console.log(prefilled.getWidget('order')!.state.carrier.get()) // post
+```
+
+- **When not to use it.** When the values are only a part and the rest should follow from them, as in a link that
+  prefills one field, or in values from an older document whose new fields a watcher fills in.
+- A State that is not listed is not written, here too. In a new Runtime it has its `default`, or what an `immediate`
+  watcher wrote at creation. To restore a session exactly, save it with `snapshotState({ includeNull: true })`.
+- Called while another operation is in progress (from an Event listener or a State inspection listener), the load
+  ignores only its own changes. A trigger that the other operation had changed before the load is compared when that
+  operation ends, as usual, with the value it has then, so its watcher runs and can replace a loaded value. A watcher
+  that this one triggers runs, too. A State or Property subscriber is called after the watchers, so a load from there
+  leaves none to run.
+- What a State inspection listener writes while the values are set counts as part of the load.
+- The load reads what the watchers compare with where it is called. Deep in a recursion, where a Property that `on` picks
+  overflows the stack, that is not possible, and the watcher can run after all. So it is with `runtime.resetState()`.
 
 #### Reusing a Runtime: `resetState()`
 
@@ -2418,8 +2514,8 @@ of every State member, keyed by widget id and then member key. Members whose
 value is `null` are omitted, and so are widgets left with no entry. The shape is
 exactly what `loadState()` accepts, so the result can be loaded into another
 Runtime directly (see [Persisted documents](#persisted-documents)); with
-[watchers](#watchers), a value the user had edited after one may need
-[more than one load](#loading-state-loadstate). The object is
+[watchers](#watchers), load it with
+[`ignoreWatchers`](#loading-complete-values-ignorewatchers), or a value the user had edited after one is replaced. The object is
 owned by the caller, but the values inside it are the Runtime's own references,
 not clones. It throws `WidgetSystemRuntimeDisposedError` after `dispose()`.
 
@@ -2482,13 +2578,16 @@ notification:
   again for its own write, so its argument can be stale after it writes. It is
   called again when anything reads that member later in the same outermost
   call: another subscriber of it, a subscribed Property that depends on it, or a
-  plain `get()` from any listener. When the read comes after that call has
+  plain `get()` from any other subscriber. It is not called again when it read the
+  member itself after its write: then only a later change of the member calls it.
+  When the read comes after that call has
   returned (a `get()` by the host), the listener is called during a later call,
   on this Runtime or another: today a Method call, a `loadState()`, a `resetState()`, a write
   that notifies a subscriber, or a write that changes that member's diagnostics
   (a rejected `set()`, or a valid `set()` that clears earlier diagnostics, even
   when nothing observes the member) delivers it, while a `get()`, a write that
-  changes nothing, or a plain write that nothing observes does not. Read the current value with `get()`
+  changes nothing, or a plain write that nothing observes does not (in a Runtime with
+  [watchers](#watchers) every write does). Read the current value with `get()`
   when it matters, or defer the write (for example to a microtask) so the write
   is an ordinary top-level operation.
 - If a listener writes and then disposes the Runtime in the same call, the
@@ -2514,7 +2613,9 @@ reported the way an exception thrown by a listener is (see
 set, that `RangeError` is one of the reports it receives (see
 [Receiving isolated errors](#receiving-isolated-errors)). The host's call
 returns normally, State and Property values stay consistent, and the next call
-counts from zero. A hand-over pass of the isolated-error handler that starts
+counts from zero. That limit is for the listeners of Core only: an `effect` of your own
+(`alien-signals`) that writes a new object or array over what it reads can run without end
+beside a subscriber or another `effect` that reads it, and the host's call then never returns. A hand-over pass of the isolated-error handler that starts
 while no Runtime call is in progress is a call of its own for this count, so
 what the handler's own calls notify is counted apart from the host's other
 calls. A pass that runs at the end of a Runtime call counts in that call: when
@@ -2524,7 +2625,9 @@ pass notify it 10 more times, the subscription is stopped at 10 000 and the
 and a later call delivers the current one only when what the subscription
 observes changes again. The limit applies to every subscription Core creates
 (State, Property and diagnostics subscriptions), whether the loop writes through
-`set()`, `loadState()`, `resetState()` or Methods. Each subscription has its own count, including
+`set()`, `loadState()`, `resetState()` or Methods. A
+listener of [State inspection](#runtime-inspection) has the same limit, but counts only the notifications
+that State inspection listeners caused. Each subscription has its own count, including
 one created during the call, so a listener that creates new looping subscriptions
 on every notification is bounded per subscription, not in total. Because the
 count belongs to the host's call, including the inspection deliveries it causes,
@@ -2582,8 +2685,17 @@ read a `compute` may run more than once. See
 [Call-stack depth](#call-stack-depth) for the cost and for the limits that
 remain. An engine stack overflow can still happen, for example when the host
 itself calls from a deep stack. It is the one exception that is not kept as a
-cached outcome: it reflects how deep the read was, not the Property's inputs, so
-a later read evaluates again.
+cached outcome: it reflects how deep the read was, not the Property's inputs, so a
+read of a later call into the Runtime evaluates the Property again. Within the call
+it is the outcome, as any other exception is: a Method that catches it and reads the
+Property once more gets it again. When the Property overflows again, that is no
+change, and nobody is notified.
+
+So a subscriber can miss a write when the Property overflowed in the same call, for
+example because a listener or a Method read it first, deep in its own recursion. A
+`get()` of a later call evaluates it again, but a Property whose `compute` caught the
+overflow can keep what it made of it. So bound the recursion of a `compute`, or make
+it iterative.
 
 ### Runtime Methods
 
@@ -2613,8 +2725,10 @@ failure or a thrown callback remain committed, and the batch still ends via
 `finally`.
 
 A Method that recurses without bound (a valid Method-to-Method cycle) surfaces
-as a `RangeError` to the caller. Core's reactive state, in this Runtime and in
-any other, stays consistent and usable afterwards.
+as a `RangeError` to the caller. The Runtime can still be called afterwards, but
+when the recursion wrote State and read Properties, values may be out of date:
+dispose it (see limit 4 of [Call-stack depth](#call-stack-depth)). Other Runtimes
+are not affected.
 
 ### Events
 
@@ -2891,7 +3005,9 @@ the callback whether its current operation has already recorded a diagnostic.
 
 `RuntimeWidget.getDiagnostics()` / `subscribeDiagnostics()` and
 `WidgetSystemRuntime.getDiagnostics()` / `subscribeDiagnostics()`
-read diagnostic signals only and never activate property evaluation. The aggregate may legitimately list both a failing
+read diagnostic signals only and never activate property evaluation. When a listener
+reads a Property whose evaluation then records other diagnostics, it is not guaranteed to be
+called again for those, as for [its own write](#writing-from-a-listener). The aggregate may legitimately list both a failing
 primitive's own diagnostic and a consumer's wrapped dependency diagnostic that points back at it — that is causal context,
 not duplication.
 
@@ -3309,7 +3425,10 @@ widgetInspection.getEvent('change')
 - Retained facts start at Runtime creation, independent of whether/when
   `inspectRuntime()` is first called. State inspection reflects the current
   authoritative value, publishing a fresh `{ value }` snapshot only when a
-  write actually changes it (a rejected write publishes nothing). Property
+  write actually changes it (a rejected write publishes nothing). When a subscriber
+  that hears of a write sets the State again before that call has returned, the value that was replaced is published first, except
+  after a `set()` of your own in a Runtime without watchers: a value of that `set()` which a subscriber of a State or
+  a Property, or an effect, has replaced is not published there. Property
   inspection starts `{ status: 'never-evaluated' }` and publishes a fresh
   `{ status: 'completed', result }` on every naturally completed evaluation
   attempt (ok or semantic failure) — two equal completions still notify
@@ -3361,7 +3480,8 @@ already exists when those listeners run, so it is notified of what they write.
 - What a listener does can complete more Properties. Those completions are
   delivered in the same call, after the ones already waiting. A listener that
   keeps changing what it observes (on every completion it writes a State its
-  own Property depends on) is stopped after an internal number of rounds: every
+  own Property depends on) is stopped after an internal number of rounds, or of
+  notifications when each causes several more: every
   notification of that call not delivered yet is dropped, including those of
   other listeners and other Properties, and a `RangeError` is reported the way
   an exception thrown by a listener is (see
@@ -3410,6 +3530,20 @@ Also not supported: wrapping Runtime calls in your own `alien-signals` batch
 The flush then happens after every Runtime call has returned, so subscribers and
 inspection listeners can again run while Core is notifying, and a listener that
 writes can make another subscriber miss its last value.
+
+A `compute` that reads a `signal` of your own, made with that copy, is evaluated again
+when the signal changes, and its subscribers are notified. But that write is not a call
+into the Runtime: `alien-signals` starts the evaluation itself, while it notifies, so
+Core cannot postpone what the evaluation causes until everything is settled. When the
+evaluation does more than read and return a value (it changes diagnostics, calls a
+Method, uses a Runtime that it creates, or an inspection listener of the Property reads
+other Properties or writes), other effects and subscribers can keep an old value. Put
+the value in a State instead, and write that.
+
+An `effect` of your own that writes a State, also through a Method, depends on that
+State, since Core reads the value that it replaces: it runs again when anyone else
+writes the State, and can miss what others change while it runs. Give the write an
+effect of its own that reads only what it writes from.
 
 #### Event inspection: `getEvent(name)`
 
@@ -3929,8 +4063,9 @@ State with a `default` can be cleared to `null`, take the snapshot with
 `{ includeNull: true }` (see [`snapshotState()`](#snapshotting-state-snapshotstate) for
 what that does to other `null` States), or the next Runtime starts it at its `default`
 again. A [watcher](#watchers) that the load triggers writes its State after the snapshot did,
-so a value the user had edited there is replaced: load the snapshot again to put it back (see
-[`loadState()`](#loading-state-loadstate) for how often).
+so a value the user had edited there is replaced. Pass
+[`{ ignoreWatchers: true }`](#loading-complete-values-ignorewatchers) to keep it, unless watchers of the new
+Blueprint should fill in what the snapshot does not have.
 
 <!-- sample: state-carry-over run -->
 ```ts
@@ -4628,12 +4763,12 @@ runtime.dispose()
   hands it over again.
 - **What the handler can rely on.** It never runs while a Runtime is
   evaluating Properties or notifying its subscribers, so it may read
-  Properties, write State and call Methods on any Runtime. The one exception is a host that holds its
-  own `alien-signals` batch around Runtime calls, which is not supported (see
-  [When Property inspection listeners run](#when-property-inspection-listeners-run)):
-  the notifications then run when the host ends its batch, and the handler can
-  run between two subscribers there. Otherwise it depends on where the pass
-  runs:
+  Properties, write State and call Methods on any Runtime. There are two exceptions
+  (see [When Property inspection listeners run](#when-property-inspection-listeners-run)),
+  where it can run between two subscribers: a host that holds its own `alien-signals`
+  batch around Runtime calls, which is not supported, since the notifications then run
+  when the host ends its batch; and the write of a `signal` of the host that a `compute`
+  reads. Otherwise it depends on where the pass runs:
   - after an outermost Runtime call (most reports): nothing of Core is in
     progress, and the handler can do anything top-level host code can;
   - during the notification of an `applyPatch()`: that document is still
@@ -4660,7 +4795,9 @@ runtime.dispose()
   handling in one pass, with its own `RangeError`. Once that limit is reached,
   the reports caused by the handler's handling that are still queued (up to
   about 10,000) are all rethrown in microtasks, and in Node the first one ends
-  the process when no `uncaughtException` handler is installed. Both limits are internal and may change. When the
+  the process when no `uncaughtException` handler is installed. What a Property inspection listener throws while
+  it receives a notification that the handler's handling caused counts as an independent report: the inspection
+  delivery bound ends such a loop. All these limits are internal and may change. When the
   inspection delivery bound stops a pass, the reports still waiting are handed
   over, not dropped, followed by that bound's `RangeError`; what the handler's
   handling causes after that is rethrown in a microtask.
@@ -4789,11 +4926,14 @@ questions (the shape is described under the table below), at stack sizes of
 256 KB, 512 KB, 1 MiB (the engine default) and 4 MiB. 256 KB is the smallest
 size verified, not a minimum; smaller sizes were not measured.
 
-The one effect a plugin author can see is cost: within one read, a Property's
+The main effect a plugin author can see is cost: within one read, a Property's
 `compute` may run more than once, roughly twice per Property on a long chain. A
 Property that directly reads K dependencies that are each long chains may run up
 to about K times. `compute` must already be free of side effects, so this only
-matters for how much work it does.
+matters for how much work it does. A `compute` that catches what a dependency
+read throws can also catch an internal exception that ends such a run: what it
+returns then is discarded, a Method it invokes then throws without running, and
+the `compute` runs again later. Let exceptions it does not know pass.
 
 The stack still limits these cases:
 
@@ -4822,10 +4962,11 @@ The stack still limits these cases:
    Property, Method, Property and so on, or a `compute` that calls another
    Property's public `get()` instead of a declared dependency, starts a new
    bounded segment at every hop, so it is still limited by the stack.
-4. **A host that is nearly out of stack.** If the host calls Core with almost no
+4. **A host that is nearly out of stack.** If the host, or a Method or listener at
+   the bottom of its own recursion, calls Core with almost no
    stack left, the engine can still overflow, and Core lets its `RangeError`
-   through. Afterwards the Runtime's cached Property values may be out of date
-   until the next write reaches them.
+   through. Afterwards cached Property values may be out of date, also after a
+   later write, and subscribers may miss changes: dispose the Runtime.
 5. **Very long dependency cycles in an invalid document.** Compilation reports
    every Property of a cycle with a `property-evaluation-cycle` diagnostic. All
    the diagnostics of one cycle share one frozen `related` list that names every

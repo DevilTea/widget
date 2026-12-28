@@ -3,21 +3,25 @@
  * place of `overrideStateDefaults`"): after every host operation, a watcher whose trigger changed (`!==`) since it
  * last ran has run, once, and in an order where a watcher that writes a State runs before one that reads it; a
  * State that a host wrote keeps its value until a trigger of its writer changes; `runtime.resetState()` runs no
- * watcher and records the triggers again.
+ * watcher and records the triggers again; so does `loadState()` with `ignoreWatchers`, except for the triggers that an
+ * operation it is called in had changed before it.
  *
  * The Runtime is a forest of generated chains: widget `wi` has the States `a` (the host's) and `b`, and one watcher
- * that writes `b = source + 1`, where the source is its own `a` or the `b` of an earlier widget.
+ * that writes `b = source + 1`, where the source is its own `a` or the `b` of a widget with a smaller number. The widgets
+ * stand in the document in any order, so a scheduler that ran the watchers as declared would run readers first.
  *
  * What the generators leave out (known limits, each covered by an example test in `watchers.unit.test.ts` or
  * `watchers-scheduler.unit.test.ts`): host code that runs in the middle of a pass (an inspection listener that writes
- * or resets State, so no second pass, no mark behind the cursor and no `MAX_PASSES`), a watcher or Property that
- * throws, a pass cut off, disposal, an operation that writes several States or nests another, a watcher with more than
+ * or resets State, so no second pass, no mark behind the cursor and no `MAX_PASSES`; a listener that loads State does so only
+ * at the write of the host), a watcher or Property that
+ * throws, a pass cut off, disposal, an operation that writes several States or nests another (other than a load with `ignoreWatchers`), a watcher with more than
  * one trigger, and Events. The model would have to state where in a pass such code runs.
  */
 import type { WidgetChild, WidgetInterfaces } from '../types'
 import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { createWidgetPlugin, createWidgetSystem, undocumented } from '../index'
+import { inspectRuntime } from '../inspection'
 
 const description = undocumented
 /** The widgets whose watcher ran, in order, since the log was last cleared. */
@@ -74,8 +78,8 @@ interface Model {
 
 type Runtime = ReturnType<ReturnType<typeof createRuntimeOf>['createRuntime']>
 
-function createRuntimeOf(sources: Sources) {
-	const items = sources.map((source, index) => ({ id: `w${index}`, type: 'node', config: { source: source === null ? null : `w${source}` } }))
+function createRuntimeOf(sources: Sources, order: readonly number[]) {
+	const items = order.map(index => ({ id: `w${index}`, type: 'node', config: { source: sources[index] === null ? null : `w${sources[index]}` } }))
 	const blueprint = system.createBlueprint({ id: 'root', type: 'group', slots: { items } })
 	if (blueprint.status !== 'valid')
 		throw new Error(`invalid fixture: ${JSON.stringify(blueprint.diagnostics)}`)
@@ -90,7 +94,7 @@ function triggerOf(model: Model, index: number): number {
 /** What the end of a host operation does: every watcher whose trigger changed runs, writers before readers. */
 function settle(model: Model): number[] {
 	const runs: number[] = []
-	// Sources are earlier widgets, so index order is an order where writers come first.
+	// Sources have smaller numbers, so index order is an order where writers come first.
 	for (let index = 0; index < model.sources.length; index++) {
 		const trigger = triggerOf(model, index)
 		if (trigger !== model.recorded[index]) {
@@ -132,6 +136,40 @@ function expectSame(model: Model, runtime: Runtime): void {
 
 const value = fc.integer({ min: -3, max: 3 })
 
+/** What the State inspection listener of every `a` calls, once: host code in the middle of the operation that writes it. */
+let duringWrite: (() => void) | null = null
+
+function listenToWrites(runtime: Runtime): void {
+	const inspection = inspectRuntime(runtime)
+	for (const { nodeId } of inspection.blueprint.nodes) {
+		inspection.getWidget(nodeId)
+			?.getState('a')
+			?.subscribe(() => {
+				const listener = duringWrite
+				duringWrite = null
+				listener?.()
+			})
+	}
+}
+
+type Loaded = readonly (readonly [at: number, key: 'a' | 'b', value: number])[]
+
+function load(runtime: Runtime, loaded: Loaded): void {
+	const values: Record<string, Record<string, number>> = {}
+	for (const [at, key, next] of loaded)
+		(values[`w${at}`] ??= {})[key] = next
+	expect(runtime.loadState(values, { ignoreWatchers: true }))
+		.toEqual([])
+}
+
+/** The triggers that had not changed before the load are what it leaves. */
+function applyLoad(model: Model, loaded: Loaded): void {
+	const changed = model.sources.map((_, at) => triggerOf(model, at) !== model.recorded[at])
+	for (const [at, key, next] of loaded)
+		model[key][at] = next
+	model.recorded = model.recorded.map((recorded, at) => changed[at] ? recorded : triggerOf(model, at))
+}
+
 function commandsFor(size: number): fc.Arbitrary<fc.Command<Model, Runtime>>[] {
 	const index = fc.nat({ max: size - 1 })
 	return [
@@ -165,6 +203,35 @@ function commandsFor(size: number): fc.Arbitrary<fc.Command<Model, Runtime>>[] {
 				},
 				toString: () => `loadState({ w${at}: { a: ${next} } })`,
 			})),
+		fc.array(fc.tuple(index, fc.constantFrom('a', 'b'), value), { maxLength: 6 })
+			.map(loaded => ({
+				check: () => true,
+				run(model: Model, runtime: Runtime) {
+					step(model, runtime, () => load(runtime, loaded), () => applyLoad(model, loaded))
+				},
+				toString: () => `loadState(${JSON.stringify(loaded)}, { ignoreWatchers: true })`,
+			})),
+		fc.tuple(index, value, fc.array(fc.tuple(index, fc.constantFrom('a', 'b'), value), { maxLength: 6 }))
+			.map(([at, next, loaded]) => ({
+				check: () => true,
+				run(model: Model, runtime: Runtime) {
+					let isLoaded = false
+					step(model, runtime, () => {
+						duringWrite = () => {
+							isLoaded = true
+							load(runtime, loaded)
+						}
+						const { a } = (runtime.getWidget(`w${at}`) as any).state
+						a.set(next)
+						duringWrite = null
+					}, () => {
+						model.a[at] = next
+						if (isLoaded)
+							applyLoad(model, loaded)
+					})
+				},
+				toString: () => `w${at}.a.set(${next}), and in it loadState(${JSON.stringify(loaded)}, { ignoreWatchers: true })`,
+			})),
 		index.map(at => ({
 			check: () => true,
 			run(model: Model, runtime: Runtime) {
@@ -192,7 +259,7 @@ function commandsFor(size: number): fc.Arbitrary<fc.Command<Model, Runtime>>[] {
 	]
 }
 
-/** A forest: each widget reads its own `a`, or the `b` of an earlier widget. */
+/** A forest: each widget reads its own `a`, or the `b` of a widget with a smaller number. */
 const sourcesArbitrary: fc.Arbitrary<Sources> = fc.integer({ min: 1, max: 40 })
 	.chain(size => fc.tuple(...Array.from({ length: size }, (_, index) => index === 0
 		? fc.constant(null)
@@ -201,10 +268,11 @@ const sourcesArbitrary: fc.Arbitrary<Sources> = fc.integer({ min: 1, max: 40 })
 describe('watchers against a reference model', () => {
 	it('settle every host operation as the model does', async () => {
 		await fc.assert(fc.property(
-			sourcesArbitrary.chain(sources => fc.tuple(fc.constant(sources), fc.commands(commandsFor(sources.length), { size: '+1' }))),
-			([sources, commands]) => {
-				const runtime = createRuntimeOf(sources)
+			sourcesArbitrary.chain(sources => fc.tuple(fc.constant(sources), fc.shuffledSubarray(sources.map((_, index) => index), { minLength: sources.length }), fc.commands(commandsFor(sources.length), { size: '+1' }))),
+			([sources, order, commands]) => {
+				const runtime = createRuntimeOf(sources, order)
 					.createRuntime()
+				listenToWrites(runtime)
 				const model: Model = { sources, a: sources.map(() => 0), b: sources.map(() => 0), recorded: sources.map(() => 0) }
 				fc.modelRun(() => ({ model, real: runtime }), commands)
 				runtime.dispose()

@@ -244,3 +244,97 @@ describe('a long chain whose tail fails', () => {
 		}
 	})
 })
+
+/**
+ * An engine stack overflow that the tail caught is evaluated again later, and with it the whole chain above. Whether that
+ * is news to a subscriber is a comparison of the outcomes, whose causes are as many as the links below.
+ */
+describe('a long failing chain whose tail had caught an overflow', () => {
+	const engineOverflow = (() => {
+		const recurse = (): number => 1 + recurse()
+		try {
+			recurse()
+		}
+		catch (error) {
+			return error
+		}
+		throw new Error('Expected a stack overflow.')
+	})()
+	const control = { deep: false, isTold: false }
+
+	const tailPlugin = (createWidgetPlugin('tail')
+		.description(undocumented)
+		.interfaces<any>() as any)
+		.properties((properties: any) => properties
+			.fragile({
+				description: undocumented,
+				compute: () => {
+					if (control.deep)
+						throw engineOverflow
+					return 1
+				},
+			})
+			.total({
+				description: undocumented,
+				registerDeps: ({ dep }: any) => ({ fragile: dep.self.properties.get('fragile') }),
+				compute: ({ deps, addDiagnostic }: any) => {
+					let caught = false
+					try {
+						deps.fragile()
+					}
+					catch {
+						caught = true
+					}
+					addDiagnostic({ message: 'the tail failed', details: { caught: control.isTold && caught } })
+					return 1
+				},
+			}))
+		.done()
+
+	function createChainWithTail(length: number, isTold: boolean) {
+		control.isTold = isTold
+		const items = Array.from({ length }, (_, index) => ({ id: `l${index}`, type: 'link', config: { prev: index === 0 ? 'tail' : `l${index - 1}` } }))
+		const runtime = (createWidgetSystem({ plugins: [linkPlugin, listPlugin, tailPlugin] }) as any)
+			.createBlueprint({ id: 'list', type: 'list', slots: { items: [{ id: 'tail', type: 'tail' }, ...items] } })
+			.createRuntime()
+		return {
+			fragile: runtime.getWidget('tail').properties.fragile,
+			/** While the overflow lasts. */
+			subscribe: (index: number, listener: (result: any) => void) => {
+				control.deep = true
+				runtime.getWidget(`l${index}`).properties.total.subscribe(listener)
+				control.deep = false
+			},
+		}
+	}
+
+	it('is news to the subscribers of all links when the diagnostic of the tail changes', () => {
+		const { fragile, subscribe } = createChainWithTail(6, true)
+		const heard: number[] = []
+		for (let index = 0; index < 6; index++)
+			subscribe(index, () => heard.push(index))
+
+		expect(fragile.get())
+			.toEqual({ ok: true, value: 1 })
+		expect(heard.sort())
+			.toEqual([0, 1, 2, 3, 4, 5])
+	})
+
+	it('is news to the subscriber of the head when the diagnostic of the tail changes', () => {
+		// Long enough for the stack of a test worker, too, which is larger than that of the main thread.
+		const length = 5 * LONG
+		const { fragile, subscribe } = createChainWithTail(length, true)
+		const heard: unknown[] = []
+		subscribe(length - 1, (result) => {
+			let diagnostic = result.failure.diagnostics[0]
+			while (diagnostic.cause !== undefined)
+				diagnostic = diagnostic.cause
+			heard.push(diagnostic.details)
+		})
+
+		expect(fragile.get())
+			.toEqual({ ok: true, value: 1 })
+		expect(heard)
+			.toEqual([{ caught: false }])
+	})
+})

@@ -15,6 +15,29 @@ describe('sourcePatch', () => {
 			})
 	})
 
+	it('keeps the length of an array that ends in a hole', () => {
+		// The length and the keys that each operation leaves of `[{ a: 1 }, 'b', <hole>]`.
+		const outcome = (operations: Parameters<typeof applySourcePatch>[1]): unknown => {
+			const list: unknown[] = [{ a: 1 }, 'b']
+			list.length = 3
+			const result = applySourcePatch({ list }, operations)
+			if (!result.ok)
+				return result.failure.code
+			const patched = (result.value.source as { list: unknown[] }).list
+			return [result.value.changed, patched.length, Object.keys(patched)]
+		}
+		expect(outcome([{ op: 'replace', path: '/list/0/a', value: 1 }]))
+			.toEqual([false, 3, ['0', '1']])
+		expect(outcome([{ op: 'replace', path: '/list/0/a', value: 2 }]))
+			.toEqual([true, 3, ['0', '1']])
+		expect(outcome([{ op: 'replace', path: '/list/1', value: 2 }, { op: 'add', path: '/list/3', value: 3 }]))
+			.toEqual([true, 4, ['0', '1', '3']])
+		expect(outcome([{ op: 'remove', path: '/list/0' }]))
+			.toEqual([true, 2, ['0']])
+		expect(outcome([{ op: 'add', path: '/list/0', value: 0 }]))
+			.toEqual([true, 4, ['0', '1', '2']])
+	})
+
 	it('allows copy and move to append with a final JSON Pointer `-`', () => {
 		const copied = applySourcePatch({ arr: [1, 2] }, [
 			{ op: 'copy', from: '/arr/0', path: '/arr/-' },
@@ -275,6 +298,16 @@ describe('sourcePatch', () => {
 		const sealedResult = applySourcePatch(sealed, [{ op: 'replace', path: '/value', value: 2 }])
 		const nonWritableResult = applySourcePatch(nonWritable, [{ op: 'replace', path: '/value', value: 2 }])
 
+		// Onto a member that is there, which keeps its place.
+		const members = Object.freeze({ first: 1, value: 1, last: 1 })
+		for (const operation of [{ op: 'add', path: '/value', value: 2 }, { op: 'copy', from: '/other', path: '/value' }, { op: 'move', from: '/other', path: '/value' }] as const) {
+			for (const source of [members, Object.seal({ ...members })]) {
+				const result = applySourcePatch({ other: 2, held: source }, [{ ...operation, path: `/held${operation.path}` }])
+				expect(result.ok && JSON.stringify((result.value.source as { held: object }).held))
+					.toBe('{"first":1,"value":2,"last":1}')
+			}
+		}
+
 		expect(frozenResult)
 			.toMatchObject({ ok: true, value: { source: { arr: [1, 2, 3] } } })
 		expect(sealedResult)
@@ -482,6 +515,37 @@ describe('sourcePatch SameValueZero numbers', () => {
 			.toMatchObject({ ok: true })
 		expect(applySourcePatch({ a: 0 }, patchOf({ op: 'test', path: '/a', value: 1 })))
 			.toMatchObject({ ok: false, failure: { code: 'test-failed', operationIndex: 0 } })
+	})
+
+	it('sees no change when an object that the source shares is replaced by equal ones', () => {
+		const shared = { a: [1] }
+		const source = { x: shared, y: shared }
+		expect(applySourcePatch(source, [
+			{ op: 'replace', path: '/x', value: { a: [1] } },
+			{ op: 'replace', path: '/y', value: { a: [1] } },
+		]))
+			.toMatchObject({ ok: true, value: { changed: false } })
+		expect(applySourcePatch(source, [
+			{ op: 'replace', path: '/x', value: { a: [1] } },
+			{ op: 'replace', path: '/y', value: { a: [2] } },
+		]))
+			.toMatchObject({ ok: true, value: { changed: true } })
+		// The replacement shares its own, too: the same two objects are compared twice.
+		const equal = { a: [1] }
+		expect(applySourcePatch({ meta: source }, [{ op: 'replace', path: '/meta', value: { x: equal, y: equal } }]))
+			.toMatchObject({ ok: true, value: { changed: false } })
+	})
+
+	it.each([84, 85, 86])('sees no change when the deepest widget that a path reaches is replaced by an equal one (%i levels)', (levels) => {
+		const createLeaf = () => ({ id: 'leaf', type: 'box', config: { list: [{ a: 1 }] } })
+		let source: object = createLeaf()
+		for (let level = levels; level > 0; level--)
+			source = { id: `box-${level}`, type: 'box', slots: { items: [source] } }
+		const path = '/slots/items/0'.repeat(levels)
+		expect(applySourcePatch(source, [{ op: 'replace', path, value: createLeaf() }]))
+			.toMatchObject({ ok: true, value: { changed: false } })
+		expect(applySourcePatch(source, [{ op: 'replace', path, value: { ...createLeaf(), config: { list: [{ a: 2 }] } } }]))
+			.toMatchObject({ ok: true, value: { changed: true } })
 	})
 
 	it('writes +0 when a multi-op patch commits an explicit -0 operand', () => {

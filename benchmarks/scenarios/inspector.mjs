@@ -9,6 +9,20 @@ import { createFixture, PROFILES } from '../lib/gen.mjs'
 import { loadInspector } from '../lib/load.mjs'
 import { counter, SIZES, treeOf } from './common.mjs'
 
+/** A build without the encoding ignores the option and would measure structured clone under the name of json-text. */
+async function requireJsonText(createTransport) {
+	const { port1, port2 } = new MessageChannel()
+	const transport = createTransport(port1, { encoding: 'json-text' })
+	const posted = new Promise(resolve => port2.addEventListener('message', event => resolve(event.data), { once: true }))
+	port2.start()
+	transport.send({ probe: true })
+	const { text } = await posted
+	transport.close()
+	port2.close()
+	if (typeof text !== 'string')
+		throw new Error('inspector.snapshot.json-text needs the json-text encoding (new in 0.6)')
+}
+
 /** `transport`: `in-process`, or the MessagePort `encoding` (`structured-clone`, `json-text`) over a native MessageChannel. */
 async function connect(n, profile = PROFILES.standard, transport = 'in-process') {
 	const { createInspectorAgent } = await loadInspector('agent')
@@ -22,6 +36,8 @@ async function connect(n, profile = PROFILES.standard, transport = 'in-process')
 		pair = createInProcessInspectorTransportPair()
 	}
 	else {
+		if (transport === 'json-text')
+			await requireJsonText(createMessagePortInspectorTransport)
 		const channel = new MessageChannel()
 		const options = { encoding: transport }
 		pair = { client: createMessagePortInspectorTransport(channel.port1, options), agent: createMessagePortInspectorTransport(channel.port2, options) }
@@ -68,30 +84,46 @@ function nested(depth, fanout) {
 	return value
 }
 
+/** A variant that requests the Blueprint snapshot over `transport` (see `connect`). */
+function snapshotOver(name, transport) {
+	return {
+		name,
+		sizes: SIZES,
+		async setup(n) {
+			const { client, dispose } = await connect(n, PROFILES.standard, transport)
+			const first = await client.request('blueprint.getSnapshot', { runtimeId: 'bench' })
+			if (first.nodes.length !== n)
+				throw new Error(`snapshot has ${first.nodes.length} nodes, expected ${n}`)
+			return {
+				async: true,
+				dispose,
+				run: () => client.request('blueprint.getSnapshot', { runtimeId: 'bench' }),
+			}
+		},
+	}
+}
+
 export const scenarios = [
 	{
 		id: 'inspector.snapshot',
 		area: 'inspector',
 		jitless: false,
 		perWidget: true,
-		summary: '`blueprint.getSnapshot` request for an N-widget standard tree, end to end over the in-memory transport (`standard`) or a native MessageChannel (`port.*`, by encoding).',
-		inside: 'client.request(...) until the response promise resolves: Agent projection, the copies both ways (in memory a JSON clone; over the port a JSON clone and a structured clone, or JSON text and its parse), client validation',
+		summary: '`blueprint.getSnapshot` request for an N-widget standard tree, end to end over the in-memory transport (`standard`) or a native MessageChannel with its default encoding (`port.structuredClone`).',
+		inside: 'client.request(...) until the response promise resolves: Agent projection, the copies both ways (in memory a JSON clone; over the port a JSON clone and a structured clone), client validation',
 		outside: 'compile, Runtime creation, Agent/Client setup and handshake',
-		variants: [['standard', 'in-process'], ['port.structuredClone', 'structured-clone'], ['port.jsonText', 'json-text']].map(([name, transport]) => ({
-			name,
-			sizes: SIZES,
-			async setup(n) {
-				const { client, dispose } = await connect(n, PROFILES.standard, transport)
-				const first = await client.request('blueprint.getSnapshot', { runtimeId: 'bench' })
-				if (first.nodes.length !== n)
-					throw new Error(`snapshot has ${first.nodes.length} nodes, expected ${n}`)
-				return {
-					async: true,
-					dispose,
-					run: () => client.request('blueprint.getSnapshot', { runtimeId: 'bench' }),
-				}
-			},
-		})),
+		variants: [snapshotOver('standard', 'in-process'), snapshotOver('port.structuredClone', 'structured-clone')],
+	},
+	{
+		// A scenario of its own: it fails on a build before 0.6, which must not take the variants above with it.
+		id: 'inspector.snapshot.json-text',
+		area: 'inspector',
+		jitless: false,
+		perWidget: true,
+		summary: 'The request of `inspector.snapshot` over a native MessageChannel with the `json-text` encoding. Needs a build of 0.6 or later.',
+		inside: 'client.request(...) until the response promise resolves: Agent projection, JSON text and its parse both ways, client validation',
+		outside: 'compile, Runtime creation, Agent/Client setup and handshake',
+		variants: [snapshotOver('port.jsonText', 'json-text')],
 	},
 	{
 		id: 'inspector.widget',

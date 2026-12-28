@@ -12,6 +12,7 @@
  */
 
 import type { WidgetInterfaces } from '../index'
+import { effect } from 'alien-signals'
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
 import { createWidgetPlugin, createWidgetSystem, undocumented, WidgetSystemRuntimeDisposedError } from '../index'
 
@@ -680,6 +681,62 @@ describe('runtime.subscribeDisposal(): references', () => {
 		expect(unsubscribe)
 			.toBeTypeOf('function')
 	})
+})
+
+describe('runtime.dispose(): references', () => {
+	const gc = (globalThis as { gc?: () => void }).gc
+
+	/** Disposes a Runtime with a chain of `length` Properties above a State after `use`; its State value, held weakly. */
+	function disposeAfter(length: number, use: (top: any, states: any, value: object) => void): WeakRef<object> {
+		const value = { count: 1 }
+		const plugin = (createWidgetPlugin('Chain')
+			.description(undocumented) as any)
+			.interfaces()
+			.state((state: any) => state.value({ description: undocumented, default: () => value, validate: () => true }))
+			.properties((properties: any) => Array.from({ length })
+				.reduce((built: any, _, index) => built[`p${index}`]({
+					description: undocumented,
+					registerDeps: ({ dep }: any) => ({ below: index === 0 ? dep.self.state.get('value') : dep.self.properties.get(`p${index - 1}`) }),
+					compute: ({ deps }: any) => deps.below().value,
+				}), properties))
+			.done()
+		const system: any = createWidgetSystem({ plugins: [plugin] })
+		const runtime = system.createBlueprint({ id: 'root', type: 'Chain' })
+			.createRuntime()
+		const widget = runtime.getWidget('root')
+		use(widget.properties[`p${length - 1}`], widget.state, value)
+		runtime.dispose()
+		return new WeakRef(value)
+	}
+
+	it.skipIf(gc === undefined)
+		.each([['of one Property', 1], ['of a chain', 40]])('releases the values %s that something read', async (_, length) => {
+			const kept = [
+				disposeAfter(length, (top) => { top.get() }),
+				disposeAfter(length, (top) => { top.subscribe(() => {}) }),
+				disposeAfter(length, (top, states, value) => {
+					const unsubscribe = top.subscribe(() => {})
+					states.value.set({ count: 2 })
+					states.value.set(value)
+					unsubscribe()
+				}),
+				disposeAfter(length, (top) => {
+					effect(() => {
+						top.get()
+					})
+				}),
+				// The last one: a read of another Property could release what this one keeps.
+				disposeAfter(length, (top) => { top.subscribe(() => {}) }),
+			]
+			// One collection can leave something that the next one takes.
+			for (let index = 0; index < 5; index++) {
+				await new Promise<void>(resolve => setTimeout(resolve, 0))
+				gc!()
+			}
+
+			expect(kept.map(value => value.deref()))
+				.toEqual(kept.map(() => undefined))
+		})
 })
 
 describe('runtime.subscribeDisposal(): dispose() during a running Method', () => {

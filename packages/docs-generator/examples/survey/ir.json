@@ -331,10 +331,10 @@
 						"kind": "union",
 						"members": [
 							{
-								"kind": "null"
+								"kind": "number"
 							},
 							{
-								"kind": "number"
+								"kind": "null"
 							}
 						]
 					},

@@ -88,8 +88,11 @@ and exits with `1` when there is a problem:
   runtime and `plugin.docs` do not agree on;
 - `docs-conflict`: a named type documented two ways where one is needed: two type docs with one name, two descriptions
   of the type, or inline docs that differ for a recursive type or in State, Properties, Methods or Events (inline docs
-  that differ in a config, a reason's `details` or another type's docs are kept at their place, in a copy of the type);
-- `unused-doc`: a description no output can show;
+  that differ in a config, a reason's `details` or another type's docs are kept at their place, in a copy of the type).
+  Inline docs that say less than others, or than the type docs, in the same words do not differ from them; ones that say
+  more than the type docs do. The description of a list's `items` or a dictionary's `values` that are of one named type is
+  compared with the descriptions of that type instead. Two type docs with one name must be identical;
+- `unused-doc`: a description no output can show (of a `raw`, a `resolved` or a reason's `details` that is not one named type);
 - `no-docs`: the System was not imported (`--no-runtime`).
 
 Run it in CI next to your type check: a plugin whose prose has gaps fails the build before any generated output
@@ -142,12 +145,18 @@ export function describeWidget(type: string): string {
   plugin, its config, slots and Events, and the config schema. It is meant for an application that bundles the docs.
   Declare it with `@deviltea/widget-docs-generator/virtual-widget-docs-slim` instead (a project references one of the
   two declarations, since both type `virtual:widget-docs/*`).
-- **Dev, build and Vitest.** The plugin works in all three. In dev, an edit to a file a System's program read, or the
-  creation of a file one of its imports was looking for, invalidates that System's virtual module, and its importers
-  update.
+- **Dev, build and Vitest.** The plugin works in all three. In dev, an edit to an input file of a System (see **Cache**)
+  invalidates its virtual module, and its importers update. Deleting an input, or creating a file that
+  changes what an import finds, invalidates the module too, without an update: reload the page. So does moving the
+  directory of an input that is outside Vite's root. Inside it, restart the server when you put another directory in the
+  place of one in a single step: Vite's watcher does not notice that. With `ignored`, `usePolling` or `awaitWriteFinish`
+  in `server.watch`, an edit inside the root in the first moments after the docs were loaded can go unnoticed too: save the
+  file again.
+  Restart the server after an install: the lockfile and the installed state are only looked at when the module is loaded.
 - **Cache.** Generated docs are cached under `node_modules/.cache/widget-docs/`. A hit builds no TypeScript program and
-  imports nothing. The key covers the System's sources and everything else they read outside `node_modules`, the
-  tsconfig files, the lockfile and installed state, and the generator itself. Delete the directory to clear it;
+  imports nothing. The key covers the System's sources and every file they import or load outside `node_modules` (a linked
+  workspace package is outside), the tsconfig files, the lockfile and installed state, and the generator itself. It does not cover what a module reads when
+  it runs, such as a description from a text file or an environment variable. Delete the directory to clear it;
   `WIDGET_DOCS_CACHE=off` bypasses it.
 - **Regeneration.** After an edit, the dev server parses only the files whose text changed: it keeps the parsed
   files of the last program in memory (about 60 MB for a System like the fixture, TypeScript's libraries included), and a
@@ -200,7 +209,7 @@ export const exampleForPrompt = treeToFlat({ id: 'note', type: 'Note' })
 values that do not fit the declared shape pass through unchanged, so Core still reports them (where the shape is a
 dictionary, such a value is JSON text, so a wrong array is not read as entries). The flat form encodes a dictionary as a
 list of `{ key, value }` entries (as `{ "entries": [...] }` where the dictionary is one member of a union) and an untyped
-or recursive value as JSON text; the converters undo both. Two unions are the exceptions, listed under
+or recursive value as JSON text; the converters undo both. The exceptions, all in unions, are listed under
 [Known limits](#known-limits).
 
 ## Build-time API
@@ -286,16 +295,32 @@ wrote `widget-plugin-authoring`; it no longer does.
 
 - Named types with type arguments are expanded inline, not named, and two declarations with one name are told apart
   by a numeric suffix (`Foo`, `Foo2`). Give shared types distinct names.
+- Only the System's module and what it imports are read, not every file of the tsconfig. A global type that another file
+  declares is unknown there. `--check` then refuses the documentation of its fields, or the generator fails with
+  `Cannot read the plugin type and Interfaces of any` (as the type of a State value, or in a config). Refer to that file in the module
+  (`/// <reference path="./globals.d.ts" />`), or export the type and import it.
 - A recursive type without a name of its own (such as Core's `JsonValue`) is untyped in the full profile and JSON text
   in the flat form.
 - A tuple keeps only the union of its element types; the excerpt of an interface that `extends` another does not
-  include the base; a type nested deeper than 16 levels becomes untyped.
-- A union of a string member and an untyped or recursive member may not round-trip: an object of the second, written
-  as JSON text, decodes as the string when the string member comes first. Likewise an object type with an `entries`
-  key beside a dictionary in one union can take the dictionary's `{ "entries": [...] }`.
-- A union member is chosen by the value's JSON type, its keys and its literal discriminants, not by nested values, so
-  the flat form of a value that fits a later member only deeper down may not fit the LLM schema (it still converts
-  back unchanged).
+  include the base; a type nested deeper than 16 levels inside one named type becomes untyped.
+- In a union of a string and an untyped or recursive type, both are strings in the flat form. Text of a
+  JSON object or array that fits the other type is read as that value, also when the author meant a string. When the
+  string comes first, text of a number, a boolean or `null` stays a string; `treeToFlat` writes such a value as it is,
+  which converts back but does not fit the LLM schema. A type that is untyped as a whole takes the string in:
+  `string | JsonValue` is one untyped value, so there the text `5` is the number and a string is written as JSON text (`"5"` with its quotes).
+- An overloaded Method is described by its last overload only, the one whose parameters Core's types let you document.
+- In a union of two array types, or of two object types that no literal property tells apart, a value of one can have the
+  flat form of a value of the other when a dictionary or JSON text is involved: `[[]]` is `[{}]` of
+  `Record<string, string>[]` and `[[]]` of `string[][]`. The converters write such a value in another way when that
+  converts back (`["[]"]`, which does not fit the LLM schema). When no way does, it comes back as the value of the other
+  type, which is valid too: `{ labels: [] }` of `{ labels: Record<string, string> } | { labels: string | string[] }` comes
+  back as `{ labels: {} }`. Give the types a literal property that differs, or the keys different names.
+- Beside a dictionary, an object type whose `entries` is a list or a dictionary can have the flat form of the dictionary
+  (that of an empty one, for a list of anything but `{ key, value }` objects): `flatToTree` reads what a model writes for the
+  dictionary as that object, and `treeToFlat` writes the dictionary as it is, which does not fit the LLM schema. Rename the
+  key.
+- A value that fits no member of a union can look like the flat form of another member's value, and then comes back as
+  that one. So can a value of a member with an index signature, or of one of several dictionaries.
 - Method effects (State written, Events emitted) are not in the output: Core's inspection does not expose them.
 - Without the runtime (`--no-runtime`, `runtime: false`) there is no prose.
 

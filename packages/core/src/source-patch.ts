@@ -319,7 +319,12 @@ function rebuildObject(
 	if (action !== 'add' && !exists)
 		return failure('path-not-found')
 
-	const target = createContainer(container, isArray && arrayIndex !== null ? action === 'add' ? 1 : -1 : 0)
+	// Adding a member that is there replaces it (RFC 6902). Its old descriptor must not be copied first: that of a frozen
+	// object cannot be redefined.
+	const isReplacement = action === 'replace' || (action === 'add' && exists && arrayIndex === null)
+	// Exact for a replacement too: a hole at the end is no entry, so nothing below would restore the length.
+	const lengthDelta = arrayIndex === null || action === 'replace' ? 0 : action === 'add' ? 1 : -1
+	const target = createContainer(container, lengthDelta)
 	if (!target.ok)
 		return target
 
@@ -334,7 +339,7 @@ function rebuildObject(
 			continue
 		if (action === 'remove' && entryKey === effectiveKey)
 			continue
-		if (action === 'replace' && entryKey === effectiveKey) {
+		if (isReplacement && entryKey === effectiveKey) {
 			// Keep the member where it is: a replaced member, and every ancestor
 			// that `modifyAt` rebuilds with a replace, stays in its position.
 			const result = define(target.value, entryKey, replacement)
@@ -359,7 +364,7 @@ function rebuildObject(
 			return result
 	}
 
-	if (action === 'add') {
+	if (action === 'add' && !isReplacement) {
 		const result = define(target.value, isArray && arrayIndex !== null ? String(arrayIndex) : effectiveKey, replacement)
 		if (!result.ok)
 			return result
@@ -473,7 +478,8 @@ function copyValue(value: unknown, canonicalizeNegativeZero = false): PatchResul
 }
 
 function structurallyEqual(left: unknown, right: unknown): boolean {
-	const matched = new WeakMap<object, object>()
+	// The pairs compared so far. One that comes up again is equal or being compared: a difference ends the comparison.
+	const compared = new WeakMap<object, WeakSet<object>>()
 
 	function equal(currentLeft: unknown, currentRight: unknown, depth: number): boolean {
 		if (sameValueZero(currentLeft, currentRight))
@@ -486,14 +492,17 @@ function structurallyEqual(left: unknown, right: unknown): boolean {
 			return false
 		if (leftKind.value === 'opaque' || rightKind.value === 'opaque')
 			return false
-		// Only shared (identical) subtrees can legitimately be this deep; never recurse past the bound.
-		if (depth > MAX_JSON_DEPTH)
+		// A patch makes new containers along its path, and below that the operand's: what is deeper is shared (identical).
+		if (depth > MAX_PATH_SEGMENTS + MAX_JSON_DEPTH)
 			return false
 
-		const previous = matched.get(currentLeft)
-		if (previous !== undefined)
-			return previous === currentRight
-		matched.set(currentLeft, currentRight)
+		const partners = compared.get(currentLeft)
+		if (partners === undefined)
+			compared.set(currentLeft, new WeakSet([currentRight]))
+		else if (partners.has(currentRight))
+			return true
+		else
+			partners.add(currentRight)
 
 		try {
 			// Compare JSON-domain kinds, never prototypes: a plain object and a null-prototype object with the

@@ -8,11 +8,17 @@
 import { computed, effect, setActiveSub, signal } from 'alien-signals'
 import { describe, expect, it } from 'vitest'
 
-interface Link { readonly dep: object, readonly nextDep: Link | undefined }
-interface ComputedNode { deps: Link | undefined, depsTail: Link | undefined, flags: number }
+interface Link { readonly dep: object, readonly nextDep: Link | undefined, readonly sub: object, readonly nextSub: Link | undefined, readonly version: number }
+interface ComputedNode { deps: Link | undefined, depsTail: Link | undefined, flags: number, readonly subs?: Link, readonly value?: unknown }
 
 /** alien-signals@3.2.1 `ReactiveFlags.Dirty`. */
 const DIRTY = 16
+
+/** alien-signals@3.2.1 `ReactiveFlags.Pending`. */
+const PENDING = 32
+
+/** alien-signals@3.2.1 `ReactiveFlags.Recursed`. */
+const RECURSED = 8
 
 function lastLink(node: ComputedNode): Link | undefined {
 	let link = node.depsTail ?? node.deps
@@ -167,5 +173,35 @@ describe('alien-signals internals Core relies on (ALIEN-SIGNALS COUPLING in prop
 		expect(readerHolder.node!.deps!.dep)
 			.not
 			.toBe(undefined)
+	})
+
+	it('6: passes a write through a computed that an effect made stale by writing twice only when that is `Recursed`', () => {
+		const reachedBy = (mark: boolean): number => {
+			const source = signal(0)
+			const holder: { node: ComputedNode | null } = { node: null }
+			const reader = computed(function (this: ComputedNode) {
+				holder.node = this
+				return source()
+			})
+			let runs = 0
+			effect(() => {
+				reader()
+				if (++runs === 1) {
+					source(1)
+					source(2)
+				}
+			})
+			expect(runs)
+				.toBe(1)
+			expect(holder.node!.flags & (PENDING | RECURSED))
+				.toBe(PENDING)
+			if (mark)
+				holder.node!.flags |= RECURSED
+			source(3)
+			return runs
+		}
+
+		expect([reachedBy(false), reachedBy(true)])
+			.toEqual([1, 2])
 	})
 })

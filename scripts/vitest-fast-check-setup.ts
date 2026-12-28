@@ -7,12 +7,17 @@
  * - `FC_NUM_RUNS`: runs per property, a positive integer (fast-check's default, 100, when unset). A property sets no
  *   `numRuns` of its own, so this scales all of them.
  *
+ * The timeout of a test is 20 s for the default 100 runs, not Vitest's 5 s: a property that takes one second alone can take
+ * more than five on a busy machine with coverage on. It grows with `FC_NUM_RUNS`: a property that takes its time a thousand times over must not end as a
+ * timeout, which prints no seed. A test that sets a timeout of its own keeps it.
+ *
  * A failure prints its `seed` and `path`. Replay it with the same `FC_SEED` and `FC_NUM_RUNS` as the run that found it:
  * the runs of one seed are the same for any `FC_NUM_RUNS`, so a failure past the 100th run needs the larger count. Or
  * pass `{ seed, path, endOnFailure: true }` to that one `fc.assert`.
  */
 import process from 'node:process'
 import * as fc from 'fast-check'
+import { vi } from 'vitest'
 
 const DEFAULT_SEED = 20261224
 
@@ -24,9 +29,13 @@ function integerOf(name: string, text: string, expected: string, minimum = Numbe
 }
 
 const seed = process.env.FC_SEED
-const numRuns = process.env.FC_NUM_RUNS
+const numRuns = process.env.FC_NUM_RUNS === undefined ? undefined : integerOf('FC_NUM_RUNS', process.env.FC_NUM_RUNS, 'a positive integer', 1)
 
 fc.configureGlobal({
 	...(seed === 'random' ? {} : { seed: seed === undefined ? DEFAULT_SEED : integerOf('FC_SEED', seed, 'an integer or `random`') }),
-	...(numRuns === undefined ? {} : { numRuns: integerOf('FC_NUM_RUNS', numRuns, 'a positive integer', 1) }),
+	...(numRuns === undefined ? {} : { numRuns }),
 })
+
+/** For fast-check's default of 100 runs. */
+const DEFAULT_TIMEOUT = 20_000
+vi.setConfig({ testTimeout: DEFAULT_TIMEOUT * Math.max(numRuns ?? 100, 100) / 100 })

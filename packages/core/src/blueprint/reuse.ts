@@ -1,25 +1,27 @@
 /**
- * Reuse of `registerDeps` results across the compiles of one `WidgetDocument` (Discussion #12, "`registerDeps`
- * may be reused across Blueprints (incremental compile)"): a member's earlier result is reused when its plugin,
- * its node's resolved config and every fact the call read are unchanged.
+ * Reuse of the `registerDeps` results of Properties and Methods across the compiles of one `WidgetDocument` (Discussion
+ * #12, "`registerDeps` may be reused across Blueprints (incremental compile)"): a member's earlier result is reused when
+ * its plugin, its node's resolved config and every fact the call read are unchanged. A watcher's is not: its `on` needs
+ * the expressions themselves, in containers it may edit, and copying them takes longer than the call.
  *
  * What a call can read, and how each is recorded:
  *
  * - Its own node through `widget`, `slot` and `config`, and every node of that node's subtree through the facade's
  *   `source` and `slots`. A facade's content is a function of the node's source subtree and the System (`resolve`
- *   is pure normalization), so the record keys on the node's source object. A `SourcePatch` is copy-on-write: an
+ *   is pure normalization) but for `validate`, which nothing requires to be pure (it may ask a registry the host fills
+ *   later) and which decides whether a config is resolved or replaced by `null`. So the record keys on the node's
+ *   source object, and a compile in which a config of an unchanged source has another outcome reuses nothing
+ *   ({@link configsHold}). A `SourcePatch` is copy-on-write: an
  *   unchanged subtree keeps its object, and a changed one gets a new object on every node of its path to the root.
  * - What `blueprint` answers: `getWidget`, `getParent` and `getLocation` reach nodes outside the subtree, so each
  *   answer is a recorded fact, its nodes named by their source objects. `root` is the whole tree, whose object every
  *   committed patch replaces, so a call that reads it is never reused. `getChildren` and `getChildrenAt` answer from
  *   the subtree of their argument, which the call already reached through a recorded fact.
  *
- * A result is kept only when it is data: a refinement (`validate`), or an accessor of a watcher's result (whose raw
- * result is kept for `on`), is code the call left behind, which can read the context after the call, where nothing
- * records it, and which keeps the compile it came from alive (and through its reused results every compile before
- * it). A Property's or Method's result is kept as the compiled tree, which its getters were read into while the call
- * was recorded. A Proxy can pass for data; it keeps at most one earlier compile per watcher alive, since a watcher's
- * raw result is kept only in the records, never in a Blueprint.
+ * A result is kept only when it is data: a refinement (`validate`) is code the call left behind, which can read the
+ * context after the call, where nothing records it, and which keeps the compile it came from alive (and through its
+ * reused results every compile before it). It is kept as the compiled tree, which its getters were read into while the
+ * call was recorded.
  *
  * Source objects name nodes only while each node has its own object and its facade does not depend on its
  * position, so a compile in which a source object stands for two nodes, repeats an ancestor or is cut off by
@@ -31,7 +33,6 @@
 import type { InternalNodeId } from '../internal/contract'
 import type { WidgetId } from '../types'
 import type { WorkingNode } from './recovery'
-import { isDepExpression, readDepExpression } from '../dep'
 import { MAX_JSON_DEPTH } from '../json'
 
 export const FACT_WIDGET = 1
@@ -45,15 +46,22 @@ export const FACT_LOCATION = 3
 export type CallFacts = unknown[]
 
 /**
- * The records of one node, by member slot: the plugin's Properties, then its Methods, then its watchers, each in
- * declaration order. `facts[slot]` is `undefined` when the member has no record, and `null` when its call read
- * nothing through `blueprint`. `results[slot]` is the compiled dependency tree of a Property or Method, which the
- * Blueprint holds anyway and which keeps the shape and every leaf's reference and refinements, and what `registerDeps`
- * returned for a watcher, whose `on` picks from those very expressions.
+ * How many slots of {@link CallFacts} one call may fill; a call that reads more is not reused. A call that looks at
+ * every widget of the document would otherwise keep a list as long as the document, for each of its members.
+ */
+const MAX_FACT_SLOTS = 300
+
+/**
+ * The records of one node, by member slot: the plugin's Properties, then its Methods, each in declaration order.
+ * `facts[slot]` is `undefined` when the member has no record, and `null` when its call read nothing through `blueprint`.
+ * `results[slot]` is the member's compiled dependency tree, which the Blueprint holds anyway and which keeps the shape
+ * and every leaf's reference and refinements.
  */
 export interface NodeRecord {
 	/** The node of this source object in the compile that made the record. */
 	readonly nodeId: InternalNodeId
+	/** Its raw config where `validate` accepted it, else `null`. */
+	readonly rawConfig: unknown
 	readonly results: unknown[]
 	readonly facts: (CallFacts | null | undefined)[]
 }
@@ -78,40 +86,27 @@ export function indexNodesBySource(nodes: readonly WorkingNode[]): ReuseRecords 
 			continue
 		if (bySource.has(source))
 			return null
-		bySource.set(source, { nodeId: node.nodeId, results: [], facts: [] })
+		bySource.set(source, { nodeId: node.nodeId, rawConfig: node.rawConfig, results: [], facts: [] })
 	}
 	return bySource
 }
 
 /**
- * Whether a watcher's `registerDeps` result is data (see the comment at the top): its expressions carry no refinement,
- * and every container around them is a plain object or array of data properties. A Proxy trap that throws makes it
- * no data, so that the check never fails a compile that would succeed from scratch.
+ * Whether `validate` accepts and rejects the configs of the nodes both compiles have as it did in the previous one, and
+ * the source objects of an unchanged node's children are the same too. They are not for a Proxy that wraps what it
+ * answers in a new object each time: what `validate` said about those children cannot be compared.
  */
-export function isPlainResult(value: unknown): boolean {
-	try {
-		return isData(value)
-	}
-	catch {
-		return false
-	}
-}
-
-function isData(value: unknown): boolean {
-	if (isDepExpression(value))
-		return readDepExpression(value).refinements.length === 0
-	if (value === null || typeof value !== 'object')
-		return false
-	const prototype = Object.getPrototypeOf(value)
-	const isArray = Array.isArray(value)
-	if (prototype !== (isArray ? Array.prototype : Object.prototype) && prototype !== null)
-		return false
-	for (const key of Reflect.ownKeys(value)) {
-		if (isArray && key === 'length')
-			continue
-		const descriptor = Object.getOwnPropertyDescriptor(value, key)!
-		if (!('value' in descriptor) || !isData(descriptor.value))
+export function configsHold(previous: ReuseRecords, next: ReuseRecords, nodes: readonly WorkingNode[]): boolean {
+	for (const [source, record] of next) {
+		const earlier = previous.get(source)
+		if (earlier === undefined) {
+			const { parentNodeId } = nodes[record.nodeId]!
+			if (parentNodeId !== null && previous.has(nodes[parentNodeId]!.source as object))
+				return false
+		}
+		else if (!Object.is(earlier.rawConfig, record.rawConfig)) {
 			return false
+		}
 	}
 	return true
 }
@@ -181,8 +176,23 @@ export interface FactRecorder {
 	active: boolean
 	/** Its reads, allocated by the first one. */
 	list: CallFacts | null
-	/** Set when the call named a node by a value that is not an object: its result cannot be reused. */
+	/**
+	 * Set when the result of the call cannot be reused: it named a node by a value that is not an object, or read more
+	 * than {@link MAX_FACT_SLOTS} allows. Nothing is recorded from then on.
+	 */
 	unreusable: boolean
+}
+
+/** The list for the next read of the call in progress, or `null` when it is not to be recorded. */
+function openList(recorder: FactRecorder): CallFacts | null {
+	if (!recorder.active || recorder.unreusable)
+		return null
+	const list = recorder.list ??= []
+	if (list.length < MAX_FACT_SLOTS)
+		return list
+	recorder.unreusable = true
+	recorder.list = null
+	return null
 }
 
 /** `root`: see the comment at the top. */
@@ -192,9 +202,9 @@ export function recordRoot(recorder: FactRecorder): void {
 }
 
 export function recordWidget(recorder: FactRecorder, id: unknown, result: WorkingNode | null): void {
-	if (!recorder.active)
+	const list = openList(recorder)
+	if (list === null)
 		return
-	const list = recorder.list ??= []
 	if (typeof id !== 'string' || (result !== null && !isObject(result.source)))
 		recorder.unreusable = true
 	else
@@ -202,9 +212,9 @@ export function recordWidget(recorder: FactRecorder, id: unknown, result: Workin
 }
 
 export function recordParent(recorder: FactRecorder, node: WorkingNode, parent: WorkingNode | null): void {
-	if (!recorder.active)
+	const list = openList(recorder)
+	if (list === null)
 		return
-	const list = recorder.list ??= []
 	if (!isObject(node.source))
 		recorder.unreusable = true
 	else
@@ -212,9 +222,9 @@ export function recordParent(recorder: FactRecorder, node: WorkingNode, parent: 
 }
 
 export function recordLocation(recorder: FactRecorder, node: WorkingNode, parent: WorkingNode | null): void {
-	if (!recorder.active)
+	const list = openList(recorder)
+	if (list === null)
 		return
-	const list = recorder.list ??= []
 	if (!isObject(node.source)) {
 		recorder.unreusable = true
 		return

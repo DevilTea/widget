@@ -584,6 +584,66 @@ describe('a read nested in an evaluation (a Method a compute invokes reads a Pro
 	})
 })
 
+describe('a compute that reads many Properties through Methods', () => {
+	it('takes time that grows with the number of Properties below them, not with that times how many it reads', () => {
+		const count = 3_000
+		const width = 60_000
+		const names = (prefix: string, length: number): string[] => Array.from({ length }, (_, index) => `${prefix}${index}`)
+		const plugin = (createWidgetPlugin('wide')
+			.description(undocumented)
+			.interfaces<any>() as any)
+			.state((builder: any) => ['input', ...names('s', count)].reduce((chain, name) => chain[name]({ description: undocumented, validate: () => true, default: () => 0 }), builder))
+			.properties((builder: any) => {
+				const input = ({ dep }: any): unknown => ({ input: dep.self.state.get('input') })
+				const wide = names('w', width)
+					.reduce((chain, name) => chain[name]({
+						description: undocumented,
+						registerDeps: input,
+						compute: ({ deps }: any) => deps.input().value,
+					}), builder)
+				const sum = wide.sum({
+					description: undocumented,
+					registerDeps: ({ dep }: any) => names('w', width)
+						.map(name => dep.self.properties.get(name)),
+					compute: ({ deps }: any) => deps.reduce((total: number, read: any) => total + read().value, 0),
+				})
+				// Each reads the sum for the first value of its State only, so nothing evaluates that again later.
+				return names('p', count)
+					.reduce((chain, name, index) => chain[name]({
+						description: undocumented,
+						registerDeps: ({ dep }: any) => ({ state: dep.self.state.get(`s${index}`), sum: dep.self.properties.get('sum') }),
+						compute: ({ deps }: any) => deps.state().value === 0 ? deps.sum().value : 1,
+					}), sum)
+					.all({
+						description: undocumented,
+						registerDeps: ({ dep }: any) => names('m', count)
+							.map(name => dep.self.methods.invoke(name)),
+						compute: ({ deps }: any) => deps.reduce((total: number, read: any) => total + read().value, 0),
+					})
+			})
+			.methods((builder: any) => names('m', count)
+				.reduce((chain, name, index) => chain[name]({
+					description: undocumented,
+					returns: undocumented,
+					validateArgs: () => true,
+					registerDeps: ({ dep }: any) => ({ property: dep.self.properties.get(`p${index}`) }),
+					execute: ({ deps }: any) => deps.property().value,
+				}), builder))
+			.done()
+		const blueprint = createWidgetSystem({ plugins: [plugin] })
+			.createBlueprint({ id: 'wide', type: 'wide' })
+		if (blueprint.status !== 'valid')
+			throw new Error('The Blueprint is invalid.')
+		const runtime = blueprint.createRuntime()
+		const { all } = (runtime.getWidget('wide') as any).properties
+		expect(all.get())
+			.toEqual({ ok: true, value: 0 })
+		runtime.loadState({ wide: Object.fromEntries(['input', ...names('s', count)].map(name => [name, 1])) } as any)
+		expect(all.get())
+			.toEqual({ ok: true, value: count })
+	})
+})
+
 describe('a re-evaluation that first reads a newly opened, cold and deep dependency', () => {
 	it('keeps the dependencies it reads after it: nothing is torn down and evaluated again', () => {
 		// n61 reads n60 (which only it reads) after its gated predecessor n59, the head of a cold 60-link chain.

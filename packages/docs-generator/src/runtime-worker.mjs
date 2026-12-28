@@ -18,9 +18,10 @@
  */
 
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parentPort, workerData } from 'node:worker_threads'
 import { register } from 'tsx/esm/api'
 
@@ -37,7 +38,12 @@ async function run({ modulePath, exportName, tsconfig, paths, compile }) {
 			tsconfigOption = join(temporary, 'tsconfig.json')
 			writeFileSync(tsconfigOption, JSON.stringify({ ...(tsconfig === undefined ? {} : { extends: tsconfig }), compilerOptions: { paths: relativePaths } }))
 		}
-		const api = register({ namespace: 'widget-docs', ...(tsconfigOption === undefined ? {} : { tsconfig: tsconfigOption }) })
+		const loaded = new Set()
+		const onImport = (url) => {
+			if (url.startsWith('file:'))
+				loaded.add(fileURLToPath(url))
+		}
+		const api = register({ namespace: 'widget-docs', onImport, ...(tsconfigOption === undefined ? {} : { tsconfig: tsconfigOption }) })
 		const moduleUrl = pathToFileURL(modulePath).href
 		const module = await api.import(moduleUrl, import.meta.url)
 		const system = module[exportName]
@@ -52,7 +58,12 @@ async function run({ modulePath, exportName, tsconfig, paths, compile }) {
 		const { collectRuntimeFacts } = existsSync(built)
 			? await import(built.href)
 			: await api.import(new URL('./runtime-facts.ts', import.meta.url).href, import.meta.url)
-		return { facts: collectRuntimeFacts(system, inspectPlugin) }
+		const facts = collectRuntimeFacts(system, inspectPlugin)
+		// Before Node 22.22.3 and 24.11.1 tsx reports what it loaded over a message port, whose last messages can come after
+		// the import; the answer to this comes after them.
+		await api.unregister()
+		// tsx does not report what a CommonJS module requires.
+		return { facts: { ...facts, files: [...new Set([...loaded, ...Object.keys(createRequire(import.meta.url).cache)])] } }
 	}
 	finally {
 		if (temporary !== undefined)

@@ -17,7 +17,7 @@
  */
 
 import type { Doc, NamedType, PluginIr, Shape, SlotIr, SystemIr } from './ir'
-import { recursiveTypeNames, resolveShape, UNION_ENTRIES_KEY } from './encoding'
+import { addTypeNames, recursiveTypeNames, resolveShape, UNION_ENTRIES_KEY } from './encoding'
 
 export { recursiveTypeNames }
 
@@ -97,6 +97,11 @@ function literalEnum(members: readonly Shape[]): (string | number | boolean)[] |
 	return values
 }
 
+/** Whether an array shape is the empty tuple `[]`: no value fits its items, and a schema cannot say so in an `anyOf` or an `enum` without entries. */
+function isEmptyTuple(shape: Extract<Shape, { kind: 'array' }>): boolean {
+	return shape.items.kind === 'union' && shape.items.members.length === 0
+}
+
 function jsonTypeOf(value: string | number | boolean): string {
 	return typeof value === 'string' ? 'string' : typeof value === 'number' ? 'number' : 'boolean'
 }
@@ -140,7 +145,9 @@ function createFullShapeEmitter(ir: SystemIr, ref: (prefix: string, name: string
 			case 'literal':
 				return { const: shape.value }
 			case 'array':
-				return { type: 'array', items: withDoc(fullShape(shape.items), shape.itemsDoc) }
+				return isEmptyTuple(shape)
+					? { type: 'array', maxItems: 0 }
+					: { type: 'array', items: withDoc(fullShape(shape.items), shape.itemsDoc) }
 			case 'record':
 				return { type: 'object', additionalProperties: withDoc(fullShape(shape.value), shape.valuesDoc) }
 			case 'ref':
@@ -183,45 +190,43 @@ export function copiedTypesOf(ir: SystemIr, shape: Shape): string[] {
 		const copied = copiedTypeOf(ir, node)
 		if (copied !== undefined)
 			names.add(copied.name)
-		if (node.kind === 'array')
-			visit(node.items)
-		else if (node.kind === 'record')
-			visit(node.value)
-		else if (node.kind === 'union')
-			node.members.forEach(visit)
-		else if (node.kind === 'object')
-			[...node.properties.map(property => property.shape), ...(node.additional === undefined ? [] : [node.additional])].forEach(visit)
+		partsOf(node)
+			.forEach(visit)
 	}
 	visit(shape)
 	return [...names]
 }
 
-/** The named types `shape` mentions, transitively, in a stable order. */
+/** The shapes directly inside `shape`, in the order they are written. */
+function partsOf(shape: Shape): Shape[] {
+	switch (shape.kind) {
+		case 'array':
+			return [shape.items]
+		case 'record':
+			return [shape.value]
+		case 'union':
+			return [...shape.members]
+		case 'object':
+			return [...shape.properties.map(property => property.shape), ...(shape.additional === undefined ? [] : [shape.additional])]
+		default:
+			return []
+	}
+}
+
+/** The named types `shape` mentions, transitively, in a stable order: that of a depth-first walk, without its recursion. */
 export function namedTypesOf(ir: SystemIr, shape: Shape): string[] {
 	const seen = new Set<string>()
-	const visit = (node: Shape): void => {
-		if (node.kind === 'ref') {
-			if (seen.has(node.name) || ir.types[node.name] === undefined)
-				return
+	const waiting = [shape]
+	for (let node = waiting.pop(); node !== undefined; node = waiting.pop()) {
+		if (node.kind !== 'ref') {
+			waiting.push(...partsOf(node)
+				.reverse())
+		}
+		else if (!seen.has(node.name) && ir.types[node.name] !== undefined) {
 			seen.add(node.name)
-			visit(ir.types[node.name]!.shape)
-		}
-		else if (node.kind === 'array') {
-			visit(node.items)
-		}
-		else if (node.kind === 'record') {
-			visit(node.value)
-		}
-		else if (node.kind === 'union') {
-			node.members.forEach(visit)
-		}
-		else if (node.kind === 'object') {
-			node.properties.forEach(property => visit(property.shape))
-			if (node.additional !== undefined)
-				visit(node.additional)
+			waiting.push(ir.types[node.name]!.shape)
 		}
 	}
-	visit(shape)
 	return [...seen]
 }
 
@@ -325,7 +330,10 @@ export function emitLlmSchema(ir: SystemIr): JsonSchema {
 			case 'literal':
 				return { type: jsonTypeOf(shape.value), const: shape.value }
 			case 'array':
-				return { type: 'array', items: withDoc(llmShape(shape.items), shape.itemsDoc) }
+				// The profile has no `maxItems`, and wants a type for the items.
+				return isEmptyTuple(shape)
+					? { type: 'array', items: { type: 'string' }, description: 'Always the empty list: [].' }
+					: { type: 'array', items: withDoc(llmShape(shape.items), shape.itemsDoc) }
 			case 'record':
 				return {
 					type: 'array',
@@ -422,34 +430,18 @@ export function emitLlmSchema(ir: SystemIr): JsonSchema {
 	}
 
 	const authored = new Set<string>()
-	const reach = (shape: Shape): void => {
-		if (shape.kind === 'ref') {
-			if (authored.has(shape.name) || recursive.has(shape.name) || ir.types[shape.name] === undefined)
-				return
-			authored.add(shape.name)
-			reach(ir.types[shape.name]!.shape)
-		}
-		else if (shape.kind === 'array') {
-			reach(shape.items)
-		}
-		else if (shape.kind === 'record') {
-			reach(shape.value)
-		}
-		else if (shape.kind === 'union') {
-			shape.members.forEach(reach)
-		}
-		else if (shape.kind === 'object') {
-			shape.properties.forEach(property => reach(property.shape))
-			if (shape.additional !== undefined)
-				reach(shape.additional)
-		}
-	}
 	for (const plugin of ir.plugins) {
 		if (plugin.config !== null)
-			reach(plugin.config.rawShape)
+			addTypeNames(plugin.config.rawShape, authored)
+	}
+	// Grows while it is walked.
+	for (const name of authored) {
+		const type = recursive.has(name) ? undefined : ir.types[name]
+		if (type !== undefined)
+			addTypeNames(type.shape, authored)
 	}
 	for (const [name, type] of Object.entries(ir.types)) {
-		if (authored.has(name))
+		if (authored.has(name) && !recursive.has(name))
 			defs[key('type', name)] = describe(llmShape(type.shape), describeDoc(type.doc))
 	}
 	return {

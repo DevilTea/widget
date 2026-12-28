@@ -501,6 +501,41 @@ describe('dependency diagnostic codes do not depend on message text', () => {
 	})
 })
 
+describe('a dependency that is refined more than once', () => {
+	it.each([[false, true, [1]], [true, false, [1, 2]], [true, true, [1, 2]]])('asks the refinements in order until one rejects (%s, %s)', (isFirst, isSecond, expected) => {
+		const asked: number[] = []
+		const plugin = createWidgetPlugin('refined')
+			.description(undocumented)
+			.interfaces<{ state: { count: number }, properties: { isRead: boolean } }>()
+			.state(state => state.count({ description: undocumented, validate: (input): input is number => typeof input === 'number', default: () => 1 }))
+			.properties(properties => properties.isRead({
+				description: undocumented,
+				registerDeps: ({ dep }) => ({
+					count: dep.self.state.get('count')
+						.validate((_value): _value is number => {
+							asked.push(1)
+							return isFirst
+						})
+						.validate((_value): _value is number => {
+							asked.push(2)
+							return isSecond
+						}),
+				}),
+				compute: ({ deps }) => deps.count().ok,
+			}))
+			.done()
+		const blueprint = createWidgetSystem({ plugins: [plugin] })
+			.createBlueprint({ id: 'root', type: 'refined' })
+		if (blueprint.status !== 'valid')
+			throw new Error('Expected a valid Blueprint.')
+		expect(blueprint.createRuntime()
+			.getWidget('root')!.properties.isRead.get().ok)
+			.toBe(isFirst && isSecond)
+		expect(asked)
+			.toEqual(expected)
+	})
+})
+
 describe('dependency expression shape', () => {
 	interface ShapeInterfaces {
 		state: {
@@ -514,7 +549,7 @@ describe('dependency expression shape', () => {
 		}
 	}
 
-	it('exposes `validate` only on readable expressions, string keys before the brand, and chains refinements', () => {
+	it('exposes `validate` only on readable expressions, string keys before the brand, and leaves the refined one as it was', () => {
 		const seen: { readable: object, refined: object, writable: object }[] = []
 		const shapePlugin = createWidgetPlugin('shape')
 			.description(undocumented)

@@ -343,18 +343,15 @@ export function readDepExpression(expression: AnyDepExpression): DepExpressionIn
 	return expression[depExpressionBrand] as unknown as DepExpressionInternals
 }
 
-function createDepExpression(internals: DepExpressionInternals, readable: boolean): AnyDepExpression {
+const NO_REFINEMENTS: readonly DependencyRefinement[] = []
+
+function createDepExpression(reference: BlueprintDependencyReference, refinements: readonly DependencyRefinement[], readable: boolean): AnyDepExpression {
+	const internals: DepExpressionInternals = { reference, refinements }
 	// The computed brand key goes after `validate`: V8's interpreter builds a literal whose first key is
 	// computed one property at a time. `Reflect.ownKeys` order is unaffected (string keys precede symbols).
 	const expression = readable
 		? {
-				validate: (refinement: DependencyRefinement) => createDepExpression(
-					{
-						reference: internals.reference,
-						refinements: [...internals.refinements, refinement],
-					},
-					true,
-				),
+				validate: (refinement: DependencyRefinement) => createDepExpression(reference, [...refinements, refinement], true),
 				[depExpressionBrand]: internals,
 			}
 		: { [depExpressionBrand]: internals }
@@ -363,10 +360,7 @@ function createDepExpression(internals: DepExpressionInternals, readable: boolea
 }
 
 function createTargetOperations(target: BlueprintDependencyTarget): unknown {
-	const leaf = (operation: BlueprintDependencyOperation, readable: boolean): AnyDepExpression => createDepExpression(
-		{ reference: { target, operation }, refinements: [] },
-		readable,
-	)
+	const leaf = (operation: BlueprintDependencyOperation, readable: boolean): AnyDepExpression => createDepExpression({ target, operation }, NO_REFINEMENTS, readable)
 
 	return {
 		state: {

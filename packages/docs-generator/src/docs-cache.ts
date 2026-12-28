@@ -19,9 +19,13 @@
  * not exist yet, a `paths` alias to nothing) is not cached: creating the file changes no hashed input. Its result lists
  * the locations TypeScript looked at (`missing`), and the Vite plugin watches them.
  *
+ * A file created where TypeScript looked before it found an import (`./config` resolved to `config/index.ts`, then
+ * `config.ts` is created) changes what the import resolves to and no hashed input either: the manifest lists these
+ * locations (`absent`), and a file at one of them is a miss.
+ *
  * Layout under `cacheDir` (by default `node_modules/.cache/widget-docs`):
- * - `<name>.manifest.json`: `{ key, fixed, files }`, the input file list of the last generation of System `<name>`.
- *   A hit is "hash the listed files, compare with `key`": no program is built to find the inputs.
+ * - `<name>.manifest.json`: `{ key, fixed, files, absent, typeRoots }`, the inputs of the last generation of System `<name>`.
+ *   A hit is "no file at an `absent` location; hash the listed files, compare with `key`": no program is built to find the inputs.
  * - `<key>.json`: `{ key, docs, check }`: the docs and the `--check` result, so a hit reports the same problems.
  * Both are written atomically (temporary file and rename). An unreadable, corrupt or mismatching entry or manifest
  * is a miss: the System is generated again and both files are rewritten. Delete the directory to clear the cache.
@@ -31,20 +35,22 @@
  * variable `WIDGET_DOCS_CACHE=off` bypasses the cache entirely: nothing is read from or written to it.
  */
 
+import type { Stats } from 'node:fs'
 import type { CheckResult } from './check'
 import type { WidgetDocs } from './docs-types'
+import type { ProgramConfig } from './extract'
 import type { RuntimeFacts } from './ir'
 import type { RuntimeImportOptions } from './runtime-facts'
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { checkIr } from './check'
 import { emitDocs } from './docs'
 import { WIDGET_DOCS_VERSION } from './docs-types'
-import { createExtractionProgramWith, createSourceFileCache, extractIrFromProgram, readProgramConfig } from './extract'
+import { createExtractionProgramWith, createSourceFileCache, extractIrFromProgram, readProgramConfigWith } from './extract'
 import { importRuntimeFacts } from './runtime-facts'
 
 /** One System to document. Paths are absolute. */
@@ -89,6 +95,11 @@ export interface DocsResult {
 	 * of them changes the program. Such a result is never cached. Empty on a hit.
 	 */
 	missing: string[]
+	/**
+	 * Where TypeScript looked outside `node_modules` before it found an import it did resolve: a file created there takes
+	 * the place of the one it found.
+	 */
+	absent: string[]
 	key: string
 	/** `true` when the result came from the cache, with no program built. */
 	hit: boolean
@@ -96,10 +107,16 @@ export interface DocsResult {
 	check: CheckResult
 }
 
+/** How often docs are generated in one load, again when an input changed meanwhile; the last result is served without being cached. */
+const MAX_ATTEMPTS = 3
+
 interface Manifest {
 	key: string
 	fixed: string
 	files: string[]
+	absent: string[]
+	/** See {@link searchedTypeRoots}. */
+	typeRoots: string[]
 }
 
 const NAME = /^[\w.-]+$/
@@ -237,38 +254,215 @@ function nearestPackageJson(file: string, known: Map<string, string | null>): st
 	return found
 }
 
+/** `undefined` when there is nothing at `path`: Node 22.14 throws ENOTDIR for a path below a file, in spite of the option. */
+function statOf(path: string): Stats | undefined {
+	try {
+		return statSync(path, { throwIfNoEntry: false })
+	}
+	catch {
+		return undefined
+	}
+}
+
+function isFile(path: string): boolean {
+	return statOf(path)
+		?.isFile() === true
+}
+
+function isManifest(path: string): boolean {
+	return basename(path) === 'package.json'
+}
+
 /**
- * The locations TypeScript looked at for the imports of the program's non-`node_modules` files that it could not
- * resolve, outside `node_modules`. An unresolved bare import that only looked under `node_modules` is not listed: an
- * install that adds the package changes the lockfile or the installed state.
+ * `locations` without those under `node_modules`, where a package that is only linked there (a workspace package) is
+ * where it really is: it is built and edited without an install. `links` caches the real path of each package.
  */
-export function unresolvedImportLocations(program: ts.Program, compilerOptions: ts.CompilerOptions): string[] {
+function outsideNodeModules(locations: readonly string[] = [], links: Map<string, string | null>): string[] {
+	return locations.map(location => resolve(location))
+		.flatMap((location) => {
+			if (!isNodeModules(location))
+				return [location]
+			const inPackage = [...location.matchAll(/[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]+/g)].at(-1)
+			if (inPackage === undefined)
+				return []
+			const linked = location.slice(0, inPackage.index + inPackage[0].length)
+			let real = links.get(linked)
+			if (real === undefined) {
+				try {
+					real = realpathSync(linked)
+				}
+				catch {
+					real = null
+				}
+				links.set(linked, real)
+			}
+			return real === null || isNodeModules(real) ? [] : [real + location.slice(linked.length)]
+		})
+}
+
+/**
+ * The first file that one of `names` stands for, each a path as an import writes it, also with a query (`./text.md?raw`),
+ * or a location where TypeScript looked for its types: `text.md.ts` and `text.d.md.ts` for `text.md`.
+ */
+function fileAsWritten(names: readonly string[]): string | undefined {
+	return names.flatMap(name => [name, name.replace(/\.ts$/, ''), name.replace(/\.d(\.[^./\\]+)\.ts$/, '$1')])
+		.flatMap(name => [name, name.replace(/[?#][^/\\]*$/, '')])
+		.find(isFile)
+}
+
+interface Imports {
+	missing: string[]
+	absent: string[]
+	/**
+	 * The files outside `node_modules` that the program has no source of and that its files import, with what these
+	 * import: files without types, and the JavaScript that a declaration file describes.
+	 */
+	others: string[]
+	/** The `package.json` files that decided what an import finds, not always the nearest one to the file it finds. */
+	manifests: string[]
+	/** Whether an import now finds a file that was written while the program was built. */
+	changed: boolean
+}
+
+/**
+ * The locations outside `node_modules` where TypeScript looked for the imports of the program's non-`node_modules`
+ * files and found no file: `missing` for the imports it could not resolve, `absent` for those it found elsewhere. An
+ * unresolved bare import that only looked under `node_modules` is not listed: an install that adds the package changes
+ * the lockfile or the installed state. A `/// <reference path>` is an import here.
+ *
+ * In the order TypeScript looks (`cfg.ts` before `cfg.d.ts`): of several paths in one directory that do not exist, the
+ * watcher of a watched build notices the creation of the first one only. So the `package.json` files come last: a bare
+ * import looks for one in the directory of every module.
+ */
+function readImports(program: ts.Program, compilerOptions: ts.CompilerOptions, builtAfter: number, links: Map<string, string | null>): Imports {
+	let changed = false
+	const others = new Set<string>()
+	/** An import finds `location`: a file the program read or, when it has no types or is what runs, another one. */
+	const find = (location: string): void => {
+		const file = resolve(location)
+		if (isNodeModules(file))
+			return
+		if (program.getSourceFile(location) === undefined)
+			others.add(file)
+		const runtimeFile = runtimeFileOf(file)
+		if (runtimeFile !== null && isFile(runtimeFile))
+			others.add(runtimeFile)
+	}
+	/** Like {@link find}, for what TypeScript found: it is not what the program did when it was written since, which looked before. */
+	const findTyped = (location: string): void => {
+		if (program.getSourceFile(location) === undefined && !isNodeModules(resolve(location)) && (statOf(location)?.ctimeMs ?? 0) >= builtAfter)
+			changed = true
+		find(location)
+	}
 	const ambient = new Set(program.getTypeChecker()
 		.getAmbientModules()
 		.map(symbol => symbol.name.replace(/^"|"$/g, '')))
 	const cache = ts.createModuleResolutionCache(program.getCurrentDirectory(), name => name, compilerOptions)
-	const locations = new Set<string>()
-	for (const sourceFile of program.getSourceFiles()) {
-		const file = resolve(sourceFile.fileName)
-		if (isNodeModules(file) || program.isSourceFileDefaultLibrary(sourceFile))
-			continue
-		for (const { fileName: specifier } of ts.preProcessFile(sourceFile.text, true, true).importedFiles) {
+	// Resolves to what runs instead of to its types. Not in the public typings; editors use it to go to a definition's source.
+	const runtimeOptions: ts.CompilerOptions = { ...compilerOptions, noDtsResolution: true, allowJs: true, resolveJsonModule: true }
+	const runtimeCache = ts.createModuleResolutionCache(program.getCurrentDirectory(), name => name, runtimeOptions)
+	const missing = new Set<string>()
+	const absent = new Set<string>()
+	const manifests = new Set<string>()
+	/** Where TypeScript looked and found nothing. Not in the public typings, but it is what the compiler watches for the same reason. */
+	const failedLookupsOf = (result: object): string[] => {
+		return outsideNodeModules((result as { failedLookupLocations?: readonly string[] }).failedLookupLocations, links)
+	}
+	/** The `package.json` files it read, likewise. */
+	const addManifests = (result: object): void => {
+		outsideNodeModules((result as { affectingLocations?: readonly string[] }).affectingLocations, links)
+			.forEach(location => manifests.add(location))
+	}
+	const patterns = [...ambient].filter(name => name.includes('*'))
+		.map(name => name.split('*') as [string, string])
+	/** What `/// <reference types="name" />` in `file` finds. */
+	const visitTypes = (name: string, file: string, unresolved: Set<string>): void => {
+		const result = ts.resolveTypeReferenceDirective(name, file, compilerOptions, ts.sys)
+		const found = result.resolvedTypeReferenceDirective?.resolvedFileName
+		if (found !== undefined)
+			findTyped(found)
+		for (const location of failedLookupsOf(result))
+			(found === undefined ? unresolved : absent).add(location)
+	}
+	const visit = (file: string, text: string, mode: ts.ResolutionMode, unresolved: Set<string>): void => {
+		const { importedFiles, referencedFiles, typeReferenceDirectives } = ts.preProcessFile(text, true, true)
+		for (const { fileName: reference } of referencedFiles) {
+			const path = resolve(dirname(file), reference)
+			const locations = /\.[cm]?[jt]sx?$/.test(path) ? [path] : ['.ts', '.tsx', '.d.ts'].map(extension => path + extension)
+			const found = locations.findIndex(isFile)
+			if (found !== -1)
+				findTyped(locations[found]!)
+			for (const location of found === -1 ? locations : locations.slice(0, found))
+				(found === -1 ? unresolved : absent).add(location)
+		}
+		// A relative one (`/// <reference types="./globals" />`): any other names a package.
+		for (const { fileName: reference } of typeReferenceDirectives) {
+			if (reference.startsWith('.'))
+				visitTypes(reference, file, unresolved)
+		}
+		for (const { fileName: specifier, end } of importedFiles) {
+			// Only the start of a computed one: `import('./locales/' + name)`. (`end` does not count the quotes.)
+			if (/^\s*[+.]/.test(text.slice(end + 2, end + 100)))
+				continue
+			const isPath = specifier.startsWith('.') || specifier.startsWith('/')
+			const result = ts.resolveModuleName(specifier, file, compilerOptions, ts.sys, cache, undefined, mode)
+			addManifests(result)
+			const failed = failedLookupsOf(result)
+			const typed = result.resolvedModule?.resolvedFileName
+			const run = ts.resolveModuleName(specifier, file, runtimeOptions, ts.sys, runtimeCache, undefined, mode).resolvedModule?.resolvedFileName
+				?? fileAsWritten(isPath ? [resolve(dirname(file), specifier)] : failed)
+			if (typed !== undefined)
+				findTyped(typed)
+			if (run !== undefined)
+				find(run)
+			// `declare module 'name'` comes before any file.
 			if (ambient.has(specifier))
 				continue
-			const result = ts.resolveModuleName(specifier, file, compilerOptions, ts.sys, cache)
-			if (result.resolvedModule !== undefined)
-				continue
-			// `failedLookupLocations` is not in the public typings, but it is what the compiler watches for the same reason.
-			const failed = ((result as { failedLookupLocations?: readonly string[] }).failedLookupLocations ?? [])
-				.map(location => resolve(location))
-				.filter(location => !isNodeModules(location))
-			if (failed.length === 0 && (specifier.startsWith('.') || specifier.startsWith('/')))
+			// `declare module '*.css'` types an import that has no file; one that is created comes first.
+			const isResolved = typed !== undefined || run !== undefined
+				|| patterns.some(([start, end]) => specifier.length >= start.length + end.length && specifier.startsWith(start) && specifier.endsWith(end))
+			if (!isResolved && failed.length === 0 && isPath)
 				failed.push(resolve(dirname(file), specifier))
+			// A bare import looks for a `package.json` above the module, for a package that imports itself by its name.
 			for (const location of failed)
-				locations.add(location)
+				(isResolved || (!isPath && isManifest(location)) ? absent : unresolved).add(location)
 		}
 	}
-	return [...locations].sort()
+	const { configFilePath } = compilerOptions as { configFilePath?: string }
+	// With `*` replaced by the packages it stands for.
+	for (const name of compilerOptions.types === undefined ? [] : ts.getAutomaticTypeDirectiveNames(compilerOptions, ts.sys))
+		visitTypes(name, join(configFilePath === undefined ? program.getCurrentDirectory() : dirname(configFilePath), '__inferred type names__.ts'), missing)
+	for (const sourceFile of program.getSourceFiles()) {
+		const file = resolve(sourceFile.fileName)
+		if (!isNodeModules(file) && !program.isSourceFileDefaultLibrary(sourceFile)) {
+			// Also one whose import is resolved here in another way than by the program.
+			find(file)
+			visit(file, sourceFile.text, sourceFile.impliedNodeFormat, missing)
+		}
+	}
+	// These import more; the set grows while it is walked. What JavaScript imports may be missing for good (an optional
+	// module), so that does not prevent caching.
+	for (const file of others) {
+		if (/\.[cm]?[jt]sx?$/.test(file))
+			visit(file, ts.sys.readFile(file) ?? '', ts.getImpliedNodeFormatForFile(file, cache.getPackageJsonInfoCache(), ts.sys, compilerOptions), absent)
+	}
+	const inOrder = (locations: ReadonlySet<string>): string[] => {
+		return [...[...locations].filter(location => !isManifest(location)), ...[...locations].filter(isManifest)]
+	}
+	return { missing: inOrder(missing), absent: inOrder(absent), others: [...others], manifests: [...manifests].filter(isFile), changed }
+}
+
+/** Where a `tsconfig.json` nearer to `modulePath` than `tsconfigPath` would be found first. */
+function nearerConfigFiles(modulePath: string, tsconfigPath: string | undefined): string[] {
+	const locations: string[] = []
+	for (let directory = dirname(modulePath); ; directory = dirname(directory)) {
+		const location = join(directory, 'tsconfig.json')
+		if (tsconfigPath !== undefined && resolve(tsconfigPath) === location)
+			return locations
+		locations.push(location)
+		if (dirname(directory) === directory)
+			return locations
+	}
 }
 
 /** The `paths` of `compilerOptions` with absolute targets (relative to `baseUrl`, or to the tsconfig that declared them). */
@@ -276,6 +470,95 @@ export function absolutePaths(compilerOptions: ts.CompilerOptions): Record<strin
 	const base = compilerOptions.baseUrl ?? (compilerOptions as { pathsBasePath?: string }).pathsBasePath ?? process.cwd()
 	return Object.fromEntries(Object.entries(compilerOptions.paths ?? {})
 		.map(([key, targets]) => [key, targets.map(target => resolve(base, target))]))
+}
+
+/** Changes with every write of `file`, also one that is undone. */
+export function stampOf(file: string): string {
+	try {
+		const stat = statSync(file, { throwIfNoEntry: false, bigint: true })
+		return stat === undefined ? '' : `${stat.ino} ${stat.size} ${stat.mtimeNs} ${stat.ctimeNs}`
+	}
+	catch {
+		// See `statOf`.
+		return ''
+	}
+}
+
+interface Inputs {
+	/** The text of every input file, as the program read it. */
+	contents: Map<string, string>
+	stamps: Map<string, string>
+	/** Whether a file changed between the program's read and this one. */
+	changed: boolean
+}
+
+/** The input files of a program that was just built, for which TypeScript `read` these files besides the sources. */
+function readInputs(program: ts.Program, config: ProgramConfig, others: readonly string[], read: ReadonlyMap<string, string | undefined>): Inputs {
+	const contents = new Map<string, string>()
+	const stamps = new Map<string, string>()
+	let changed = false
+	const add = (file: string, source?: string): void => {
+		// Before the content: a write in between makes the stamp an old one.
+		stamps.set(file, stampOf(file))
+		try {
+			// Read like the program did, which knows more encodings, and may have found no file yet.
+			if (source !== undefined || read.has(file))
+				changed ||= (source ?? read.get(file)) !== ts.sys.readFile(file)
+			contents.set(file, source ?? readText(file))
+		}
+		catch {
+			// Unless TypeScript found none either (a tsconfig that is extended and does not exist).
+			changed ||= source !== undefined || !read.has(file) || read.get(file) !== undefined
+			contents.set(file, source ?? '')
+		}
+	}
+	for (const sourceFile of program.getSourceFiles()) {
+		const file = resolve(sourceFile.fileName)
+		if (!isNodeModules(file))
+			add(file, sourceFile.text)
+	}
+	for (const file of [...others, ...config.configFiles]) {
+		if (!isNodeModules(file))
+			add(file)
+	}
+	// The `package.json` that decides how each file is resolved and loaded (`exports`, `type`, `imports`).
+	const packageJsons = new Map<string, string | null>()
+	for (const file of [...contents.keys()]) {
+		const manifest = nearestPackageJson(file, packageJsons)
+		if (manifest !== null && !isNodeModules(manifest) && !contents.has(manifest))
+			add(manifest)
+	}
+	return { contents, stamps, changed }
+}
+
+/** The directories outside `node_modules` of which every package is in the program: `*` in the tsconfig's `types`. */
+function searchedTypeRoots(compilerOptions: ts.CompilerOptions): string[] {
+	if (compilerOptions.types?.includes('*') !== true)
+		return []
+	return (ts.getEffectiveTypeRoots(compilerOptions, ts.sys) ?? []).map(directory => resolve(directory))
+		.filter(directory => !isNodeModules(directory))
+}
+
+/** The names in `directory`, each with its `package.json`, which can keep it out of the program; none when it does not exist. */
+function listingOf(directory: string): string {
+	try {
+		return readdirSync(directory)
+			.sort()
+			.flatMap(name => [name, sha256(readOr(join(directory, name, 'package.json'), ''))])
+			.join('\0')
+	}
+	catch {
+		return ''
+	}
+}
+
+function readOr(file: string, fallback: string): string {
+	try {
+		return readFileSync(file, 'utf8')
+	}
+	catch {
+		return fallback
+	}
 }
 
 function hashFiles(files: readonly string[], contentOf: (file: string) => string): string {
@@ -323,9 +606,13 @@ export function createDocsCache(options: DocsCacheOptions): DocsCache {
 		const manifest = readJson(join(cacheDir, `${name}.manifest.json`)) as Partial<Manifest> | undefined
 		if (typeof manifest !== 'object' || manifest === null || manifest.fixed !== fixed || typeof manifest.key !== 'string' || !Array.isArray(manifest.files) || !manifest.files.every(file => typeof file === 'string'))
 			return null
+		if (!Array.isArray(manifest.absent) || manifest.absent.some(file => typeof file !== 'string' || isFile(file)))
+			return null
+		if (!Array.isArray(manifest.typeRoots) || manifest.typeRoots.some(directory => typeof directory !== 'string'))
+			return null
 		let key: string
 		try {
-			key = sha256(fixed, hashFiles(manifest.files, readText))
+			key = sha256(fixed, hashFiles(manifest.files, readText), ...manifest.typeRoots.map(listingOf))
 		}
 		catch {
 			// A listed file is gone or unreadable.
@@ -338,10 +625,11 @@ export function createDocsCache(options: DocsCacheOptions): DocsCache {
 			return null
 		if (typeof entry.check !== 'object' || entry.check === null || typeof entry.check.ok !== 'boolean' || !Array.isArray(entry.check.problems))
 			return null
-		return { docs: entry.docs, files: manifest.files, missing: [], key, hit: true, check: entry.check }
+		return { docs: entry.docs, files: manifest.files, missing: [], absent: manifest.absent, key, hit: true, check: entry.check }
 	}
 
-	async function generate(name: string, system: DocsSystem, fixed: string): Promise<DocsResult> {
+	/** The docs of one program, or `null` when an input changed meanwhile, unless this is the `last` attempt. */
+	async function generate(name: string, system: DocsSystem, fixed: string, last: boolean): Promise<DocsResult | null> {
 		const modulePath = resolve(system.module)
 		const extractOptions = {
 			modulePath,
@@ -351,61 +639,84 @@ export function createDocsCache(options: DocsCacheOptions): DocsCache {
 			cwd: options.root,
 			createProgram: options.createProgram,
 		}
-		const config = readProgramConfig(extractOptions)
-		const program = createExtractionProgramWith(extractOptions, config, sourceFiles)
-		// With a source tsconfig, tsx gets the same `paths` the type checker used, so both read the same files.
-		const facts = runtime
-			? await loadRuntime(modulePath, system.export, {
-					...(config.tsconfigPath === undefined ? {} : { tsconfig: config.tsconfigPath }),
-					...(system.sourceTsconfig === undefined ? {} : { paths: absolutePaths(config.compilerOptions) }),
-				})
-			: undefined
-		const ir = extractIrFromProgram(program, { ...extractOptions, runtime: facts })
-		if (ir.mismatches.length > 0) {
-			throw new Error(`widget-docs: the types and the runtime of "${name}" disagree:\n${ir.mismatches.map(line => `- ${line}`)
-				.join('\n')}`)
+		// The clock of a file system may be some milliseconds behind.
+		const startedAt = Date.now() - 20
+		// What TypeScript reads besides the sources: a tsconfig or `package.json` that is written meanwhile is not what it used.
+		const read = new Map<string, string | undefined>()
+		const links = new Map<string, string | null>()
+		const readFile = (path: string): string | undefined => {
+			const text = ts.sys.readFile(path)
+			const file = outsideNodeModules([path], links)[0] ?? resolve(path)
+			if (!read.has(file))
+				read.set(file, text)
+			return text
 		}
-		const docs = emitDocs(ir)
-		const check = checkIr(ir)
+		const config = readProgramConfigWith(extractOptions, readFile)
+		const program = createExtractionProgramWith(extractOptions, config, sourceFiles, readFile)
+		// Looked up before the module is imported, which may take long: a file created since the program was built is one it did not read.
+		const { missing, absent, others, manifests, changed: found } = readImports(program, config.compilerOptions, startedAt, links)
+		if (system.tsconfig === undefined)
+			absent.push(...nearerConfigFiles(modulePath, config.tsconfigPath))
+		const { contents, stamps, changed: edited } = readInputs(program, config, [...others, ...manifests], read)
+		let changed = edited || found || absent.some(isFile)
+		const typeRoots = searchedTypeRoots(config.compilerOptions)
+		const listings = typeRoots.map(listingOf)
+		for (const location of [...missing, ...absent, ...typeRoots])
+			stamps.set(location, stampOf(location))
+		const isStale = (): boolean => changed || [...stamps].some(([file, stamp]) => stampOf(file) !== stamp)
 
-		// The content the program read, not a later read from disk: an edit racing the build cannot be cached under
-		// the new content's key.
-		const contents = new Map<string, string>()
-		for (const sourceFile of program.getSourceFiles()) {
-			const file = resolve(sourceFile.fileName)
-			if (!isNodeModules(file))
-				contents.set(file, sourceFile.text)
+		let docs: WidgetDocs
+		let check: CheckResult
+		try {
+			// With a source tsconfig, tsx gets the same `paths` the type checker used, so both read the same files.
+			const facts = runtime
+				? await loadRuntime(modulePath, system.export, {
+						...(config.tsconfigPath === undefined ? {} : { tsconfig: config.tsconfigPath }),
+						...(system.sourceTsconfig === undefined ? {} : { paths: absolutePaths(config.compilerOptions) }),
+					})
+				: undefined
+			// Also what neither the types nor TypeScript's idea of the import lead to (a `node` condition of `exports`).
+			const packageJsons = new Map<string, string | null>()
+			for (const loaded of facts?.files ?? []) {
+				for (const file of [loaded, nearestPackageJson(loaded, packageJsons)]) {
+					if (file === null || isNodeModules(file) || contents.has(file))
+						continue
+					stamps.set(file, stampOf(file))
+					// Written since the generation began: maybe after the import read it.
+					changed ||= (statOf(file)?.ctimeMs ?? Number.POSITIVE_INFINITY) >= startedAt
+					contents.set(file, isFile(file) ? readText(file) : '')
+				}
+			}
+			const ir = extractIrFromProgram(program, { ...extractOptions, runtime: facts })
+			if (ir.mismatches.length > 0) {
+				throw new Error(`widget-docs: the types and the runtime of "${name}" disagree:\n${ir.mismatches.map(line => `- ${line}`)
+					.join('\n')}`)
+			}
+			docs = emitDocs(ir)
+			check = checkIr(ir)
 		}
-		for (const file of config.configFiles) {
-			if (!isNodeModules(file))
-				contents.set(file, readText(file))
+		catch (error) {
+			// The module and its types may be of two versions.
+			if (!last && isStale())
+				return null
+			throw error
 		}
-		// The run-time JavaScript of a declaration file the program read (a workspace package's `dist`): the runtime
-		// cross-check imports it.
-		for (const file of [...contents.keys()]) {
-			const runtimeFile = runtimeFileOf(file)
-			if (runtimeFile !== null && !contents.has(runtimeFile) && existsSync(runtimeFile))
-				contents.set(runtimeFile, readText(runtimeFile))
-		}
-		// The `package.json` that decides how each file is resolved and loaded (`exports`, `type`, `imports`).
-		const packageJsons = new Map<string, string | null>()
-		for (const file of [...contents.keys()]) {
-			const manifest = nearestPackageJson(file, packageJsons)
-			if (manifest !== null && !isNodeModules(manifest) && !contents.has(manifest))
-				contents.set(manifest, readText(manifest))
-		}
+
+		const stale = isStale()
+		if (stale && !last)
+			return null
 		const files = [...contents.keys()].sort()
-		const missing = unresolvedImportLocations(program, config.compilerOptions)
-		const key = sha256(fixed, hashFiles(files, file => contents.get(file)!))
+		const key = sha256(fixed, hashFiles(files, file => contents.get(file)!), ...listings)
 
-		// A missing file would not change the key when it is created: such a result is never stored.
-		if (cacheDir !== null && missing.length === 0) {
+		// A missing file would not change the key when it is created: such a result is never stored. Nor is one of inputs
+		// that changed while it was made, which may be of neither version.
+		if (cacheDir !== null && missing.length === 0 && !stale) {
 			try {
 				mkdirSync(cacheDir, { recursive: true })
 				const manifestPath = join(cacheDir, `${name}.manifest.json`)
 				const previous = readJson(manifestPath) as Partial<Manifest> | undefined
 				writeAtomically(join(cacheDir, `${key}.json`), JSON.stringify({ key, docs, check }))
-				writeAtomically(manifestPath, `${JSON.stringify({ key, fixed, files } satisfies Manifest, null, '\t')}\n`)
+				writeAtomically(manifestPath, `${JSON.stringify({ key, fixed, files, absent, typeRoots } satisfies Manifest, null, '\t')}\n`)
 				// The entry the manifest pointed at before belongs to no manifest any more.
 				if (typeof previous?.key === 'string' && previous.key !== key && NAME.test(previous.key))
 					rmSync(join(cacheDir, `${previous.key}.json`), { force: true })
@@ -419,15 +730,19 @@ export function createDocsCache(options: DocsCacheOptions): DocsCache {
 				}
 			}
 		}
-		return { docs, files, missing, key, hit: false, check }
+		return { docs, files, missing, absent, key, hit: false, check }
 	}
 
 	return {
 		async load(name, system) {
 			if (!NAME.test(name))
 				throw new Error(`widget-docs: the System name "${name}" must match ${String(NAME)}.`)
-			const fixed = fixedPartOf(system)
-			return tryHit(name, fixed) ?? generate(name, system, fixed)
+			for (let attempt = 1; ; attempt++) {
+				const fixed = fixedPartOf(system)
+				const result = tryHit(name, fixed) ?? await generate(name, system, fixed, attempt === MAX_ATTEMPTS)
+				if (result !== null)
+					return result
+			}
 		},
 	}
 }

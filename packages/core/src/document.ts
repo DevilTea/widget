@@ -79,14 +79,15 @@ export function createWidgetDocument<const Plugins extends AnyWidgetPluginTuple>
 ): WidgetDocument<Plugins> {
 	// A System that Core made compiles with the records of the previous compile, so a patch reuses the `registerDeps`
 	// results its change did not reach (`blueprint/reuse.ts`). Any other object keeps its own `createBlueprint`.
-	const reusing = isCoreWidgetSystem(options.system)
+	const { system } = options
+	const reusing = isCoreWidgetSystem(system)
 	let records: ReuseRecords | null = null
 	let pendingRecords: ReuseRecords | null = null
 	function compile(source: unknown): WidgetSystemBlueprint<Plugins> {
 		if (!reusing)
-			return options.system.createBlueprint(source)
+			return system.createBlueprint(source)
 		const reuse: DepsReuse = { previous: records, next: null }
-		const compiled = compileBlueprint(options.system, source, false, reuse)
+		const compiled = compileBlueprint(system, source, false, reuse)
 		pendingRecords = reuse.next
 		return compiled
 	}

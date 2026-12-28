@@ -171,7 +171,7 @@ function rendererReference(ir: SystemIr, plugin: PluginIr): string {
 	for (const method of plugin.methods) {
 		lines.push(`### \`${method.signature}\``, '', prose(method.doc))
 		for (const param of method.params)
-			lines.push(`- \`${param.name}${param.optional ? '?' : ''}: ${param.typeText}\`${param.doc === '' ? '' : `: ${oneLine(param.doc)}`}`)
+			lines.push(`- \`${param.rest === true ? '...' : ''}${param.name}${param.optional ? '?' : ''}: ${param.typeText}\`${param.doc === '' ? '' : `: ${oneLine(param.doc)}`}`)
 		lines.push(`- Returns \`${method.returnText}\`${method.returnsDoc === ''
 			? ''
 			: `: ${oneLine(method.returnsDoc)
@@ -274,6 +274,7 @@ only gets the structure roughly right.
 - \`slots\` (a list of slot names) is only needed to declare a slot that has no children.
 - A dictionary (for example text per language) is a list of \`{ "key", "value" }\` entries. Where a dictionary is one of
   several alternatives (a union), it is the object \`{ "entries": [...] }\` holding that list.
+- A field the schema describes as "written as JSON text" is a string that holds JSON.
 - Limits (ranges, lengths, formats) are in the descriptions, not in schema keywords: read them.
 
 ### Converting the flat list to the tree
@@ -288,7 +289,9 @@ The conversion is mechanical. Do it in code, or by hand, exactly like this:
    lists \`slots\`, create those slot arrays first, in that order, so a slot without children still exists.
 4. In a config, wherever the type's reference shows a dictionary type, turn the entry list
    \`[{ "key": "en", "value": "Hello" }]\` into the object \`{ "en": "Hello" }\`; where the dictionary is one of several
-   alternatives, the list is held by \`{ "entries": [...] }\`, which becomes the object too. Leave everything else as it is.
+   alternatives, the list is held by \`{ "entries": [...] }\`, which becomes the object too. Where
+   \`references/document.llm.schema.json\` describes a field as "written as JSON text", replace the string with the
+   value it holds (\`JSON.parse\`). Leave everything else as it is.
 
 The inverse (tree to flat) walks the tree depth-first, slot by slot, and applies step 4 in reverse.
 \`references/document.schema.json\` is the full schema of the tree form.
