@@ -34,8 +34,6 @@ interface DocsNode {
 	items?: DocsNode | null
 	values?: DocsNode | null
 	ref?: string
-	/** Not in the docs of a plugin: they may lack fields where the value is this type's (see `markedFor`). */
-	isPartial?: boolean
 }
 
 /** A value of a named type. */
@@ -68,6 +66,8 @@ interface Candidate {
 	waived: boolean
 	/** Whether they document one of several types that a value can have there, so that they may lack what this one has. */
 	partial?: boolean
+	/** All that a value can be there, where the docs are about more than this type (see `Parts.absorbed`). */
+	whole?: Shape
 	/** Type docs: their field names are checked against the type. Inline docs were checked where they were written. */
 	checkKeys: boolean
 	/** The name of the type docs, for the messages; `null` for inline docs. */
@@ -222,9 +222,8 @@ function createDocsIds(): DocsIds {
 		idsOfContent.set(text, id)
 		return id
 	}
-	const nestedParts = ({ ref, fields, items, values, isPartial }: DocsNode): unknown[] => [
+	const nestedParts = ({ ref, fields, items, values }: DocsNode): unknown[] => [
 		ref,
-		isPartial,
 		fields && Object.keys(fields)
 			.sort()
 			.map(key => [key, idOf(fields[key])]),
@@ -244,6 +243,7 @@ function createDocsIds(): DocsIds {
 /**
  * Docs of recursive types that were found in the last pass when the entry of their type had been chosen, by the name of
  * the type. A recursive type has nothing but its entry, so it has to be chosen with them, in whatever order the types are reached.
+ * So are docs that lack nothing, where the entry of another type was chosen from some that do.
  */
 type LateDocs = ReadonlyMap<string, readonly Candidate[]>
 
@@ -320,7 +320,7 @@ function memberReferences(ir: SystemIr): Set<Shape> {
 
 /**
  * One application of `plugin.docs`; returns the named types a `ref` `reached` with type docs of their own name, and the
- * docs that came too `late` for the entry of a recursive type and say more than it (`lateBefore`: those of the passes before).
+ * docs that came too `late` for the entry of a type (see {@link LateDocs}) and say more than it (`lateBefore`: those of the passes before).
  *
  * `unlistedUnions`: the names of type docs that stand where the types list several named types and that no type here has,
  * each with those types: the docs of a union that the types do not name (see `checkFieldNames`, which adds to it).
@@ -423,7 +423,7 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 	const chosen = new Map<string, Candidate>()
 	/** Where docs that may lack fields added to an entry: what the entry was without them, for those that do not lack any. */
 	const chosenAlone = new Map<string, Candidate>()
-	/** The descriptions that `describeReferred` found, for when every place is known: they are no docs of the type's parts. */
+	/** The descriptions that `describeReferred` and `describeElements` found, for when every place is known: they are no docs of the type's parts. */
 	const referred: [name: string, candidate: Candidate][] = []
 	const queue: string[] = []
 	/** Places found after their type was applied, to resolve against its entry. */
@@ -449,6 +449,10 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 		? shape.members.flatMap(membersOf)
 		: shape.kind === 'null' ? [] : [shape]
 
+	/** Whether a member of the value is untyped (`unknown`, or a type that has no shape here). */
+	const isUntypedAt = (shape: Shape): boolean => membersOf(shape)
+		.some(member => member.kind === 'unknown')
+
 	/** What the docs at a position document, in every member of its type, named types followed. */
 	interface Parts {
 		/** Per key of the closed object types, the values it has. */
@@ -456,7 +460,14 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 		/** The items of the arrays, and the values of the dictionaries; `null` when there are none. */
 		readonly items: Shape | null
 		readonly values: Shape | null
+		/**
+		 * The parts (a key, or `ITEMS` or `VALUES`) that several members have and that are untyped in one: where a value is `unknown` in
+		 * one member of a union, it is for Core in all, and only its description is asked for. The docs there may lack fields.
+		 */
+		readonly absorbed: ReadonlySet<string | symbol>
 	}
+	const ITEMS = Symbol('items')
+	const VALUES = Symbol('values')
 	const references = new Map<string, Shape>()
 	/** The type of that name as a value, always as the same object. */
 	const referenceTo = (name: string): Shape => {
@@ -464,13 +475,20 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 		references.set(name, reference)
 		return reference
 	}
-	/** The value as extracted: a copy of a named type (see `resolve`) is that type. */
+	/** The value as extracted: a copy of a named type (see `resolve`) is that type, and so is a reference that can become one. */
 	const asExtracted = (shape: Shape): Shape => {
-		if (shape.kind !== 'ref' && 'copyOf' in shape && shape.copyOf !== undefined)
+		if (shape.kind === 'ref')
+			return referenceTo(shape.name)
+		if ('copyOf' in shape && shape.copyOf !== undefined)
 			return referenceTo(shape.copyOf)
 		return shape.kind === 'union' ? { ...shape, members: shape.members.map(asExtracted) } : shape
 	}
+	const knownParts = new WeakMap<Shape, Parts>()
+	/** Kept for each value: one that becomes a copy of its named type still has the parts of that. */
 	const partsAt = (shape: Shape): Parts => {
+		const known = knownParts.get(shape)
+		if (known !== undefined)
+			return known
 		const fields = new Map<string, Shape[]>()
 		const items: Shape[] = []
 		const values: Shape[] = []
@@ -503,21 +521,26 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 		}
 		membersOf(shape)
 			.forEach(visit)
+		const isAbsorbed = (shapes: readonly Shape[]): boolean => shapes.length > 1 && shapes.some(isUntypedAt)
+		const absorbed = new Set<string | symbol>([...fields.keys()].filter(key => isAbsorbed(fields.get(key)!)))
+		if (isAbsorbed(items))
+			absorbed.add(ITEMS)
+		if (isAbsorbed(values))
+			absorbed.add(VALUES)
 		const together = (shapes: Shape[]): Shape | null => shapes.length === 0 ? null : shapes.length === 1 ? shapes[0]! : { kind: 'union', members: shapes }
-		return {
+		const parts: Parts = {
 			fields: new Map([...fields].map(([key, shapes]) => [key, together(shapes)!])),
 			items: together(items),
 			values: together(values),
+			absorbed,
 		}
+		knownParts.set(shape, parts)
+		return parts
 	}
 
 	/** The members of a value shape that hold others, and are no named type. */
 	const unnamedAt = (shape: Shape): Shape[] => membersOf(shape)
 		.filter(member => member.kind === 'object' || member.kind === 'array' || member.kind === 'record')
-
-	/** Whether a member of the value is untyped (`unknown`, or a type that has no shape here). */
-	const isUntypedAt = (shape: Shape): boolean => membersOf(shape)
-		.some(member => member.kind === 'unknown')
 
 	/** Whether an object is in the value, at any depth: only then do Core's types ask for docs below the description. */
 	const hasObject = (shape: Shape, seen: Set<string> = new Set()): boolean => membersOf(shape)
@@ -626,10 +649,7 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 		// Of a list of strings beside one of objects: nothing in `items` is about the strings.
 		const element = (key: 'items' | 'values', docs: DocsNode | null | undefined, value: Shape | null): DocsNode => {
 			const own = docs === undefined || value === null ? undefined : inside(docs, value)
-			return own === undefined || (own !== null && Object.keys(own)
-				.every(name => name === 'isPartial'))
-				? {}
-				: { [key]: own }
+			return own === undefined || (own !== null && Object.keys(own).length === 0) ? {} : { [key]: own }
 		}
 		const own = Object.entries(fields ?? {})
 			.filter(([key]) => parts.fields.has(key))
@@ -690,61 +710,59 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 		return { isInPlace: false, meant, unnamed: partial && matching.length > 0 ? [] : unnamedAt(shape) }
 	}
 
-	const markedNodes = new WeakMap<DocsNode, boolean>()
-	/** Whether a part of the docs, at any depth, may lack fields (see `markedFor`). */
-	const hasMarks = (node: DocsNode): boolean => {
-		const known = markedNodes.get(node)
-		if (known !== undefined)
-			return known
-		const result = [...Object.values(node.fields ?? {}), node.items, node.values].some(part => part !== null && part !== undefined && (part.isPartial === true || hasMarks(part)))
-		markedNodes.set(node, result)
-		return result
+	/** Of the named types in `members`, the only one that docs with a description are about: that is its description. */
+	const describedBy = (node: DocsNode, members: readonly Shape[]): string | null => {
+		const isPlain = saysNothing(node)
+		const about = members.filter(member => isPlain || nestedIdOf(projected(node, member)) === nestedIdOf(node))
+		const [first] = about
+		return first?.kind === 'ref' && about.every(member => member.kind === 'ref' && member.name === first.name) ? first.name : null
 	}
 
-	const marked = new WeakMap<PluginDocsData, Map<string, DocsNode>>()
+	/** `node` for the types in `whole` one by one, without a description alone of items or values that have several types there. */
+	const withoutUnclear = (node: DocsNode, whole: Shape): DocsNode => {
+		const parts = partsAt(whole)
+		const isUnclear = (key: 'items' | 'values'): boolean => {
+			const docs = node[key]
+			return docs !== null && docs !== undefined && docs.description !== undefined && saysNothing(docs) && parts[key] !== null
+				&& describedBy(docs, membersOf(parts[key])) === null && membersOf(parts[key]).length > 1
+		}
+		const { items, values, ...rest } = node
+		return { ...rest, ...(items === undefined || isUnclear('items') ? {} : { items }), ...(values === undefined || isUnclear('values') ? {} : { values }) }
+	}
+
+	const lacking = new WeakMap<Candidate, boolean>()
 	/**
-	 * The docs of a value with those of its parts marked that may lack fields: where a part is `unknown` in one member of a union,
-	 * it is for Core in all, and only its description is asked for. Applied to one member alone, or to the type of one, they
-	 * would not show that. At any depth, since a part can be in a union that is all of this one's parts of that name;
-	 * type docs that apply in place and have such a part are written there.
+	 * Whether docs of the type `name` lack something that they may lack, since they are about one of several types (`partial`) or
+	 * since the value is `unknown` there in another member of a union (`Parts.absorbed`). They count only beside others.
 	 */
-	const markedFor = (node: DocsNode, shape: Shape, plugin: PluginDocsData): DocsNode => {
-		if (node.ref !== undefined || (node.fields === undefined && node.items === undefined && node.values === undefined) || membersOf(shape).length < 2)
-			return node
-		const key = `${idOf(node)} ${shapeKeyOf(shape)}`
-		const done = marked.get(plugin) ?? new Map<string, DocsNode>()
-		marked.set(plugin, done)
-		const known = done.get(key)
+	const isLacking = (name: string, candidate: Candidate): boolean => {
+		if (candidate.partial === true || candidate.whole === undefined)
+			return candidate.partial === true
+		const known = lacking.get(candidate)
 		if (known !== undefined)
 			return known
-		// Until it is known, for type docs that refer to themselves.
-		done.set(key, node)
-		const parts = partsAt(shape)
-		const mark = <Docs extends DocsNode | null | undefined>(docs: Docs, value: Shape | null | undefined): Docs | DocsNode => {
-			if (docs === null || docs === undefined || value === null || value === undefined)
-				return docs
-			if (isUntypedAt(value))
-				return { ...docs, isPartial: true }
-			const typeDocs = docs.ref === undefined ? undefined : plugin.types[docs.ref]
-			if (typeDocs === undefined)
-				return markedFor(docs, value, plugin)
-			const { isInPlace, meant } = readRef(docs.ref!, typeDocs, value, false)
-			const whole = isInPlace || meant.length === 0 ? markedFor(typeDocs, value, plugin) : typeDocs
-			if (!hasMarks(whole))
-				return docs
-			const { description: _description, ...parts } = whole
-			return docs.description === undefined ? parts : { ...parts, description: docs.description }
+		const seen = new Set<string>()
+		const lacks = (node: DocsNode | null | undefined, shape: Shape | null, whole: Shape | null, mayLack: boolean): boolean => {
+			if (node === null || shape === null || whole === null || !hasObject(shape))
+				return false
+			if (node === undefined)
+				return mayLack
+			const key = `${mayLack} ${idOf(node)} ${shapeKeyOf(shape)} ${shapeKeyOf(whole)}`
+			if (seen.has(key))
+				return false
+			seen.add(key)
+			if (node.ref !== undefined) {
+				const isNamed = membersOf(shape)
+					.some(member => member.kind === 'ref' && member.name === node.ref)
+				return !isNamed && lacks(candidate.docs.types[node.ref] ?? null, shape, whole, mayLack)
+			}
+			const own = partsAt(shape)
+			const { fields, items, values, absorbed } = partsAt(whole)
+			return [...own.fields].some(([key, value]) => (mayLack && node.fields?.[key] === undefined) || lacks(node.fields?.[key], value, fields.get(key) ?? null, mayLack || absorbed.has(key)))
+				|| lacks(node.items, own.items, items, mayLack || absorbed.has(ITEMS)) || lacks(node.values, own.values, values, mayLack || absorbed.has(VALUES))
 		}
-		const result: DocsNode = {
-			...node,
-			...(node.fields === undefined
-				? {}
-				: { fields: Object.fromEntries(Object.entries(node.fields)
-						.map(([name, docs]) => [name, mark(docs, parts.fields.get(name))])) }),
-			...(node.items === undefined ? {} : { items: mark(node.items, parts.items) }),
-			...(node.values === undefined ? {} : { values: mark(node.values, parts.values) }),
-		}
-		done.set(key, result)
+		const result = lacks(candidate.node, referenceTo(name), candidate.whole, false)
+		lacking.set(candidate, result)
 		return result
 	}
 
@@ -786,6 +804,9 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 			}
 			// Beside a value that the type docs can be meant for, `apply` passes over a type without an object.
 			if (!partial && typeDocs !== undefined && unnamed.length === 0 && !isUntypedAt(shape) && !named.some(member => canMean(typeDocs, member)))
+				named.forEach(member => wrongName(site, node.ref!, member.name))
+			// Type docs with the name of another type are not meant for that value.
+			if (!partial && isUntypedAt(shape) && unnamed.length === 0 && ir.types[node.ref] !== undefined && !isUnionOf(node.ref, named))
 				named.forEach(member => wrongName(site, node.ref!, member.name))
 			const known = entered.get(node.ref) ?? new Set()
 			// Those of a type that is elsewhere can stand where members of it are written out, and are about all of them there.
@@ -862,9 +883,6 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 		const node: DocsNode = { ...first, ...second, description }
 		if (description === undefined)
 			delete node.description
-		// What the whole docs lack is missing.
-		if (first.isPartial !== second.isPartial)
-			delete node.isPartial
 		if (first.fields !== undefined && second.fields !== undefined)
 			node.fields = Object.fromEntries([...new Set([...Object.keys(first.fields), ...Object.keys(second.fields)])].map(key => [key, together(first.fields![key], second.fields![key], keepsBoth, plugin, joined)]))
 		for (const key of ['items', 'values'] as const) {
@@ -881,13 +899,14 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 	 * `checkKeys`: report the field names the shape does not have, here and below (see `checkFieldNames`).
 	 * `elementKept`: the description was kept as an array's items or a dictionary's values description (`elementDoc`).
 	 * `partial`: the docs document one of several types that a value can have there, so they may lack fields at any depth.
+	 * `whole`: all that a value can be there, where `shape` is a part of it.
 	 */
-	const apply = (node: DocsNode | null | undefined, shape: Shape, site: Site, options: { waived: boolean, partial?: boolean, describesType: boolean, checkKeys: boolean, plugin: PluginDocsData, elementKept?: boolean }): void => {
+	const apply = (node: DocsNode | null | undefined, shape: Shape, site: Site, options: { waived: boolean, partial?: boolean, whole?: Shape, describesType: boolean, checkKeys: boolean, plugin: PluginDocsData, elementKept?: boolean }): void => {
 		if (node === null || node === undefined)
 			return
 		if (options.checkKeys)
 			checkFieldNames(node, shape, site, options.plugin, options.partial)
-		const partial = options.partial === true || node.isPartial === true
+		const { partial = false, whole = shape } = options
 		const waived = options.waived || partial || node.description === null
 		// A description at a position that holds a value's type (`raw`, `resolved`, `items`, `values`, `details`) describes
 		// that type: it goes to the one named type there (beside its type docs, if a `ref` names them, where a different
@@ -896,8 +915,8 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 			.filter((member): member is NamedShape => member.kind === 'ref')
 		if (options.describesType && typeof node.description === 'string') {
 			const [name] = typeNames
-			// Of one of several types: the description is this one's only when the rest is about it (without a rest, see `describeElements`).
-			const isAbout = typeNames.length === 1 && (!partial || (node.ref === undefined ? !saysNothing(projected(node, name!)) : node.ref === name!.name))
+			// Of one of several types: the description is this one's only when they refer to it (without a `ref`, see `describeElements`).
+			const isAbout = typeNames.length === 1 && (!partial || node.ref === name!.name)
 			if (isAbout)
 				addCandidate(name!.name, { description: node.description, node: {}, site, docs: options.plugin, waived: false, checkKeys: false, typeDocs: null })
 			else if (options.elementKept !== true && !partial)
@@ -920,18 +939,18 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 					wrongName(site, node.ref, member.name)
 				else
 					reachedTypeDocs.add(member.name)
-				addCandidate(member.name, { description: typeDocs.description, node: typeDocs, docs: options.plugin, site: { plugin: site.plugin, path: `types.${node.ref}` }, waived: typeDocs.description === null, checkKeys: true, typeDocs: node.ref })
+				addCandidate(member.name, { description: typeDocs.description, node: typeDocs, docs: options.plugin, site: { plugin: site.plugin, path: `types.${node.ref}` }, waived: typeDocs.description === null, whole: member.name === node.ref ? undefined : whole, checkKeys: true, typeDocs: node.ref })
 			}
 			// An unnamed type documented by type docs: they apply in place.
 			if (unnamed.length > 0)
-				applyInline(typeDocs, { kind: 'union', members: unnamed }, { plugin: site.plugin, path: `types.${node.ref}` }, { waived: partial || typeDocs.description === null, partial, plugin: options.plugin })
+				applyInline(typeDocs, { kind: 'union', members: unnamed }, { plugin: site.plugin, path: `types.${node.ref}` }, { waived: partial || typeDocs.description === null, partial, whole, plugin: options.plugin })
 			return
 		}
 		const members = membersOf(shape)
 		const named = members.filter((member): member is NamedShape => member.kind === 'ref')
-		const whole = markedFor(node, shape, options.plugin)
+		const said = partial ? withoutUnclear(node, whole) : node
 		for (const member of named) {
-			const own = projected(whole, member)
+			const own = projected(said, member)
 			// They say nothing about this one.
 			if (partial && saysNothing(own))
 				continue
@@ -943,29 +962,30 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 				docs: options.plugin,
 				waived,
 				partial,
+				whole,
 				checkKeys: false,
 				typeDocs: null,
 				at: member,
 			})
 		}
-		applyInline(whole, shape, site, { waived, partial, plugin: options.plugin })
+		applyInline(node, shape, site, { waived, partial, whole, plugin: options.plugin })
 	}
 
 	/**
 	 * The named members of a union inside a named type or a copy (`Condition = ... | ConditionTest`): the docs of the
 	 * union document their keys too, so each takes them, like a named member at a place does (`apply`).
 	 */
-	const applyNamedMembers = (node: DocsNode, shape: Shape, { site, docs, waived, partial = false }: Candidate): void => {
+	const applyNamedMembers = (node: DocsNode, shape: Shape, { site, docs, waived, partial = false, whole = shape }: Candidate): void => {
 		// Also of a type that is only another one (`Rows & { readonly length: 2 }`).
 		if (shape.kind !== 'union' && shape.kind !== 'ref')
 			return
-		const whole = markedFor(node, shape, docs)
+		const said = partial ? withoutUnclear(node, whole) : node
 		for (const member of membersOf(shape)) {
 			if (member.kind !== 'ref')
 				continue
-			const own = projected(whole, member)
+			const own = projected(said, member)
 			if (!partial || !saysNothing(own))
-				addCandidate(member.name, { description: undefined, node: own, site, docs, waived, partial, checkKeys: false, typeDocs: null, at: member })
+				addCandidate(member.name, { description: undefined, node: own, site, docs, waived, partial, whole, checkKeys: false, typeDocs: null, at: member })
 		}
 	}
 
@@ -978,30 +998,30 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 		return docOfDescription(node.description)
 	}
 
-	function applyInline(docs: DocsNode, shape: Shape, site: Site, options: { waived: boolean, partial?: boolean, plugin: PluginDocsData }): void {
-		const node = markedFor(docs, shape, options.plugin)
-		const partial = options.partial === true
+	function applyInline(node: DocsNode, shape: Shape, site: Site, options: { waived: boolean, partial?: boolean, whole?: Shape, plugin: PluginDocsData }): void {
+		const { partial = false } = options
+		const { fields, items, values, absorbed } = partsAt(options.whole ?? shape)
 		const members = membersOf(shape)
 		const fieldSite = child(site, 'fields')
 		const reported = new Set<string>()
-		const inElements = { waived: options.waived, partial }
+		const inItems = { waived: options.waived, partial: partial || absorbed.has(ITEMS), whole: items ?? undefined }
+		const inValues = { waived: options.waived, partial: partial || absorbed.has(VALUES), whole: values ?? undefined }
 		for (const member of members) {
 			if (member.kind === 'object') {
 				if (member.additional !== undefined) {
 					// An index signature beside fixed keys: a dictionary, documented by its `values` (as in Core). The fixed keys
 					// are values of the dictionary too, so they take the same docs.
-					const values = node.values
-					if (values !== null && values !== undefined) {
+					if (node.values !== null && node.values !== undefined) {
 						for (const property of member.properties) {
-							property.doc = docOfDescription(values.description)
+							property.doc = docOfDescription(node.values.description)
 							// Core asks for what a value of any key has: a fixed one may have more, and other types.
-							apply(values, property.shape, child(site, 'values'), { waived: options.waived, partial: true, describesType: false, checkKeys: false, plugin: options.plugin })
+							apply(node.values, property.shape, child(site, 'values'), { ...inValues, partial: true, describesType: false, checkKeys: false, plugin: options.plugin })
 						}
 					}
 					const additionalDoc = elementDoc(node.values, member.additional)
 					if (additionalDoc !== undefined)
 						member.additionalDoc = additionalDoc
-					apply(node.values, member.additional, child(site, 'values'), { waived: options.waived, partial, describesType: true, checkKeys: false, plugin: options.plugin, elementKept: additionalDoc !== undefined })
+					apply(node.values, member.additional, child(site, 'values'), { ...inValues, describesType: true, checkKeys: false, plugin: options.plugin, elementKept: additionalDoc !== undefined })
 					continue
 				}
 				for (const property of member.properties) {
@@ -1017,20 +1037,20 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 					if (entry === null)
 						continue
 					property.doc = docOfDescription(entry.description)
-					apply(entry, property.shape, at, { waived: false, partial, describesType: false, checkKeys: false, plugin: options.plugin })
+					apply(entry, property.shape, at, { waived: false, partial: partial || absorbed.has(property.name), whole: fields.get(property.name), describesType: false, checkKeys: false, plugin: options.plugin })
 				}
 			}
 			else if (member.kind === 'array') {
 				const itemsDoc = elementDoc(node.items, member.items)
 				if (itemsDoc !== undefined)
 					member.itemsDoc = itemsDoc
-				apply(node.items, member.items, child(site, 'items'), { ...inElements, describesType: true, checkKeys: false, plugin: options.plugin, elementKept: itemsDoc !== undefined })
+				apply(node.items, member.items, child(site, 'items'), { ...inItems, describesType: true, checkKeys: false, plugin: options.plugin, elementKept: itemsDoc !== undefined })
 			}
 			else if (member.kind === 'record') {
 				const valuesDoc = elementDoc(node.values, member.value)
 				if (valuesDoc !== undefined)
 					member.valuesDoc = valuesDoc
-				apply(node.values, member.value, child(site, 'values'), { ...inElements, describesType: true, checkKeys: false, plugin: options.plugin, elementKept: valuesDoc !== undefined })
+				apply(node.values, member.value, child(site, 'values'), { ...inValues, describesType: true, checkKeys: false, plugin: options.plugin, elementKept: valuesDoc !== undefined })
 			}
 		}
 	}
@@ -1054,6 +1074,9 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 			const isNamed = membersOf(shape)
 				.some(member => member.kind === 'ref' && member.name === ref)
 			const at: Site = { plugin: site.plugin, path: `types.${ref}` }
+			// Joined with others there is no `ref` that would lead to them, but the unions in them have to be known.
+			if (isNamed)
+				checkFieldNames(typeDocs, referenceTo(ref), at, plugin)
 			if (isNamed && typeof typeDocs.description === 'string')
 				referred.push([ref, { description: typeDocs.description, node: {}, site: at, docs: plugin, waived: false, checkKeys: false, typeDocs: null }])
 			return describeReferred(typeDocs, isNamed ? referenceTo(ref) : shape, at, plugin, seen)
@@ -1086,9 +1109,9 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 				describeElements(plugin.types[node.ref], shape, { plugin: site.plugin, path: `types.${node.ref}` }, plugin, false, seen)
 			return
 		}
-		const [first] = members
-		if (isElement && typeof node.description === 'string' && saysNothing(node) && first?.kind === 'ref' && members.every(member => member.kind === 'ref' && member.name === first.name))
-			addCandidate(first.name, { description: node.description, node: {}, site, docs: plugin, waived: false, checkKeys: false, typeDocs: null })
+		const described = isElement && typeof node.description === 'string' ? describedBy(node, members) : null
+		if (described !== null && ir.types[described] !== undefined)
+			referred.push([described, { description: node.description, node: {}, site, docs: plugin, waived: false, checkKeys: false, typeDocs: null }])
 		const parts = partsAt(shape)
 		for (const [name, field] of Object.entries(node.fields ?? {}))
 			describeElements(field, parts.fields.get(name) ?? null, child(child(site, 'fields'), name), plugin, false, seen)
@@ -1103,13 +1126,13 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 	}
 
 	/** The docs of a rest parameter, which are those of one value, applied to it. */
-	const applyRest = (entry: DocsNode, shape: Shape, site: Site, partial: boolean, plugin: PluginDocsData): void => {
+	const applyRest = (entry: DocsNode, shape: Shape, whole: Shape, site: Site, partial: boolean, plugin: PluginDocsData): void => {
 		const options = { waived: false, partial, describesType: false, checkKeys: false, plugin }
 		if (shape.kind === 'array')
-			return apply(entry, shape.items, site, options)
+			return apply(entry, shape.items, site, { ...options, whole })
 		// A list with a name, whose items have their docs in its entry, or a union of lists.
 		const { description, ...items } = entry
-		apply({ description, items }, shape, site, options)
+		apply({ description, items }, shape, site, { ...options, whole: { kind: 'array', items: whole } })
 	}
 
 	/** The lists that the type of a rest parameter allows: more than one for a union of tuples, also under a name. */
@@ -1186,9 +1209,9 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 				if (list.length === entries.length)
 					describeElements(node, others, at, plugin)
 				if (position.rest === true)
-					applyRest(node, position.shape, at, isPartial, plugin)
+					applyRest(node, position.shape, others, at, isPartial, plugin)
 				else
-					apply(node, position.shape, at, { waived: false, partial: isPartial, describesType: false, checkKeys: false, plugin })
+					apply(node, position.shape, at, { waived: false, partial: isPartial, whole: others, describesType: false, checkKeys: false, plugin })
 			}
 			// Several type docs, each of one of the types here: each is about its own, and what is left about the others.
 			const referred = [...new Set(about.map(({ entry }) => entry.ref))].filter(name => name !== undefined && names.includes(name))
@@ -1341,11 +1364,6 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 	// A place whose docs say nothing below the description (a dictionary of strings documented by its description only)
 	// adds nothing to the entry and is not compared. Type docs come first, then the places in the order they were read.
 	const hasNested = (candidate: Candidate): boolean => candidate.node.fields !== undefined || candidate.node.items !== undefined || candidate.node.values !== undefined
-	/** Of docs for a type, those with no part that may lack fields, where there are any. */
-	const unmarked = (list: readonly Candidate[]): readonly Candidate[] => {
-		const whole = list.filter(({ node }) => !hasMarks(node))
-		return whole.length > 0 ? whole : list
-	}
 	const preferred = (list: readonly Candidate[]): Candidate => list.find(candidate => candidate.typeDocs !== null) ?? list.find(hasNested) ?? list[0]!
 	// A recursive type cannot be copied into a place (the copy would hold the type again), so its places must agree.
 	const recursive = recursiveTypeNames(ir)
@@ -1391,7 +1409,11 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 	 */
 	const mergeOf = (name: string, list: readonly Candidate[]): Candidate => {
 		const docs = docsOfAll(list.map(candidate => candidate.docs))
-		return { ...list[0]!, docs, node: list.map(candidate => candidate.node)
+		// What the docs of a place that has to have all lack is missing.
+		const first = list.find(candidate => candidate.partial !== true) ?? list[0]!
+		if (list.every(candidate => candidate.docs === first.docs && nestedIdOf(candidate.node) === nestedIdOf(first.node)))
+			return first
+		return { ...first, docs, node: list.map(candidate => candidate.node)
 			.reduce((all, node) => contradicts(all, node, referenceTo(name), docs) ? all : together(all, node, false, docs)!) }
 	}
 	/**
@@ -1403,12 +1425,12 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 		const nothing: DocsNode = {}
 		// Docs that are missing in one say all that the other's do when those are only about another member (the items of a list
 		// of objects, beside one of strings).
-		const says = (own: DocsNode | null | undefined, other: DocsNode | null | undefined, shape: Shape | null): boolean => {
+		const says = (own: DocsNode | null | undefined, other: DocsNode | null | undefined, shape: Shape | null, whole: Shape | null): boolean => {
 			const one = own ?? nothing
 			if (other === null || other === undefined || (one.ref !== undefined && one.ref === other.ref))
 				return true
 			// Each pair is compared once: types can refer to themselves, and joined docs hold one node in many places.
-			const pair = `${idOf(one)} ${idOf(other)} ${shape === null ? '' : shapeKeyOf(shape)}`
+			const pair = `${idOf(one)} ${idOf(other)} ${shape === null ? '' : shapeKeyOf(shape)} ${whole === null ? '' : shapeKeyOf(whole)}`
 			if (compared.has(pair))
 				return true
 			compared.add(pair)
@@ -1416,21 +1438,23 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 				const [own, theirs] = [inPlace(one, entry.docs), inPlace(other, candidate.docs)]
 				if (own === one && theirs === other)
 					return false
-				return says(own, theirs, shape)
+				return says(own, theirs, shape, whole)
 			}
-			const isSaid = (own: DocsNode | null | undefined, theirs: DocsNode | null | undefined, part: Shape | null, text = textOf(own?.description)): boolean => (textOf(theirs?.description) === '' || text === textOf(theirs?.description)) && says(own, theirs, part)
-			// The description of items or values is that of their type, which a `ref` gives it, too.
-			const elementText = (own: DocsNode | null | undefined, part: Shape | null): string => {
+			// The description of items or values of one named type is a description of that type, and is compared with the others of it.
+			const isOfType = (theirs: DocsNode | null | undefined, part: Shape | null, wholePart: Shape | null): boolean => {
 				const [member, ...others] = part === null ? [] : membersOf(part)
-				const isOfType = own?.description === undefined && member?.kind === 'ref' && others.length === 0 && member.name === own?.ref
-				return textOf(isOfType ? entry.docs.types[member.name]?.description : own?.description)
+				return theirs !== null && theirs !== undefined && wholePart !== null && member?.kind === 'ref' && others.every(other => other.kind === 'ref' && other.name === member.name)
+					&& (theirs.ref === undefined || theirs.ref === member.name) && describedBy(theirs, membersOf(wholePart)) === member.name
 			}
+			const isSaid = (own: DocsNode | null | undefined, theirs: DocsNode | null | undefined, part: Shape | null, wholePart: Shape | null, isElement = false): boolean =>
+				(textOf(theirs?.description) === '' || textOf(own?.description) === textOf(theirs?.description) || (isElement && isOfType(theirs, part, wholePart))) && says(own, theirs, part, wholePart)
 			const parts = shape === null ? null : partsAt(shape)
+			const wholeParts = whole === null ? null : partsAt(whole)
 			return Object.keys(other.fields ?? {})
-				.every(key => (parts !== null && !parts.fields.has(key)) || isSaid(one.fields?.[key], other.fields![key], parts?.fields.get(key) ?? null))
-				&& (['items', 'values'] as const).every(key => parts?.[key] === null || isSaid(one[key], other[key], parts?.[key] ?? null, elementText(one[key], parts?.[key] ?? null)))
+				.every(key => (parts !== null && !parts.fields.has(key)) || isSaid(one.fields?.[key], other.fields![key], parts?.fields.get(key) ?? null, wholeParts?.fields.get(key) ?? null))
+				&& (['items', 'values'] as const).every(key => parts?.[key] === null || isSaid(one[key], other[key], parts?.[key] ?? null, wholeParts?.[key] ?? null, true))
 		}
-		return says(entry.node, candidate.node, ir.types[name]!.shape)
+		return says(entry.node, candidate.node, ir.types[name]!.shape, candidate.whole ?? ir.types[name]!.shape)
 	}
 	/** Of documentations of the type `name`, the one that says all that the others do, if there is one, else the first; none of none. */
 	const fullest = (name: string, list: readonly Candidate[]): Candidate[] => {
@@ -1454,7 +1478,7 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 		if (!copyable(candidate))
 			return
 		const entry = chosen.get(name)
-		if (entry !== undefined && (nestedIdOf(entry.node) === nestedIdOf(candidate.node) || (covers(name, entry, candidate) && (candidate.partial === true || covers(name, candidate, entry)))))
+		if (entry !== undefined && (nestedIdOf(entry.node) === nestedIdOf(candidate.node) || (covers(name, entry, candidate) && (isLacking(name, candidate) || covers(name, candidate, entry)))))
 			return
 		const copy = cloneShape(ir.types[name]!.shape)
 		if (copy.kind !== 'object' && copy.kind !== 'array' && copy.kind !== 'record' && copy.kind !== 'union')
@@ -1465,11 +1489,11 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 		Object.assign(at, copy)
 		copied.add(candidate)
 		// What docs that may lack fields do not say is in the entry.
-		const isFilled = candidate.partial === true && entry !== undefined
+		const isFilled = entry !== undefined && isLacking(name, candidate)
 		const plugin = isFilled ? docsOfAll([candidate.docs, entry.docs]) : candidate.docs
 		const node = isFilled ? together(candidate.node, inOwnWords(entry), false, plugin)! : candidate.node
 		applyNamedMembers(node, at as Shape, { ...candidate, docs: plugin })
-		applyInline(node, at as Shape, candidate.site, { waived: candidate.waived, partial: candidate.partial, plugin })
+		applyInline(node, at as Shape, candidate.site, { waived: candidate.waived, partial: candidate.partial, whole: candidate.whole, plugin })
 	}
 	// The type docs a `ref` reached at a type of their name (in the first pass), before any type is applied: the entry
 	// does not depend on whether a place or the type docs were reached first.
@@ -1499,7 +1523,7 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 		// The entry holds the type docs, or the inline docs when every place agrees; otherwise no place's docs.
 		const nested = list.filter(candidate => candidate.typeDocs === null && hasNested(candidate))
 		// Docs that may lack fields count only where there are no others, and then together.
-		const complete = unmarked(nested.filter(candidate => candidate.partial !== true))
+		const complete = nested.filter(candidate => !isLacking(name, candidate))
 		const inline = complete.length > 0 || nested.length === 0
 			? complete
 			: [mergeOf(name, nested)]
@@ -1508,9 +1532,9 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 		const isShared = hasTypeDocs || recursive.has(name)
 		// A place that cannot hold a copy (a State, Property, Method or Event) is the entry, and the others are compared with it.
 		const fixed = nested.filter(candidate => recursive.has(name) || !copyable(candidate))
-		const base = fullest(name, unmarked(fixed.filter(candidate => candidate.partial !== true)))
+		const base = fullest(name, fixed.filter(candidate => !isLacking(name, candidate)))
 		// So are those that may lack fields, with what the first of all the others says. What another place there says comes first.
-		const others = hasTypeDocs ? [] : fixed.filter(candidate => candidate.partial === true && (complete.length === 0 || !(agreed ? inline : base).some(one => covers(name, one, candidate))))
+		const others = hasTypeDocs ? [] : fixed.filter(candidate => isLacking(name, candidate) && (complete.length === 0 || !(agreed ? inline : base).some(one => covers(name, one, candidate))))
 		const joined = [...base, ...others, ...(agreed && base.length === 0 ? inline : [])]
 		const pick = others.length > 0
 			? joined.length === 1 ? joined[0]! : mergeOf(name, joined)
@@ -1523,7 +1547,7 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 			if (pick.checkKeys)
 				checkFieldNames(pick.node, type.shape, pick.site, plugin)
 			applyNamedMembers(pick.node, type.shape, pick)
-			applyInline(pick.node, type.shape, pick.site, { waived: pick.waived, partial: pick.partial, plugin })
+			applyInline(pick.node, type.shape, pick.site, { waived: pick.waived, partial: pick.partial, whole: pick.whole, plugin })
 			if (pick.checkKeys)
 				describeElements(pick.node, type.shape, pick.site, plugin)
 		}
@@ -1533,11 +1557,13 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 	for (const [name, candidate] of referred)
 		candidates.set(name, [...candidates.get(name) ?? [], candidate])
 	/** What a documentation of the type is compared with. */
-	const entryFor = (name: string, candidate: Candidate): Candidate | undefined => (candidate.partial === true ? undefined : chosenAlone.get(name)) ?? chosen.get(name)
+	const entryFor = (name: string, candidate: Candidate): Candidate | undefined => (isLacking(name, candidate) ? undefined : chosenAlone.get(name)) ?? chosen.get(name)
 	const lateDocs = new Map<string, Candidate[]>()
 	for (const [name, candidate] of late) {
 		const entry = entryFor(name, candidate)
-		if (recursive.has(name) && candidate.typeDocs === null && hasNested(candidate) && (entry === undefined || !covers(name, entry, candidate)))
+		// Of another type only those that lack nothing, where the entry had to do with docs that do.
+		const isWanted = recursive.has(name) || (entry !== undefined && entry.typeDocs === null && isLacking(name, entry) && !isLacking(name, candidate))
+		if (isWanted && candidate.typeDocs === null && hasNested(candidate) && (entry === undefined || !covers(name, entry, candidate)))
 			lateDocs.set(name, [...lateDocs.get(name) ?? [], { ...candidate, description: undefined, at: undefined }])
 	}
 	// The type's own description, once every place is known: from its type docs, or from a place that holds the type.
@@ -1554,16 +1580,14 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 	 * the entries have them from the next pass on. All at once, since between them a pass would write copies into copies.
 	 */
 	const compared = new Map<string, DocsNode>()
-	const walkCompared = (docs: DocsNode | null | undefined, applied: Shape, site: Site, isPartial: boolean, plugin: PluginDocsData): void => {
-		if (docs === null || docs === undefined)
+	const walkCompared = (node: DocsNode | null | undefined, applied: Shape, site: Site, partial: boolean, plugin: PluginDocsData, whole: Shape = applied): void => {
+		if (node === null || node === undefined)
 			return
-		const partial = isPartial || docs.isPartial === true
 		// A copy that another place has here by now is still a value of its type.
 		const shape = asExtracted(applied)
-		const node = markedFor(docs, shape, plugin)
 		const known = passed.get(plugin) ?? new Set()
 		passed.set(plugin, known)
-		const key = `${partial} ${idOf(node)} ${shapeKeyOf(shape)}`
+		const key = `${partial} ${idOf(node)} ${shapeKeyOf(shape)} ${shapeKeyOf(asExtracted(whole))}`
 		if (known.has(key))
 			return
 		known.add(key)
@@ -1574,7 +1598,7 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 			const at: Site = { plugin: site.plugin, path: `types.${node.ref}` }
 			const { isInPlace, meant, unnamed } = readRef(node.ref, typeDocs, shape, partial)
 			if (isInPlace) {
-				walkCompared(inPlace(node, plugin), shape, site, partial, plugin)
+				walkCompared(inPlace(node, plugin), shape, site, partial, plugin, whole)
 				return
 			}
 			for (const member of meant) {
@@ -1587,20 +1611,21 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 				}
 			}
 			if (unnamed.length > 0)
-				walkCompared(typeDocs, { kind: 'union', members: unnamed }, at, partial, plugin)
+				walkCompared(typeDocs, { kind: 'union', members: unnamed }, at, partial, plugin, whole)
 			return
 		}
-		const walkFields = ({ properties }: Extract<Shape, { kind: 'object' }>): void => properties.forEach(property => walkCompared(node.fields?.[property.name], property.shape, child(child(site, 'fields'), property.name), partial, plugin))
-		const walkValues = (value: Shape, isPartial: boolean): void => walkCompared(node.values, value, child(site, 'values'), isPartial, plugin)
+		const { fields, items, values, absorbed } = partsAt(whole)
+		const walkFields = ({ properties }: Extract<Shape, { kind: 'object' }>): void => properties.forEach(property => walkCompared(node.fields?.[property.name], property.shape, child(child(site, 'fields'), property.name), partial || absorbed.has(property.name), plugin, fields.get(property.name)))
+		const walkValues = (value: Shape, isPartial: boolean): void => walkCompared(node.values, value, child(site, 'values'), isPartial || absorbed.has(VALUES), plugin, values ?? undefined)
 		for (const member of membersOf(shape)) {
 			if (member.kind === 'ref') {
 				const own = projected(node, member, compared)
 				const type = ir.types[member.name]
 				if (type !== undefined && !saysNothing(own))
-					walkCompared(own, type.shape, site, partial, plugin)
+					walkCompared(own, type.shape, site, partial, plugin, whole)
 			}
 			else if (member.kind === 'array') {
-				walkCompared(node.items, member.items, child(site, 'items'), partial, plugin)
+				walkCompared(node.items, member.items, child(site, 'items'), partial || absorbed.has(ITEMS), plugin, items ?? undefined)
 			}
 			else if (member.kind === 'record') {
 				walkValues(member.value, partial)
@@ -1622,7 +1647,7 @@ function applyOnce(ir: SystemIr, runtime: RuntimeFacts, typeDocsFirst: ReadonlyS
 			const pick = entryFor(name, candidate)
 			// Also docs that were joined with others: a wrong name does not show in what they are together.
 			if (candidate !== chosen.get(name))
-				walkCompared(candidate.node, referenceTo(name), candidate.site, candidate.partial === true, candidate.docs)
+				walkCompared(candidate.node, referenceTo(name), candidate.site, candidate.partial === true, candidate.docs, candidate.whole)
 			if (pick === undefined || candidate === pick || copied.has(candidate) || sameTypeDocs(candidate, pick) || reported.has(where(candidate.site)))
 				continue
 			if (hasNested(candidate) && nestedIdOf(candidate.node) !== nestedIdOf(pick.node) && !covers(name, pick, candidate)) {
