@@ -554,3 +554,44 @@ describe('runtime.getDiagnostics() composes each RuntimeWidget.getDiagnostics()'
 			.toBe(bDiagnostics[0])
 	})
 })
+
+describe('a listener of the diagnostics of a Runtime that changes them itself', () => {
+	it('is called again when another subscriber reads them later in the call, also after a rejected set()', () => {
+		const plugin = createWidgetPlugin('form')
+			.description(undocumented)
+			.interfaces<{ state: { name: string, age: number }, properties: { summary: number } }>()
+			.state(state => state
+				.name({ description: undocumented, validate: (input): input is string => input !== '', default: () => 'name' })
+				.age({ description: undocumented, validate: (input): input is number => (input as number) >= 0, default: () => 1 }))
+			.properties(properties => properties.summary({
+				description: undocumented,
+				registerDeps: ({ dep }) => ({ age: dep.self.state.get('age') }),
+				compute: ({ deps, addDiagnostic }) => {
+					addDiagnostic({ message: 'Incomplete.' })
+					deps.age()
+					return 0
+				},
+			}))
+			.done()
+		const blueprint = createWidgetSystem({ plugins: [plugin] })
+			.createBlueprint({ id: 'form', type: 'form' })
+		if (blueprint.status !== 'valid')
+			throw new Error('Expected a valid Blueprint.')
+		const runtime = blueprint.createRuntime()
+		const widget = runtime.getWidget('form') as any
+		const counts: number[][] = [[], []]
+		runtime.subscribeDiagnostics(diagnostics => counts[0]!.push(diagnostics.length))
+		runtime.subscribeDiagnostics((diagnostics) => {
+			counts[1]!.push(diagnostics.length)
+			if (counts[1]!.length > 1)
+				return
+			widget.state.age.set(-1)
+			widget.properties.summary.get()
+		})
+
+		widget.state.name.set('')
+
+		expect(counts)
+			.toEqual([[1, 3], [1, 3]])
+	})
+})

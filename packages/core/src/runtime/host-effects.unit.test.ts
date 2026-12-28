@@ -1732,6 +1732,57 @@ describe('a subscription whose first evaluation makes a listener change somethin
 		runtime.dispose()
 	})
 
+	it('is told after an overflow was evaluated again, in an earlier call or in the listener that writes', () => {
+		const { createWidget: createOverflowed } = createHost(['input'], { low: [['input'], low] })
+		const overflowed = createOverflowed()
+		const overflow = (): void => {
+			control.deep = true
+			overflowed.state.input.set(overflowed.state.input.get().value + 1)
+			try {
+				overflowed.properties.low.get()
+			}
+			catch {}
+			finally {
+				control.deep = false
+			}
+		}
+		overflow()
+		overflowed.properties.low.get()
+		const language = signal('')
+		const { widget } = createHost(['name'], {
+			label: [[], (_read, addDiagnostic) => {
+				if (language() === '')
+					addDiagnostic({ message: 'No language yet.' })
+				return language()
+			}],
+			title: [['label'], (read) => {
+				if (read('label') === '' || read('label') === undefined)
+					throw new Error('No label yet.')
+				return `Title: ${read('label')}`
+			}],
+			named: [['name'], (read, addDiagnostic) => {
+				if (read('name') === 0)
+					addDiagnostic({ message: 'No name yet.' })
+				return read('name')
+			}],
+		})
+		widget.properties.label.subscribeDiagnostics(() => language('en'))
+		const heard: unknown[] = []
+		// Its first evaluation throws.
+		widget.properties.title.subscribe((result: any) => heard.push(result.value))
+		expect(heard)
+			.toEqual(['Title: en'])
+		overflow()
+		widget.properties.named.subscribeDiagnostics(() => {
+			overflowed.properties.low.get()
+			widget.state.name.set(1)
+		})
+		const names: unknown[] = []
+		widget.properties.named.subscribe((result: any) => names.push(result.value))
+		expect(names)
+			.toEqual([1])
+	})
+
 	it('is told of the right value after one that an overflow made', () => {
 		const { runtime, widget } = createHost(['input'], {
 			low: [['input'], low],
@@ -1754,5 +1805,34 @@ describe('a subscription whose first evaluation makes a listener change somethin
 		widget.properties.shown.subscribe((result: any) => heard.push(result.value))
 		expect([heard.at(-1), widget.properties.shown.get().value])
 			.toEqual([3, 3])
+	})
+
+	it('is told of the right value after one that an overflow made in the listener that also changed a State', () => {
+		const { widget } = createHost(['name', 'input'], {
+			low: [['input'], low],
+			safe: [['low'], read => readOr('too deep', () => ({ value: read('low') }))],
+			named: [['name'], (read, addDiagnostic) => {
+				if (read('name') === 0)
+					addDiagnostic({ message: 'No name yet.' })
+				return read('name')
+			}],
+			card: [['named', 'input', 'safe'], read => `${read('named')} ${read('input')} ${read('safe')}`],
+		})
+		widget.properties.card.get()
+		widget.state.name.set(1)
+		let isFirst = true
+		widget.properties.named.subscribeDiagnostics(() => {
+			if (!isFirst)
+				return
+			isFirst = false
+			control.deep = true
+			widget.state.input.set(3)
+			widget.properties.safe.get()
+			control.deep = false
+		})
+		const heard: unknown[] = []
+		widget.properties.card.subscribe((result: any) => heard.push(result.value))
+		expect(heard)
+			.toEqual(['1 3 too deep', '1 3 3'])
 	})
 })

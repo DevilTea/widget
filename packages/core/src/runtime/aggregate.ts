@@ -32,7 +32,7 @@ import type { RuntimeContext } from './context'
 import type { PrimitiveRegistryEntry } from './deps'
 import { signal } from 'alien-signals'
 import { EMPTY_DIAGNOSTICS } from '../diagnostic'
-import { createDistinctTrackedSubscription, createTrackedSubscription, noteDiagnosticsRead, readUntracked } from './adapter'
+import { createDistinctTrackedSubscription, createTrackedSubscription, knownNodeOf, noteDiagnosticsRead, readUntracked } from './adapter'
 import { toDiagnosticSnapshot } from './diagnostics'
 
 interface CachedWidgetSnapshot {
@@ -152,6 +152,8 @@ export function createRuntimeAggregate(
 
 	let revision = 0
 	const revisionSignal = signal(revision)
+	// Now, since `writeDiagnostics` asks for it: finding the node of a signal that was written would read it, and take the change from its subscribers.
+	knownNodeOf(revisionSignal)
 	context.diagnosticsRevision = revisionSignal
 
 	function markDirty(position: number): void {

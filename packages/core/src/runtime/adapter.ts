@@ -848,7 +848,7 @@ function enqueueGeneration(generation: number, subject: object | null): void {
 	}
 }
 
-/** The effect of the subscription that {@link openSubscription} creates, until that returns or its call delivers what it queued. */
+/** The effect of the subscription that {@link openSubscription} creates, until it is told something, or that returns or its call delivers what it queued. */
 let opening: object | null = null
 
 /**
@@ -1397,6 +1397,7 @@ export function createTrackedSubscription<Value>(
 	const begin = (): void => {
 		countedIn = 0
 		seenChanges = hostCall.changes
+		seenReevaluations = hostCall.reevaluations
 		if (subject === 'Property')
 			opening = getActiveSub()!
 	}
@@ -1446,6 +1447,9 @@ export function createTrackedSubscription<Value>(
 			}
 		}
 
+		// What it is told now can be what an overflow made: the right value after that is news, too.
+		if (opening !== null && opening === getActiveSub())
+			opening = null
 		invokeListenerIsolated(listener, value)
 		beginOverflowRound()
 	}
