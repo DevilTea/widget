@@ -1599,6 +1599,33 @@ describe('types from elsewhere', () => {
 				.toEqual([[], 'A row.'])
 		}, 120_000)
 
+		it('of the items or values in several types of a union stay on the lists there, and those about one of them go to that type', () => {
+			const types = ['interface Row { id: string }', 'interface Panel { title: string }', 'interface Table { cells: Row[] }', 'interface Board { cells: Panel[] }', 'interface Names { cells: string[] }', 'type View = Table | Board']
+			const [id, title] = [text('The id.'), text('The title.')]
+			const cells = (docs: object): object => ({ cells: { ...text('The cells.'), items: docs } })
+			const rows = { ...text('Some rows.'), items: { ...text('A row.'), fields: { id } } }
+			const described = (type: string, docs: object, more = ''): unknown[] => {
+				const { copy, problems } = document(extractInterfaces(`{ properties: { view: ${type}, rows: Row[]${more} } }`, types), {}, {}, {}, { view: { ...text('It.'), fields: cells(docs) }, rows, ...(more === '' ? {} : { names: { ...text('Names.'), fields: cells(text('A name.')) } }) })
+				return [problems, Object.fromEntries(Object.entries(copy.types)
+					.flatMap(([name, { shape, doc }]) => shape.kind !== 'object' ? [] : [[name, (shape.properties[0]!.shape as any).itemsDoc?.summary ?? doc.summary]]))]
+			}
+			for (const type of ['Table | Board', 'View']) {
+				expect([type, ...described(type, { ...text('A row, or a panel.'), fields: { id, title } })])
+					.toEqual([type, [], { Table: 'A row, or a panel.', Board: 'A row, or a panel.', Row: 'A row.', Panel: '' }])
+			}
+			expect(described('Table | Names', { ...text('A row.'), fields: { id } }, ', names: Names'))
+				.toEqual([[], { Table: '', Names: 'A name.', Row: 'A row.' }])
+		}, 120_000)
+
+		it('of the items in several types stay there beside a value without a shape', () => {
+			for (const panel of ['string[]', 'number[]']) {
+				const types = ['interface Row { tags: string[] }', `interface Panel { tags: ${panel}, title: string }`, 'type Cell = { kind: \'item\', content: Row | Panel } | { kind: \'other\', content: unknown }']
+				const { copy, problems } = document(extractInterfaces('{ properties: { cell: Cell } }', types), {}, {}, {}, { cell: { ...text('A cell.'), fields: { kind: text('Which.'), content: { ...text('What is in it.'), fields: { tags: { ...text('The tags.'), items: text('One tag.') }, title: text('The title.') } } } } })
+				expect([panel, problems, ['Row', 'Panel'].map(name => (copy.types[name]!.shape as any).properties[0].shape.itemsDoc?.summary)])
+					.toEqual([panel, [], ['One tag.', 'One tag.']])
+			}
+		}, 120_000)
+
 		it('of items or values of several types stay on the list or dictionary, and those about one of them go to that type', () => {
 			const types = ['type Size = \'sm\' | \'lg\'', 'type Color = \'red\' | \'blue\'', 'interface Row { id: string }', 'interface Col { name: string }', 'type Rows = (Size | Color)[]', 'interface Holder { rows: Rows }']
 			const id = { id: text('The id.') }
