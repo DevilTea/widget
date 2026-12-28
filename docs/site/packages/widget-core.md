@@ -2498,7 +2498,8 @@ notification:
   call: another subscriber of it, a subscribed Property that depends on it, or a
   plain `get()` from any other listener that runs in the flush of a write.
   Property inspection listeners and the isolated-error handler run after the last flush of that call: a read by
-  them counts as one after it. It is not called again when it read the member itself
+  them counts as one after it, and so does a read by a State inspection listener of a `set()` that the host calls, for a
+  listener that sets a `signal` of the host. It is not called again when it read the member itself
   after its write, which a second `set()` of a State it observes does too, and so does a read by a watcher, an Event listener or a
   State or Event inspection listener that runs during its own write or Method call: then
   only a later change of the member calls it. The same goes for a listener that sets a

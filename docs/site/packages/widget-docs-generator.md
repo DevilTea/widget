@@ -90,8 +90,9 @@ and exits with `1` when there is a problem:
   of the type, or inline docs that differ for a recursive type or in State, Properties, Methods or Events (inline docs
   that differ in a config, a reason's `details` or another type's docs are kept at their place, in a copy of the type).
   Inline docs that say less than others, or than the type docs, in the same words do not differ from them; ones that say
-  more than the type docs do. Two type docs with one name must be identical;
-- `unused-doc`: a description no output can show;
+  more than the type docs do. The description of a list's `items` or a dictionary's `values` that are of one named type is
+  compared with the descriptions of that type instead. Two type docs with one name must be identical;
+- `unused-doc`: a description no output can show (of a `raw`, a `resolved` or a reason's `details` that is not one named type);
 - `no-docs`: the System was not imported (`--no-runtime`).
 
 Run it in CI next to your type check: a plugin whose prose has gaps fails the build before any generated output
