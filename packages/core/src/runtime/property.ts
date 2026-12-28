@@ -54,7 +54,7 @@ import { callbackScope } from './context'
 import { materializeDependencyTree } from './deps'
 import { buildPropertyResultDiagnostic, toDiagnosticSnapshot } from './diagnostics'
 import { readPropertyInspection } from './member-inspection'
-import { computeExceptionKey, isBelowEvaluating, markAbove, markAboveEvaluating, markInFlush, markLinkRead, MAX_REMARKS, staleRecordOf } from './overflow'
+import { computeExceptionKey, isBelowEvaluating, markAbove, markAboveEvaluating, markInFlush, markLinkRead, MAX_INNER_ROUNDS, MAX_REMARKS, staleRecordOf } from './overflow'
 import { assertSyncValue } from './sync'
 
 /**
@@ -353,6 +353,8 @@ function needsAnotherRead(p: PropertyCell, seen: number): boolean {
  */
 function leaveOverflow(p: PropertyCell): void {
 	++hostCall.recoveries
+	if (p.context.isUsedByClosure === null && hostCall.innerRoundsIn === hostCall.number && hostCall.innerRounds >= MAX_INNER_ROUNDS)
+		return
 	hostCall.recovered ??= []
 	hostCall.recovered.push(p)
 	hostCall.hasLeftover = true
@@ -1364,7 +1366,8 @@ function bindPropertyFunctions(p: PropertyCell): void {
 			// The outermost evaluation of the segment ends the unwinding, so evaluations that start later on this
 			// segment (the next effect of a flush, say) are not abandoned, and hands the target to the segment's
 			// driver. Plain expressions, so they still run when the stack is exhausted.
-			if (isUnheard && p.context.writtenIn === hostCall.number && p.context.remarks < MAX_REMARKS) {
+			if (isUnheard && p.context.writtenIn === hostCall.number && p.context.remarks < MAX_REMARKS
+				&& (p.context.isUsedByClosure !== null || hostCall.innerRoundsIn !== hostCall.number || hostCall.innerRounds < MAX_INNER_ROUNDS)) {
 				// Those who caught the overflow, or wait for what the call wrote, get another chance (see `retryUnheard`).
 				if (p.context.nextUnheard === undefined) {
 					p.context.nextUnheard = hostCall.unheard

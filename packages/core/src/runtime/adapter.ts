@@ -36,7 +36,7 @@ import { effect, endBatch, getActiveSub, getBatchDepth, setActiveSub, startBatch
 import { WidgetSystemRuntimeReentrancyError } from '../diagnostic'
 import { jsonEqual } from '../json'
 import { callbackScope } from './context'
-import { createMarked, isBelowEvaluating, keepAboveInReach, nodeOfSignal, retryUnheard, tellOfRecovered } from './overflow'
+import { countInnerRound, createMarked, isBelowEvaluating, keepAboveInReach, nodeOfSignal, retryUnheard, tellOfRecovered } from './overflow'
 
 /**
  * `queueMicrotask` is a host global (browser + Node), not part of the ECMAScript lib this
@@ -373,7 +373,8 @@ const WALK_CREDIT_PER_WRITE = 100
  *
  * `unheard` lists the Runtimes that the call wrote and in which an evaluation overflowed since (a list through
  * `nextUnheard`, see {@link retryUnheard}), `hasNewUnheard` says whether that happened since the last marking, `evaluateAgain` is the function of `./property`
- * that {@link retryUnheard} uses, set with `unheard` (importing it there would be circular), `recovered` the Properties of {@link tellOfRecovered}, and `reread` those whose
+ * that {@link retryUnheard} uses, set with `unheard` (importing it there would be circular), `innerRounds` counts the rounds of {@link releaseLeftovers} in the
+ * call `innerRoundsIn` that were about a Runtime created during an evaluation (see `countInnerRound` in `./overflow`), `recovered` the Properties of {@link tellOfRecovered}, and `reread` those whose
  * overflow a read evaluated again, which marks what depends on them (see {@link keepAboveInReach}; `rereadInEffect`: while an effect ran), as do the States `written` by an effect or a computed of the host, `writer` last (when that is not known, `writerVersion` stands for it). `keptFor` is
  * the effect for which a write of another one called {@link keepInReach} last, and `keptVersion` in which run of it. `hasLeftover`
  * says whether one of them has something for {@link releaseLeftovers}: one flag for all, since every outermost operation
@@ -396,6 +397,8 @@ export const hostCall = {
 	hasLeftover: false,
 	unheard: null as RuntimeContext | null,
 	hasNewUnheard: false,
+	innerRounds: 0,
+	innerRoundsIn: 0,
 	evaluateAgain: null as ((p: ThrownProperty) => void) | null,
 	recovered: null as ThrownProperty[] | null,
 	reread: null as ThrownProperty[] | null,
@@ -594,6 +597,7 @@ function releaseLeftovers(): void {
 			}
 			// What it evaluates can catch another overflow of this call, which is not known to depend on it yet.
 			beginOverflowRound()
+			countInnerRound()
 			retryUnheard(marked)
 			tellOfRecovered(marked)
 			if (hostCall.rereadInEffect)

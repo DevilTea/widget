@@ -328,6 +328,24 @@ export function markUnheardForWatcher(): void {
 /** How often the overflowed Properties of a Runtime are evaluated once more at the end of an operation for one write. */
 export const MAX_REMARKS = 16
 
+/**
+ * How many rounds of {@link retryUnheard} and {@link tellOfRecovered} one call of the host makes for Runtimes that were
+ * created during an evaluation. A `compute` that creates a Runtime and reads deep in it creates another one, with counts of
+ * its own, each time that these evaluate it again.
+ */
+export const MAX_INNER_ROUNDS = 16
+
+/** Called at the start of each round. */
+export function countInnerRound(): void {
+	let isInner = hostCall.recovered !== null && hostCall.recovered.some(p => p.context.isUsedByClosure === null)
+	for (let context = hostCall.unheard; !isInner && context; context = context.nextUnheard!)
+		isInner = context.isUsedByClosure === null
+	if (!isInner)
+		return
+	hostCall.innerRounds = hostCall.innerRoundsIn === hostCall.number ? hostCall.innerRounds + 1 : 1
+	hostCall.innerRoundsIn = hostCall.number
+}
+
 /** The fields of an alien-signals@3.2.1 node that this module uses (see ALIEN-SIGNALS COUPLING in `./property`). */
 interface AlienNode {
 	readonly deps?: AlienLink | undefined

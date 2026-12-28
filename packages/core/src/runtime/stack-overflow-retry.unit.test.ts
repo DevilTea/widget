@@ -80,7 +80,7 @@ function createHarness() {
 		throw new Error('expected a valid Blueprint')
 	const widget = blueprint.createRuntime()
 		.getWidget('host')!
-	return { widget, control }
+	return { blueprint, widget, control }
 }
 
 const reported: unknown[] = []
@@ -922,6 +922,68 @@ describe('a stack overflow outcome', () => {
 			.toEqual({ ok: true, value: 20 })
 		expect(seen)
 			.toEqual([20])
+	})
+})
+
+describe('a `compute` that creates a Runtime and overflows a Property of it, each time', () => {
+	it.each([
+		['reads it', []],
+		['reads it, then writes and reads it again', ['write', 'read']],
+	] as const)('comes to an end with a subscriber when it %s', (_, steps) => {
+		const { blueprint: inner, control } = createHarness()
+		let runs = 0
+		const outer = createWidgetPlugin('outer')
+			.description(undocumented)
+			.interfaces<{ state: { n: number }, properties: { result: unknown, above: unknown } }>()
+			.state(state => state.n({ description: undocumented, validate: (input): input is number => typeof input === 'number', default: () => 0 }))
+			.properties(properties => properties
+				.result({
+					description: undocumented,
+					registerDeps: ({ dep }) => ({ n: dep.self.state.get('n') }),
+					compute: ({ deps }) => {
+						if (++runs > 1000)
+							throw new Error('The Property is evaluated again and again.')
+						const n = numberOf(deps.n())
+						const widget = inner.createRuntime()
+							.getWidget('host')!
+						let result: unknown = 'none'
+						control.throwing = engineOverflow
+						try {
+							widget.properties.flaky.get()
+						}
+						catch {
+							result = `overflow ${n}`
+						}
+						finally {
+							control.throwing = null
+						}
+						for (const step of steps) {
+							if (step === 'write')
+								widget.state.n.set(n + 2)
+							else
+								result = numberOf(widget.properties.flaky.get())
+						}
+						return result
+					},
+				})
+				.above({ description: undocumented, registerDeps: ({ dep }) => ({ result: dep.self.properties.get('result') }), compute: ({ deps }) => (deps.result() as any).value }))
+			.done()
+		const blueprint = createWidgetSystem({ plugins: [outer] })
+			.createBlueprint({ id: 'outer', type: 'outer' })
+		if (blueprint.status !== 'valid')
+			throw new Error('Expected a valid Blueprint.')
+		for (const observed of ['result', 'above'] as const) {
+			const widget = blueprint.createRuntime()
+				.getWidget('outer')!
+			const heard: unknown[] = []
+			widget.properties[observed].subscribe((result: any) => heard.push(result.value))
+			runs = 0
+			widget.state.n.set(1)
+			expect(heard.at(-1))
+				.toBe(steps.length === 0 ? 'overflow 1' : 30)
+			expect(runs)
+				.toBeLessThan(200)
+		}
 	})
 })
 
