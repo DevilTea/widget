@@ -136,8 +136,9 @@ export function reportTrackedReadException(error: unknown): void {
  * into the current alien-signals flush (see {@link reportIsolatedException}).
  */
 export function invokeListenerIsolated<Value>(listener: (value: Value) => void, value: Value): void {
-	const previousOwner = callbackScope.owner
+	const { owner, isComputing } = callbackScope
 	callbackScope.owner = null
+	callbackScope.isComputing = false
 	const previous = setActiveSub(undefined)
 	try {
 		listener(value)
@@ -146,8 +147,9 @@ export function invokeListenerIsolated<Value>(listener: (value: Value) => void, 
 		reportIsolatedException(error)
 	}
 	finally {
-		// The plain assignment first: it still runs when the stack is exhausted.
-		callbackScope.owner = previousOwner
+		// The plain assignments first: they still run when the stack is exhausted.
+		callbackScope.owner = owner
+		callbackScope.isComputing = isComputing
 		setActiveSub(previous)
 	}
 }
@@ -197,8 +199,9 @@ export function isEmitLoopError(error: unknown): boolean {
  * the rethrow cannot strand another subscriber's queued notification.
  */
 export function invokeEventListenerIsolated(listener: (...args: readonly unknown[]) => void, args: readonly unknown[]): void {
-	const previousOwner = callbackScope.owner
+	const { owner, isComputing } = callbackScope
 	callbackScope.owner = null
+	callbackScope.isComputing = false
 	const previous = setActiveSub(undefined)
 	try {
 		listener(...args)
@@ -209,8 +212,9 @@ export function invokeEventListenerIsolated(listener: (...args: readonly unknown
 		reportIsolatedException(error)
 	}
 	finally {
-		// The plain assignment first: it still runs when the stack is exhausted.
-		callbackScope.owner = previousOwner
+		// The plain assignments first: they still run when the stack is exhausted.
+		callbackScope.owner = owner
+		callbackScope.isComputing = isComputing
 		setActiveSub(previous)
 	}
 }
@@ -317,10 +321,8 @@ export const MAX_WAITING_DELIVERIES = 300_000
  * another one in the next call (a subscription that counted a notification, a Property whose evaluation overflowed the
  * engine stack). One flag for all, so that the check every outermost operation makes when it leaves is one load and one
  * test while there is none, the common case. Fields rather than functions, for a reader that has no stack left for a call.
- *
- * `evaluating` counts the Property evaluations in progress, of all Runtimes.
  */
-export const hostCall = { hasWork: false, number: 1, evaluating: 0 }
+export const hostCall = { hasWork: false, number: 1 }
 
 /**
  * How many times one subscription's listener is notified within one host call into the Runtime, the deliveries
@@ -591,8 +593,6 @@ function enqueueGeneration(generation: number, subject: object | null): void {
  */
 function finishHostCall(): void {
 	try {
-		// No evaluation is in progress any more, but one that had no stack left at its end may still be counted.
-		hostCall.evaluating = 0
 		if (queuedDeliveries.length > 0)
 			deliverQueued()
 	}

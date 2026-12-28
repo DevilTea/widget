@@ -1225,6 +1225,11 @@ createWidgetPlugin('counter')
 	)
 ```
 
+**A `compute` must be pure**: it reads its dependencies and returns a value, with no
+side effects. Core decides when it runs, how often, and whether it runs at all. So it
+must not write State, call a Method that writes or emits, dispose a Runtime, or start
+work elsewhere. Do that from a Method, a [watcher](#watchers) or the host.
+
 - `description` is required, with the field docs of the value type when it
   has inner fields, exactly as for [State](#state).
 - `registerDeps` is optional and runs at compile time, never per runtime
@@ -1244,12 +1249,11 @@ createWidgetPlugin('counter')
   `getChildren`, `getChildrenAt`), the diagnostic collector (`addDiagnostic`,
   `hasAnyDiagnostic`), and the resolved `config` when the plugin has config.
 - A property's dependency grammar has no `state.set` at the type level —
-  properties cannot write state, directly or transitively. At runtime a
-  Property can never write State either: a setter retained from a Method does
-  not work while a Property is evaluating (see
-  [Callback context lifetime](#callback-context-lifetime)). A `compute` that
-  writes through a Runtime it holds by closure is not supported (see
-  [When Property inspection listeners run](#when-property-inspection-listeners-run)).
+  properties cannot write state, directly or transitively. At runtime a State
+  write or an emit throws a `TypeError` while a `compute` runs, and does nothing, however
+  the `compute` reached it: a `set()`, a Method that writes or emits,
+  `loadState()` or `resetState()` of any Runtime it holds by closure or created
+  itself. Creating a Runtime and only reading it is allowed.
 - A Property may declare a dependency on a Method only if that Method is
   read-only: it neither writes State nor emits an Event, itself or through the
   Methods it invokes. Otherwise the Blueprint is `invalid` (see
@@ -1343,11 +1347,10 @@ createWidgetPlugin('counter')
   dependency on such a Method is rejected when the Blueprint is compiled: the
   Blueprint is `invalid` and carries a `property-dependency-has-side-effects`
   diagnostic on the Property (see [Diagnostics](#diagnostics)).
-  A Method may still invoke an emitting Method, and so may the host. The rule
-  covers a Property's declared dependencies only: a `compute` that closes over a
-  host widget handle and calls one of its Methods, or over an emitter from
-  [`@deviltea/widget-core/integration`](#renderer-adapter-integration), is not
-  stopped and does emit during the evaluation.
+  A Method may still invoke an emitting Method, and so may the host. The compiler
+  sees a Property's declared dependencies only: a `compute` that emits some other
+  way, by a widget handle it closes over for example, throws when it runs (see
+  [Properties](#properties)).
 - The `emits` list is validated when the plugin is built. A value that is not an
   array of strings (including an array with a hole) throws a `TypeError` from the
   member call inside `.methods(...)`, naming the plugin and the Method but no
@@ -3492,12 +3495,8 @@ already exists when those listeners run, so it is notified of what they write.
 cannot postpone it: a `compute`, a dependency `.validate()` refinement, the
 `validateArgs` of a Method a Property depends on. Through its declared
 dependencies a Property can reach only read-only Methods, which emit nothing
-(see [Methods](#methods)), so no Event listener runs there. Event listeners and
-Event inspection listeners do run during an evaluation when a `compute` (or
-other plugin code) invokes a Method through a Runtime it holds by closure, or
-emits through a renderer emitter from
-[`@deviltea/widget-core/integration`](#renderer-adapter-integration): neither
-route is covered by the read-only rule. When this code uses a Runtime it holds
+(see [Methods](#methods)), so no Event listener runs there. A `compute` that writes State or
+emits some other way throws (see [Properties](#properties)). When this code uses a Runtime it holds
 by closure instead of its declared dependencies, the outcome is not guaranteed
 if it:
 
@@ -3506,9 +3505,6 @@ if it:
   can return the previous value, which can then stay cached until a write
   reaches it. On a first evaluation the read can recurse until the engine's
   stack overflows;
-- writes State, calls a Method, or calls `loadState()` or `resetState()`. Other values can stay
-  out of date until a later write reaches them, and subscribers can miss a
-  notification;
 - calls `dispose()`. When the evaluation is one that a write's flush started
   for a subscription, the write in progress can throw an internal
   `TypeError` instead of `WidgetSystemRuntimeDisposedError`.

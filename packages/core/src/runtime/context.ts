@@ -62,8 +62,12 @@ export interface CallbackOwner {
  * A mutable holder so callbacks save and restore it with plain assignments rather than calls: a restore
  * in a `finally` then still runs when runaway recursion has exhausted the stack, and each frame restores
  * the absolute value it saved, so one frame that cannot restore is corrected by the next.
+ *
+ * `isComputing` says whether a Property's `compute` is running, also while a callback runs inside it that is not a
+ * listener: a State write then throws (see `throwWriteDuringCompute` in `./sync`). A listener, and the creation of a
+ * Runtime, which initializes States that nobody can observe yet, are not part of the `compute` they run inside.
  */
-export const callbackScope: { owner: CallbackOwner | null } = { owner: null }
+export const callbackScope: { owner: CallbackOwner | null, isComputing: boolean } = { owner: null, isComputing: false }
 
 /**
  * Runs `run` with no callback open (see {@link callbackScope}) and restores the previous owner afterwards,

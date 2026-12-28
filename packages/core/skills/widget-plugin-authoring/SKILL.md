@@ -215,7 +215,8 @@ runtime.dispose()
 - `registerDeps` (of a Property, a Method or a watcher) runs at compile time. It must be deterministic, from what it
   reads through `widget`, `blueprint`, `slot`, `config` and `dep`, and have no side effects: a compile may reuse its
   result from an earlier Blueprint, so never count its calls or keep state between them.
-- `.properties`: `registerDeps` declares what `compute` reads; `compute` is pure. In a plugin with slots,
+- `.properties`: `registerDeps` declares what `compute` reads; `compute` is pure: a State write
+  or an emit while it runs throws, also through a Runtime held by closure. In a plugin with slots,
   `registerDeps` gets `slot(name)`: the resolved children of the widget's own slot, each a dependency target. A
   `WidgetContract` slot types their reads by its `Shape`; other slots give untyped reads (refine with `.validate()`).
 - `.methods`: `description`, `params` (one entry per parameter, required when there is one), `returns` (required when

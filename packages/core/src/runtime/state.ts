@@ -14,12 +14,12 @@ import type { WidgetId, WidgetMemberKey } from '../types'
 import type { RuntimeContext } from './context'
 import { endBatch, signal, startBatch } from 'alien-signals'
 import { EMPTY_DIAGNOSTICS } from '../diagnostic'
-import { createTrackedSubscription, hostCall, invokeListenerIsolated, isRuntimeIdle, MAX_NOTIFICATIONS_PER_CALL, readUntracked, reportListenerLimit, runRuntimeWrite, writeDeferringFlush } from './adapter'
+import { createTrackedSubscription, hostCall, invokeListenerIsolated, isRuntimeIdle, MAX_NOTIFICATIONS_PER_CALL, reportListenerLimit, runRuntimeWrite, writeDeferringFlush } from './adapter'
 import { createOperationCollector } from './collector'
 import { callbackScope } from './context'
 import { buildDefaultStateValidationDiagnostic, buildStateValidationDiagnostic, freezeDiagnosticSnapshot } from './diagnostics'
 import { readStateInspection } from './member-inspection'
-import { assertSyncValue } from './sync'
+import { assertSyncValue, throwWriteDuringCompute } from './sync'
 
 export interface CreateStatePrimitiveParams {
 	readonly widgetId: WidgetId
@@ -77,6 +77,8 @@ export function createStateLedger(stateCount: number): StateLedger {
  */
 export function restoreInitialState(context: RuntimeContext, ledger: StateLedger, first: number, end: number, writtenOnly = isRuntimeIdle()): void {
 	context.assertActive()
+	if (callbackScope.isComputing && first < end)
+		throwWriteDuringCompute(ledger.states[first]!.widgetId, ledger.states[first]!.key)
 	runRuntimeWrite(() => {
 		startBatch()
 		try {
@@ -219,7 +221,7 @@ type StateCell = StatePrimitive
 
 /** Records the current value and diagnostic snapshot of `s` as its initialization outcome. */
 export function captureInitialState(s: StateCell): void {
-	s.initialValue = readUntracked(s.value)
+	s.initialValue = s.value()
 	s.initialDiagnostics = s.committedDiagnostics
 	markCleanUnlessNaN(s.dirty, s.ordinal, s.initialValue)
 }
@@ -328,6 +330,8 @@ function commitDiagnostics(s: StateCell, next: readonly RuntimeStateDiagnostic[]
  * call that caused them, before its `ExecutionResult` reaches the caller.
  */
 export function attemptSetState(s: StateCell, candidate: unknown): ExecutionResult<unknown, RuntimeStateDiagnostic> {
+	if (callbackScope.isComputing)
+		throwWriteDuringCompute(s.widgetId, s.key)
 	return runRuntimeWrite(attemptSetWithinOperation, s, candidate)
 }
 
@@ -391,9 +395,8 @@ function attemptSetUnmarked(s: StateCell, candidate: unknown): ExecutionResult<u
 	// `alien-signals`' own signal uses to decide whether a write actually changes anything (see the
 	// state conformance regressions: `NaN -> NaN` counts as changed, `+0 -> -0` does not). Publishing
 	// the inspection fact only on an authoritative change keeps inspection from becoming a second,
-	// looser change detector. A `compute` that writes a State of a Runtime that it created does not depend on it: it would
-	// be stale as soon as it had completed, and with a subscriber be evaluated again without end.
-	const previous = hostCall.evaluating === 0 ? s.value() : readUntracked(s.value)
+	// looser change detector.
+	const previous = s.value()
 	if (candidate === previous) {
 		commitDiagnostics(s, EMPTY_DIAGNOSTICS)
 		return { ok: true, value: candidate }
