@@ -15,7 +15,7 @@
 
 import type { ExecutionResult } from '../index'
 import type { WidgetChild } from '../types'
-import { computed } from 'alien-signals'
+import { computed, effect } from 'alien-signals'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createWidgetPlugin, createWidgetSystem, setIsolatedErrorHandler, undocumented } from '../index'
 import { inspectRuntime } from '../inspection'
@@ -925,11 +925,11 @@ describe('a stack overflow outcome', () => {
 	})
 })
 
-describe('a `compute` that creates a Runtime and overflows a Property of it, each time', () => {
+describe('code that creates a Runtime and overflows a Property of it, each time it runs', () => {
 	it.each([
 		['reads it', []],
 		['reads it, then writes and reads it again', ['write', 'read']],
-	] as const)('comes to an end with a subscriber when it %s', (_, steps) => {
+	] as const)('comes to an end in a `compute` with a subscriber when it %s', (_, steps) => {
 		const { blueprint: inner, control } = createHarness()
 		let runs = 0
 		const outer = createWidgetPlugin('outer')
@@ -982,7 +982,7 @@ describe('a `compute` that creates a Runtime and overflows a Property of it, eac
 			expect(heard.at(-1))
 				.toBe(steps.length === 0 ? 'overflow 1' : 30)
 			expect(runs)
-				.toBeLessThan(200)
+				.toBeLessThan(500)
 		}
 	})
 })
@@ -1710,5 +1710,146 @@ describe('a computed of the host above a Property that recovers from an overflow
 		}
 		expect(seen)
 			.toEqual([1, 1, 2, 3, 4])
+	})
+
+	it.each(['directly', 'through a computed'] as const)('comes to an end where an effect of the host reads it (%s)', (kind) => {
+		const { blueprint: inner, control } = createHarness()
+		const { widget } = createHarness()
+		let runs = 0
+		const readInNewRuntime = (): unknown => {
+			widget.state.n.get()
+			if (++runs > 1000)
+				throw new Error('It runs again and again.')
+			const { flaky } = inner.createRuntime()
+				.getWidget('host')!.properties
+			control.throwing = engineOverflow
+			try {
+				return flaky.get()
+			}
+			catch {
+				return 'overflow'
+			}
+			finally {
+				control.throwing = null
+			}
+		}
+		const source = kind === 'through a computed' ? computed(readInNewRuntime) : readInNewRuntime
+		const stop = effect(() => {
+			source()
+		})
+		runs = 0
+		widget.state.n.set(5)
+		expect(runs)
+			.toBeGreaterThan(0)
+		expect(runs)
+			.toBeLessThan(200)
+		stop()
+	})
+
+	it('comes to an end where an effect of the host writes twice into a Runtime that exists already', () => {
+		const { widget: source } = createHarness()
+		const { widget, control } = createHarness()
+		let runs = 0
+		const stop = effect(() => {
+			const n = source.state.n.get() ?? 0
+			if (++runs > 1000)
+				throw new Error('It runs again and again.')
+			widget.state.n.set(0)
+			widget.state.n.set(n)
+			control.throwing = engineOverflow
+			try {
+				widget.properties.flaky.get()
+			}
+			catch {}
+			finally {
+				control.throwing = null
+			}
+		})
+		source.state.n.set(5)
+		expect(runs)
+			.toBeLessThan(500)
+		expect(numberOf(widget.properties.flaky.get()))
+			.toBe(numberOf(source.properties.flaky.get()))
+		stop()
+	})
+})
+
+describe('a `compute` that loads a Runtime with a watcher', () => {
+	const isNumber = (input: unknown): input is number => typeof input === 'number'
+	const zero = { description: undocumented, validate: isNumber, default: () => 0 }
+	let isDeep = false
+	const readDeep = (read: () => unknown): void => {
+		isDeep = true
+		try {
+			read()
+		}
+		catch {}
+		finally {
+			isDeep = false
+		}
+	}
+	const evaluate = (value: number): number => {
+		if (isDeep)
+			throw engineOverflow
+		return value
+	}
+	const session = createWidgetSystem({ plugins: [createWidgetPlugin('session')
+		.description(undocumented)
+		.interfaces<{ state: { value: number, copy: number }, properties: { low: number }, watchers: { copy: void } }>()
+		.state(state => state.value(zero)
+			.copy(zero))
+		.properties(properties => properties.low({ description: undocumented, registerDeps: ({ dep }) => ({ value: dep.self.state.get('value') }), compute: ({ deps }) => evaluate(numberOf(deps.value())) }))
+		.watchers(watchers => watchers.copy({
+			description: undocumented,
+			registerDeps: ({ dep }) => ({ low: dep.self.properties.get('low'), copy: dep.self.state.set('copy') }),
+			on: ({ deps }) => [deps.low],
+			execute: ({ deps }) => {
+				deps.copy(numberOf(deps.low()))
+			},
+		}))
+		.done()] })
+		.createBlueprint({ id: 's', type: 'session' }) as any
+	const createForm = (onLoad: (runtime: any) => void): any => (createWidgetSystem({ plugins: [createWidgetPlugin('form')
+		.description(undocumented)
+		.interfaces<{ state: { x: number }, properties: { checked: number, label: string, tall: number } }>()
+		.state(state => state.x(zero))
+		.properties(properties => properties
+			.checked({
+				description: undocumented,
+				registerDeps: ({ dep }) => ({ x: dep.self.state.get('x') }),
+				compute: ({ deps }) => {
+					const value = numberOf(deps.x())
+					const runtime = session.createRuntime()
+					onLoad(runtime)
+					runtime.loadState({ s: { value } })
+					return runtime.getWidget('s').state.copy.get()
+				},
+			})
+			.label({ description: undocumented, registerDeps: ({ dep }) => ({ checked: dep.self.properties.get('checked') }), compute: ({ deps }) => `checked ${numberOf(deps.checked())}` })
+			.tall({ description: undocumented, registerDeps: ({ dep }) => ({ x: dep.self.state.get('x') }), compute: ({ deps }) => evaluate(numberOf(deps.x())) }))
+		.done()] })
+		.createBlueprint({ id: 'f', type: 'form' }) as any).createRuntime()
+		.getWidget('f')
+
+	it.each(['a Property beside it', 'the trigger of the watcher'])('tells everyone above it when %s overflowed before', (where) => {
+		const isTrigger = where === 'the trigger of the watcher'
+		const form = createForm((runtime) => {
+			const inspection = inspectRuntime(runtime) as any
+			if (isTrigger) {
+				inspection.getWidget(inspection.blueprint.rootNodeId)
+					.getState('value')
+					.subscribe(() => readDeep(() => runtime.getWidget('s').properties.low.get()))
+			}
+		})
+		if (!isTrigger)
+			form.state.x.subscribe(() => readDeep(() => form.properties.tall.get()))
+		const heard: unknown[] = []
+		for (const name of ['checked', 'label'])
+			form.properties[name].subscribe((result: any) => heard.push(result.value))
+		for (const x of [1, 2]) {
+			form.state.x.set(x)
+			expect([heard.splice(0), form.properties.label.get().value])
+				.toEqual([[x, `checked ${x}`], `checked ${x}`])
+		}
 	})
 })

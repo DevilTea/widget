@@ -316,10 +316,16 @@ export function retryUnheard(marked: Set<ThrownProperty> | null): void {
  * them. Only those evaluated since then are not stale already; to go through all of them for each watcher would take the
  * product of both numbers. That does not replace {@link retryUnheard}: alien-signals does not queue an effect for what is marked while it runs,
  * as the one whose listener made the watchers run may.
+ *
+ * While a Property is evaluated, which has created or drives the watcher's Runtime (`own`), only those of that Runtime: marking
+ * others runs the effects that a flush in progress has queued, which would take that Property for unchanged and keep the old value for good.
  */
-export function markUnheardForWatcher(): void {
-	hostCall.hasNewUnheard = false
+export function markUnheardForWatcher(own: RuntimeContext): void {
+	const isEvaluating = hostCall.evaluating !== 0
+	hostCall.hasNewUnheard = isEvaluating
 	for (let context = hostCall.unheard; context; context = context.nextUnheard!) {
+		if (isEvaluating && context !== own)
+			continue
 		markForRetry(takeUpToDate(context)
 			.filter(p => p.thrown !== null && isEngineStackOverflow(p.thrown[computeExceptionKey])))
 	}
@@ -329,22 +335,11 @@ export function markUnheardForWatcher(): void {
 export const MAX_REMARKS = 16
 
 /**
- * How many rounds of {@link retryUnheard} and {@link tellOfRecovered} one call of the host makes for Runtimes that were
- * created during an evaluation. A `compute` that creates a Runtime and reads deep in it creates another one, with counts of
- * its own, each time that these evaluate it again.
+ * How many rounds of {@link retryUnheard} and {@link tellOfRecovered} one operation ends with. What they tell can run again,
+ * write a State or create another Runtime, and overflow there anew each time: neither {@link MAX_REMARKS}, which counts for
+ * one Runtime since its last write, nor alien-signals would end that. Then everyone keeps what they made of the overflow.
  */
-export const MAX_INNER_ROUNDS = 16
-
-/** Called at the start of each round. */
-export function countInnerRound(): void {
-	let isInner = hostCall.recovered !== null && hostCall.recovered.some(p => p.context.isUsedByClosure === null)
-	for (let context = hostCall.unheard; !isInner && context; context = context.nextUnheard!)
-		isInner = context.isUsedByClosure === null
-	if (!isInner)
-		return
-	hostCall.innerRounds = hostCall.innerRoundsIn === hostCall.number ? hostCall.innerRounds + 1 : 1
-	hostCall.innerRoundsIn = hostCall.number
-}
+export const MAX_ROUNDS = 100
 
 /** The fields of an alien-signals@3.2.1 node that this module uses (see ALIEN-SIGNALS COUPLING in `./property`). */
 interface AlienNode {

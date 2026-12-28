@@ -381,7 +381,7 @@ export class WatcherScheduler {
 		// What an earlier watcher of the pass, or an earlier trigger, overflowed, too.
 		beginOverflowRound()
 		if (hostCall.hasNewUnheard)
-			markUnheardForWatcher()
+			markUnheardForWatcher(this.context)
 		const leaf: CompiledDependency = this.watchers[index]!.compiled.on[position]!
 		// An optional dependency without a target: `null`, as its read in `execute` gives.
 		if (leaf.status !== 'resolved')
