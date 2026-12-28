@@ -1098,6 +1098,27 @@ describe('loadState() with `ignoreWatchers`', () => {
 			.toEqual([[], ['TW', null, null]])
 	})
 
+	it('inside another operation keeps every trigger that it had changed, also several of one watcher', () => {
+		// `hidden` is written back after the load; the `a` that the Method's listener had set before the load is not.
+		const runtime = createForm(chain())
+		onNextWrite(runtime, 'b', 'hidden', () => {
+			answer(runtime, 'a')
+				.set('TW')
+			runtime.loadState({ c: { note: 'n' }, b: { answer: 'loaded' } }, ignoreWatchers)
+		})
+		runtime.getWidget('b').methods.hideAndShow()
+		expect([runs, answers(runtime)])
+			.toEqual([['b', 'c'], ['TW', 'rule:TW', 'rule:rule:TW']])
+	})
+
+	it('that disposes the Runtime reports nothing', () => {
+		const runtime = createForm(chain())
+		onNextWrite(runtime, 'a', 'answer', () => runtime.dispose())
+		runtime.loadState({ a: { answer: 'TW' } }, ignoreWatchers)
+		expect([runs, reported, runtime.isDisposed])
+			.toEqual([[], [], true])
+	})
+
 	it('from an Event listener and from a State subscriber', () => {
 		const { runtime, widget } = createBench()
 		let armed = true
