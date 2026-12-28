@@ -1111,6 +1111,19 @@ describe('loadState() with `ignoreWatchers`', () => {
 			.toEqual([['b', 'c'], ['TW', 'rule:TW', 'rule:rule:TW']])
 	})
 
+	it('inside another operation counts a trigger that was and is NaN as unchanged by that operation', () => {
+		const { runtime, widget } = createBench()
+		const body = vi.fn()
+		first = body
+		compute = input => typeof input === 'number' ? input : Number.NaN
+		widget.state.input.set('no number')
+		body.mockClear()
+		onNextWrite(runtime, 'bench', 'input', () => runtime.loadState({ bench: { input: 3 } }, ignoreWatchers))
+		widget.state.input.set('none either')
+		expect([body.mock.calls, widget.properties.derived.get().value])
+			.toEqual([[], 3])
+	})
+
 	it('that disposes the Runtime reports nothing', () => {
 		const runtime = createForm(chain())
 		onNextWrite(runtime, 'a', 'answer', () => runtime.dispose())
